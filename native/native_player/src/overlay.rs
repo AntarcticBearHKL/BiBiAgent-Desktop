@@ -10321,6 +10321,9 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         let Some(bitmap) = self.bitmap_for(data) else {
             return false;
         };
+        // Fill the circle without distorting non-square avatars: center-crop
+        // the source to the destination's aspect before the circular mask.
+        let source = cover_source_rect(data, dest);
         let center = Vector2::new(
             (dest.left + dest.right) * 0.5,
             (dest.top + dest.bottom) * 0.5,
@@ -10332,15 +10335,15 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         };
         let geometry = match unsafe { self._d2d_factory.CreateEllipseGeometry(&ellipse) } {
             Ok(geometry) => geometry,
-            Err(_) => return self.draw_image_contained(&bitmap, dest, 3.0 * self.layout.scale),
+            Err(_) => return self.draw_image_fit(&bitmap, dest, 0.0),
         };
         let mask: windows::Win32::Graphics::Direct2D::ID2D1Geometry = match geometry.cast() {
             Ok(mask) => mask,
-            Err(_) => return self.draw_image_contained(&bitmap, dest, 3.0 * self.layout.scale),
+            Err(_) => return self.draw_image_fit(&bitmap, dest, 0.0),
         };
         let layer = match unsafe { self.d2d.CreateLayer(None) } {
             Ok(layer) => layer,
-            Err(_) => return self.draw_image_contained(&bitmap, dest, 3.0 * self.layout.scale),
+            Err(_) => return self.draw_image_fit(&bitmap, dest, 0.0),
         };
         let params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1 {
             contentBounds: to_d2d(dest),
@@ -10360,7 +10363,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 Some(&rect),
                 1.0,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                None,
+                Some(&source),
             );
             self.d2d.PopLayer();
         }
