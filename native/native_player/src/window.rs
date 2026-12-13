@@ -27,17 +27,18 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_LBUTTON, VK_SHIFT,
+    GetAsyncKeyState, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus, TrackMouseEvent,
+    TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
@@ -1861,9 +1862,55 @@ unsafe extern "system" fn sidebar_wndproc(
 pub fn show_player(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        activate_new_window(hwnd);
         let _ = UpdateWindow(hwnd);
         apply_player_region(hwnd);
         update_shadow(hwnd);
+    }
+}
+
+/// A freshly opened video window should come to the front with keyboard focus,
+/// like any new system window. The engine runs in the background, so Windows
+/// may deny a plain `SetForegroundWindow`; attaching to the foreground thread
+/// for the duration of the call is the standard fallback. This runs once, when
+/// the window is first revealed, and never sets topmost.
+fn activate_new_window(hwnd: HWND) {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if foreground.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, None)
+        };
+        let own_thread = GetCurrentThreadId();
+        let attached = foreground_thread != 0
+            && foreground_thread != own_thread
+            && AttachThreadInput(foreground_thread, own_thread, true).as_bool();
+        let set_ok = SetForegroundWindow(hwnd).as_bool();
+        let active_ok = SetActiveWindow(hwnd).is_ok();
+        let focus_ok = SetFocus(Some(hwnd)).is_ok();
+        if attached {
+            let _ = AttachThreadInput(foreground_thread, own_thread, false);
+        }
+        let after = GetForegroundWindow();
+        crate::log::line(&format!(
+            "window open focus before={:?} after={:?} set={} active={} focus={} attached={}",
+            foreground.0,
+            after.0,
+            u8::from(set_ok),
+            u8::from(active_ok),
+            u8::from(focus_ok),
+            u8::from(attached)
+        ));
     }
 }
 

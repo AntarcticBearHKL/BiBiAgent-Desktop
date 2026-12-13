@@ -6,9 +6,13 @@ $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path 
 $cargo = Join-Path $env:USERPROFILE '.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe'
 
 if (-not (Test-Path $cargo)) {
-  $cargo = 'cargo'
+  # Portable rustup layouts keep cargo under CARGO_HOME instead of on PATH.
+  $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } elseif (Test-Path 'D:\Dev\.cargo') { 'D:\Dev\.cargo' } else { Join-Path $env:USERPROFILE '.cargo' }
+  $portable = Join-Path $cargoHome 'bin\cargo.exe'
+  $cargo = if (Test-Path $portable) { $portable } else { 'cargo' }
 }
 if (-not $env:CARGO_HOME -and (Test-Path 'D:\Dev\.cargo')) { $env:CARGO_HOME = 'D:\Dev\.cargo' }
+if (-not $env:RUSTUP_HOME -and (Test-Path 'D:\Dev\.rustup')) { $env:RUSTUP_HOME = 'D:\Dev\.rustup' }
 $env:CARGO_TARGET_DIR = $target
 
 # The native player links libavcodec/libavformat at build time and loads their
