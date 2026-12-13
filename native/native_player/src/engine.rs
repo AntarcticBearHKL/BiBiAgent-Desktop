@@ -60,6 +60,11 @@ use crate::PlayerConfig;
 
 const DEFAULT_WINDOW: (u32, u32) = (1000, 600);
 const START_AUDIO_WAIT_MS: u64 = 1_200;
+/// Unique bitmap-cache ids for uploaded comment attachments. Comment image
+/// thumbnails use their own small counter; keeping this range separate avoids
+/// a stale cached bitmap when the user replaces an attachment.
+static COMMENT_ATTACHMENT_IMAGE_ID: AtomicU64 = AtomicU64::new(1_000_000);
+
 /// Keep one source picture ready ahead of the presentation clock so 60 Hz
 /// ticks can be built between source frames.
 const INTERP_LOOKAHEAD_MS: u64 = 220;
@@ -903,6 +908,11 @@ struct Engine {
     comment_input: String,
     comment_input_focus: bool,
     comment_send_rx: Option<Receiver<(i64, String)>>,
+    comment_upload_rx:
+        Option<Receiver<Result<(o11a1::bilibili::CommentPicture, Option<MediaImageData>), String>>>,
+    comment_attachment: Option<o11a1::bilibili::CommentPicture>,
+    comment_attachment_image: Option<MediaImageData>,
+    comment_uploading: bool,
     comments_end: bool,
     comments_cursor: String,
     /// 0 = 最热, 1 = 最新, eased every loop so the sort pill glides.
@@ -1723,6 +1733,10 @@ impl Engine {
             comment_input: String::new(),
             comment_input_focus: false,
             comment_send_rx: None,
+            comment_upload_rx: None,
+            comment_attachment: None,
+            comment_attachment_image: None,
+            comment_uploading: false,
             comments_end: false,
             comments_cursor: String::new(),
             comments_sort_mix: 0.0,
@@ -4792,7 +4806,13 @@ impl Engine {
     }
 
     fn advance_comment_media(&mut self) {
+        let attachment_animated = self
+            .comment_attachment_image
+            .as_ref()
+            .map(|image| image.frames.len() > 1)
+            .unwrap_or(false);
         let animated = self.comment_preview.is_some()
+            || attachment_animated
             || (self.sidebar_open
                 && self.sidebar_tab == SidebarTab::Comments
                 && self.comments.iter().any(|comment| {
@@ -6013,6 +6033,8 @@ impl Engine {
                     Ok((code, message)) => {
                         if code == 0 {
                             self.comment_input.clear();
+                            self.comment_attachment = None;
+                            self.comment_attachment_image = None;
                             self.comments_total = self.comments_total.saturating_add(1);
                             self.request_comments(true);
                         }
@@ -6024,6 +6046,34 @@ impl Engine {
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         self.show_toast("发送评论失败：后台线程已退出", true);
+                        self.ui_dirty = true;
+                    }
+                }
+            }
+            if let Some(rx) = self.comment_upload_rx.take() {
+                match rx.try_recv() {
+                    Ok(Ok((picture, image))) => {
+                        self.comment_attachment = Some(picture);
+                        self.comment_attachment_image = image;
+                        self.comment_uploading = false;
+                        self.show_toast("图片已添加", false);
+                        self.ui_dirty = true;
+                    }
+                    Ok(Err(message)) => {
+                        self.comment_attachment = None;
+                        self.comment_attachment_image = None;
+                        self.comment_uploading = false;
+                        self.show_toast(&format!("图片上传失败：{message}"), true);
+                        self.ui_dirty = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.comment_upload_rx = Some(rx);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.comment_attachment = None;
+                        self.comment_attachment_image = None;
+                        self.comment_uploading = false;
+                        self.show_toast("图片上传失败：后台线程已退出", true);
                         self.ui_dirty = true;
                     }
                 }
@@ -8961,6 +9011,22 @@ impl Engine {
             SidebarTab::Comments => {
                 // The composer is fixed under the scrolling list, so its hit
                 // tests use raw coordinates, not the list's scroll offset.
+                if layout.comments_attach.contains(x, y) {
+                    self.pick_comment_image();
+                    return true;
+                }
+                let thumb = crate::overlay::comment_attachment_rect(&layout);
+                if thumb.contains(x, y) && (self.comment_attachment.is_some() || self.comment_uploading) {
+                    if self.comment_uploading {
+                        self.show_toast("图片还在上传…", false);
+                    } else {
+                        self.comment_attachment = None;
+                        self.comment_attachment_image = None;
+                        self.show_toast("已移除图片", false);
+                        self.ui_dirty = true;
+                    }
+                    return true;
+                }
                 if layout.comments_input.contains(x, y) {
                     self.comment_input_focus = true;
                     self.dm_input_focus = false;
@@ -9768,6 +9834,10 @@ impl Engine {
         }
         self.comment_input.clear();
         self.comment_input_focus = false;
+        self.comment_attachment = None;
+        self.comment_attachment_image = None;
+        self.comment_uploading = false;
+        self.comment_upload_rx = None;
         self.dm_input.clear();
         self.dm_time.clear();
         self.dm_input_focus = false;
@@ -9929,6 +9999,10 @@ impl Engine {
         }
         self.comment_input.clear();
         self.comment_input_focus = false;
+        self.comment_attachment = None;
+        self.comment_attachment_image = None;
+        self.comment_uploading = false;
+        self.comment_upload_rx = None;
         self.dm_input.clear();
         self.dm_time.clear();
         self.dm_input_focus = false;
@@ -11502,13 +11576,85 @@ impl Engine {
             });
     }
 
-    /// Post the comment composer text. The network worker returns the API code
-    /// verbatim; success triggers a fresh first page so the new comment (and
-    /// the updated total) is reflected immediately.
+    /// Pick one local image/GIF and upload it for the next comment. The upload
+    /// runs beside the player; the reply itself is only sent after this
+    /// completes so the composer never posts a comment before its picture.
+    fn pick_comment_image(&mut self) {
+        if self.comment_uploading {
+            self.show_toast("图片还在上传…", false);
+            return;
+        }
+        if self.aid == 0 {
+            self.show_toast("视频信息尚未加载，暂时无法添加图片", true);
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.show_toast("请先登录后再添加图片", true);
+            return;
+        };
+        let Some(path) = crate::clip::open_image_dialog(self.hwnd) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.comment_upload_rx = Some(rx);
+        self.comment_uploading = true;
+        self.comment_attachment = None;
+        self.comment_attachment_image = None;
+        self.comment_input_focus = false;
+        self.show_toast("正在上传图片…", false);
+        self.ui_dirty = true;
+        let _ = std::thread::Builder::new()
+            .name("player-comment-upload".into())
+            .spawn(move || {
+                let result = match o11a1::bilibili::shared_runtime() {
+                    Some(runtime) => runtime
+                        .block_on(async {
+                            let picture = session.comment_upload_image(&path).await?;
+                            let image = session
+                                .fetch_image_frames(&picture.img_src)
+                                .await
+                                .ok()
+                                .and_then(|frames| {
+                                    let first = frames.first()?;
+                                    let width = first.width;
+                                    let height = first.height;
+                                    let frames: Vec<MediaFrame> = frames
+                                        .into_iter()
+                                        .map(|frame| MediaFrame {
+                                            rgba: Arc::new(frame.rgba),
+                                            delay_ms: frame.delay_ms,
+                                        })
+                                        .collect();
+                                    Some(MediaImageData {
+                                        id: COMMENT_ATTACHMENT_IMAGE_ID
+                                            .fetch_add(1, Ordering::Relaxed),
+                                        width,
+                                        height,
+                                        frames: Arc::new(frames),
+                                    })
+                                });
+                            Ok((picture, image))
+                        })
+                        .map_err(|error: anyhow::Error| format!("{error:#}")),
+                    None => Err("网络运行时不可用".to_string()),
+                };
+                let _ = tx.send(result);
+            });
+    }
+
+    /// Post the comment composer text and optional picture. The network worker
+    /// returns the API code verbatim; success triggers a fresh first page so
+    /// the new comment (and the updated total) is reflected immediately.
     fn send_comment(&mut self) {
         let text = self.comment_input.trim().to_string();
-        if text.is_empty() {
-            self.show_toast("请输入评论内容", true);
+        let pictures: Vec<o11a1::bilibili::CommentPicture> =
+            self.comment_attachment.iter().cloned().collect();
+        if text.is_empty() && pictures.is_empty() {
+            self.show_toast("请输入评论内容或添加图片", true);
+            return;
+        }
+        if self.comment_uploading {
+            self.show_toast("图片还在上传，请稍等…", false);
             return;
         }
         if self.comment_send_rx.is_some() {
@@ -11533,7 +11679,7 @@ impl Engine {
             .spawn(move || {
                 let result = match o11a1::bilibili::shared_runtime() {
                     Some(runtime) => runtime
-                        .block_on(session.comment_post(aid, &text))
+                        .block_on(session.comment_post(aid, &text, &pictures))
                         .map_err(|error| format!("{error:#}")),
                     None => Err("网络运行时不可用".to_string()),
                 };
@@ -12617,6 +12763,9 @@ impl Engine {
             comment_input: self.comment_input.clone(),
             comment_input_focus: self.comment_input_focus,
             comment_sending: self.comment_send_rx.is_some(),
+            comment_attachment: self.comment_attachment_image.clone(),
+            comment_has_attachment: self.comment_attachment.is_some(),
+            comment_uploading: self.comment_uploading,
             comments_sort_mix: self.comments_sort_mix,
             comments_enter: self.comments_enter,
             comments_generation: self.comments_generation,

@@ -189,6 +189,7 @@ export interface CommentPicture {
   img_src: string;
   img_width: number;
   img_height: number;
+  img_size?: number;
 }
 
 export interface Comment {

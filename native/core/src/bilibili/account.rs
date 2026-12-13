@@ -35,6 +35,10 @@ const COMMENT_ACTION_URL: &str = "https://api.bilibili.com/x/v2/reply/action";
 /// Post one top-level video comment (`x/v2/reply/add`).
 const COMMENT_ADD_URL: &str = "https://api.bilibili.com/x/v2/reply/add";
 
+/// Upload one comment image/GIF (`x/dynamic/feed/draw/upload_bfs`). The reply
+/// endpoint accepts the returned URL and dimensions as a `pictures` JSON field.
+const COMMENT_UPLOAD_URL: &str = "https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs";
+
 // -- UP主 page caching --------------------------------------------------------
 
 /// One `(mid, order, page)` 投稿 page stays cached this long.
@@ -693,25 +697,97 @@ impl Session {
         Ok(CommentLikeResult { code, message })
     }
 
-    /// Post one top-level video comment. The API `code`/`message` is returned
-    /// verbatim because the write can be risk-controlled or require a fresh
-    /// login even when the rest of the session still works.
-    pub async fn comment_post(&self, aid: i64, message: &str) -> Result<(i64, String)> {
+    /// Post one top-level video comment, optionally with image/GIF attachments.
+    /// The API `code`/`message` is returned verbatim because the write can be
+    /// risk-controlled or require a fresh login even when the rest of the
+    /// session still works.
+    pub async fn comment_post(
+        &self,
+        aid: i64,
+        message: &str,
+        pictures: &[CommentPicture],
+    ) -> Result<(i64, String)> {
         if aid <= 0 {
             bail!("评论参数无效（aid={aid}）");
         }
         let message = message.trim();
-        if message.is_empty() {
+        if message.is_empty() && pictures.is_empty() {
             bail!("评论内容不能为空");
         }
         if message.chars().count() > 1000 {
             bail!("评论最多 1000 个字");
         }
         let csrf = self.csrf_cookie()?;
-        let body = comment_add_body(aid, message, &csrf);
+        let body = comment_add_body(aid, message, pictures, &csrf);
         let referer = format!("https://www.bilibili.com/video/av{aid}");
         self.post_form_code("comment/add", COMMENT_ADD_URL, &referer, body)
             .await
+    }
+
+    /// Upload one local image/GIF for a comment and return the `img_src` /
+    /// dimensions the reply endpoint expects in its `pictures` JSON field.
+    pub async fn comment_upload_image(&self, path: &std::path::Path) -> Result<CommentPicture> {
+        let bytes = std::fs::read(path)
+            .map_err(|error| anyhow!("读取图片失败：{error}"))?;
+        if bytes.is_empty() {
+            bail!("图片文件是空的");
+        }
+        if bytes.len() > 20 * 1024 * 1024 {
+            bail!("图片不能超过 20 MB");
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("comment-image");
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime = match extension.as_str() {
+            "jpg" | "jpeg" => "image/jpeg",
+            "png" => "image/png",
+            "gif" => "image/gif",
+            _ => bail!("评论图片只支持 jpg / png / gif"),
+        };
+        let csrf = self.csrf_cookie()?;
+        let part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(name.to_string())
+            .mime_str(mime)
+            .map_err(|error| anyhow!("图片类型无效：{error}"))?;
+        let form = reqwest::multipart::Form::new()
+            .part("file_up", part)
+            .text("category", "daily")
+            .text("biz", "new_dyn")
+            .text("csrf", csrf);
+        let response = self
+            .client
+            .post(COMMENT_UPLOAD_URL)
+            .header(REFERER, "https://www.bilibili.com/")
+            .timeout(std::time::Duration::from_secs(120))
+            .multipart(form)
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let text = response.text().await?;
+        let resp: CommentUploadResp = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|error| anyhow!("图片上传响应解析失败（HTTP {status}）：{error}"))?;
+        crate::debug_log(&format!(
+            "comment image upload http={status} code={} msg={}",
+            resp.code, resp.message
+        ));
+        if resp.code != 0 {
+            bail!("{}（code={}, HTTP {status}）", resp.message, resp.code);
+        }
+        let data = resp
+            .data
+            .ok_or_else(|| anyhow!("图片上传响应缺少 data"))?;
+        Ok(CommentPicture {
+            img_src: comment_image_url(&data.image_url),
+            img_width: data.image_width.max(0),
+            img_height: data.image_height.max(0),
+            img_size: data.img_size.max(0.0),
+        })
     }
 
     // -- Write helper -------------------------------------------------------
@@ -3964,6 +4040,9 @@ pub struct CommentPicture {
     pub img_src: String,
     pub img_width: i64,
     pub img_height: i64,
+    /// Size in KB as reported by the upload endpoint; 0 for old payloads.
+    #[serde(default)]
+    pub img_size: f64,
 }
 
 /// One comment: either a top-level comment or one of its replies.
@@ -4034,12 +4113,26 @@ fn comment_like_body(aid: i64, rpid: i64, liked: bool, csrf: &str) -> String {
     )
 }
 
-fn comment_add_body(aid: i64, message: &str, csrf: &str) -> String {
-    format!(
-        "oid={aid}&type=1&message={}&csrf={}",
-        encode_component(message),
-        encode_component(csrf)
-    )
+fn comment_add_body(
+    aid: i64,
+    message: &str,
+    pictures: &[CommentPicture],
+    csrf: &str,
+) -> String {
+    let mut body = format!(
+        "oid={aid}&type=1&message={}",
+        encode_component(message)
+    );
+    if !pictures.is_empty() {
+        if let Ok(json) = serde_json::to_string(pictures) {
+            body.push_str("&pictures=");
+            body.push_str(&encode_component(&json));
+        }
+        body.push_str("&at_name_to_mid={}&has_vote_option=true&gaia_source=main_web");
+    }
+    body.push_str("&plat=1&csrf=");
+    body.push_str(&encode_component(csrf));
+    body
 }
 
 // ---------------------------------------------------------------------------
@@ -5091,6 +5184,30 @@ struct CommentPictureRaw {
     img_width: Option<i64>,
     #[serde(default)]
     img_height: Option<i64>,
+    #[serde(default)]
+    img_size: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct CommentUploadResp {
+    #[serde(default)]
+    code: i64,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    data: Option<CommentUploadData>,
+}
+
+#[derive(Deserialize)]
+struct CommentUploadData {
+    #[serde(default)]
+    image_url: String,
+    #[serde(default)]
+    image_width: i64,
+    #[serde(default)]
+    image_height: i64,
+    #[serde(default)]
+    img_size: f64,
 }
 
 #[derive(Deserialize, Default)]
@@ -5976,6 +6093,7 @@ fn comment_from(raw: CommentRaw) -> Comment {
                         img_src,
                         img_width: raw.img_width.unwrap_or(0).max(0),
                         img_height: raw.img_height.unwrap_or(0).max(0),
+                        img_size: raw.img_size.unwrap_or(0.0).max(0.0),
                     })
                 })
                 .collect();
@@ -6120,8 +6238,8 @@ mod up_tests {
 mod message_pagination_tests {
     use super::{
         comment_add_body, comment_like_body, dm_page_from, msg_cursor_params, msg_page_from,
-        DmMessagesResp, MsgCursor, MsgFeedResp, MsgKind, VipCatalogResp, VipTaskPage,
-        COMMENT_ADD_URL, VIP_POINT_URL, VIP_PRIVILEGE_CATALOG_URL,
+        CommentPicture, DmMessagesResp, MsgCursor, MsgFeedResp, MsgKind, VipCatalogResp,
+        VipTaskPage, COMMENT_ADD_URL, VIP_POINT_URL, VIP_PRIVILEGE_CATALOG_URL,
     };
 
     /// Captured 回复我的 shape: `data.items` + `data.cursor{id,time,is_end}`.
@@ -6360,13 +6478,29 @@ mod message_pagination_tests {
     #[test]
     fn comment_add_body_encodes_the_message_and_csrf() {
         assert_eq!(
-            comment_add_body(456, "a&b = c", "csrf value"),
-            "oid=456&type=1&message=a%26b%20%3D%20c&csrf=csrf%20value"
+            comment_add_body(456, "a&b = c", &[], "csrf value"),
+            "oid=456&type=1&message=a%26b%20%3D%20c&plat=1&csrf=csrf%20value"
         );
         assert_eq!(
             COMMENT_ADD_URL,
             "https://api.bilibili.com/x/v2/reply/add"
         );
+    }
+
+    #[test]
+    fn comment_add_body_includes_picture_json() {
+        let pictures = vec![CommentPicture {
+            img_src: "https://i0.hdslb.com/bfs/new_dyn/a.png".to_string(),
+            img_width: 640,
+            img_height: 360,
+            img_size: 12.5,
+        }];
+        let body = comment_add_body(456, "看图", &pictures, "csrf value");
+        assert!(body.contains("&pictures="));
+        assert!(body.contains("img%5Fsrc"));
+        assert!(body.contains("img%5Fwidth"));
+        assert!(body.contains("img%5Fsize"));
+        assert!(body.ends_with("&plat=1&csrf=csrf%20value"));
     }
 
     #[test]

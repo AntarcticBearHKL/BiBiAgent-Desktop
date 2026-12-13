@@ -722,6 +722,7 @@ pub struct Layout {
     /// Composer pinned to the bottom of the comments tab.
     pub comments_compose: Rect,
     pub comments_input: Rect,
+    pub comments_attach: Rect,
     pub comments_send: Rect,
     /// Retry button inside the centered error card.
     pub error_retry: Rect,
@@ -1164,10 +1165,16 @@ impl Layout {
             right: comments_compose.right,
             bottom: comments_compose.bottom - 10.0 * s,
         };
+        let comments_attach = Rect {
+            left: comments_send.left - 40.0 * s,
+            top: comments_send.top,
+            right: comments_send.left - 6.0 * s,
+            bottom: comments_send.bottom,
+        };
         let comments_input = Rect {
             left: comments_compose.left,
             top: comments_compose.top + 10.0 * s,
-            right: comments_send.left - 8.0 * s,
+            right: comments_attach.left - 6.0 * s,
             bottom: comments_compose.bottom - 10.0 * s,
         };
         let error_h = 156.0 * s;
@@ -1292,6 +1299,7 @@ impl Layout {
             comments_sort,
             comments_compose,
             comments_input,
+            comments_attach,
             comments_send,
             error_retry,
             stats: sidebar_content,
@@ -2121,6 +2129,11 @@ pub struct UiModel {
     pub comment_input: String,
     pub comment_input_focus: bool,
     pub comment_sending: bool,
+    /// Uploaded image/GIF for the next comment. `comment_has_attachment` stays
+    /// true even when the local thumbnail frame could not be decoded.
+    pub comment_attachment: Option<MediaImageData>,
+    pub comment_has_attachment: bool,
+    pub comment_uploading: bool,
     /// 0 = 最热 (likes), 1 = 最新 (time). Animated by the engine so the sort
     /// pill glides between the two segments.
     pub comments_sort_mix: f32,
@@ -5813,7 +5826,7 @@ impl Overlay {
 
     /// Pinned comment composer: one input line, send button and a faint hint.
     /// The text is engine state; the painter only mirrors it.
-    unsafe fn draw_comments_compose(&self, model: &UiModel, layout: &Layout) {
+    unsafe fn draw_comments_compose(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let compose = layout.comments_compose;
         self.fill(compose, &self.sidebar_wallpaper);
@@ -5844,6 +5857,47 @@ impl Overlay {
             1.0 * s,
             None,
         );
+        let attach = layout.comments_attach;
+        let attach_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(attach),
+            radiusX: 9.0 * s,
+            radiusY: 9.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&attach_round, &self.sidebar_chip);
+        self.d2d.DrawRoundedRectangle(
+            &attach_round,
+            if model.comment_uploading {
+                &self.accent_blue
+            } else {
+                &self.sidebar_panel_line
+            },
+            1.0 * s,
+            None,
+        );
+        self.text_centered("图", attach, &self.comment_meta_format, &self.sidebar_text);
+        let thumb = comment_attachment_rect(layout);
+        if model.comment_uploading {
+            self.fill(thumb, &self.sidebar_chip);
+            self.text_centered("…", thumb, &self.comment_meta_format, &self.sidebar_text_faint);
+        } else if let Some(image) = &model.comment_attachment {
+            self.fill(thumb, &self.sidebar_chip);
+            let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
+            if let Some(bitmap) = self.media_bitmap_for(image, frame) {
+                self.draw_image_fit(&bitmap, thumb, 3.0 * s);
+            }
+            let close = Rect {
+                right: thumb.right,
+                top: thumb.top,
+                left: thumb.right - 15.0 * s,
+                bottom: thumb.top + 15.0 * s,
+            };
+            self.fill(close, &self.toast_bg);
+            self.text_centered("×", close, &self.comment_meta_format, &self.sidebar_text);
+        } else if model.comment_has_attachment {
+            self.text_centered("图", thumb, &self.comment_meta_format, &self.sidebar_text_faint);
+        }
+        let has_attachment = model.comment_has_attachment || model.comment_uploading;
+        let text_left = input.left + if has_attachment { 42.0 * s } else { 10.0 * s };
         let placeholder = if model.comment_sending {
             "正在发送评论…"
         } else if model.comment_input.is_empty() {
@@ -5859,7 +5913,7 @@ impl Overlay {
         self.text_box(
             text,
             Rect {
-                left: input.left + 10.0 * s,
+                left: text_left,
                 top: input.top,
                 right: input.right - 8.0 * s,
                 bottom: input.bottom,
@@ -5878,7 +5932,7 @@ impl Overlay {
             } else {
                 self.text_width(model.comment_input.as_str(), &self.comment_meta_format)
             };
-            let x = (input.left + 10.0 * s + width).min(input.right - 6.0 * s);
+            let x = (text_left + width).min(input.right - 6.0 * s);
             self.fill(
                 Rect {
                     left: x,
@@ -5891,7 +5945,10 @@ impl Overlay {
         }
 
         let send = layout.comments_send;
-        let can_send = !model.comment_input.trim().is_empty() && !model.comment_sending;
+        let can_send = (!model.comment_input.trim().is_empty()
+            || model.comment_has_attachment)
+            && !model.comment_sending
+            && !model.comment_uploading;
         let send_round = D2D1_ROUNDED_RECT {
             rect: to_d2d(send),
             radiusX: 9.0 * s,
@@ -11627,6 +11684,19 @@ fn comment_text_without_emotes(message: &str, emotes: &[CommentEmoteUi]) -> Stri
     text.trim().to_string()
 }
 
+/// Thumbnail slot at the left of the comment composer input.
+pub fn comment_attachment_rect(layout: &Layout) -> Rect {
+    let s = layout.scale.max(0.75);
+    let input = layout.comments_input;
+    let size = (input.bottom - input.top - 6.0 * s).clamp(18.0 * s, 32.0 * s);
+    Rect {
+        left: input.left + 3.0 * s,
+        top: input.top + 3.0 * s,
+        right: input.left + 3.0 * s + size,
+        bottom: input.top + 3.0 * s + size,
+    }
+}
+
 /// Close target for the full-window comment preview, in client pixels.
 pub fn comment_preview_close_rect(layout: &Layout) -> Rect {
     let s = layout.scale.max(0.75);
@@ -11886,7 +11956,8 @@ mod tests {
             assert!(layout.comments_compose.bottom <= layout.sidebar_content.bottom + 0.01);
             assert!(layout.comments_compose.top > layout.comments_header.bottom);
             assert!(layout.comments_input.right > layout.comments_input.left + 80.0);
-            assert!(layout.comments_send.left > layout.comments_input.right);
+            assert!(layout.comments_attach.left > layout.comments_input.right);
+            assert!(layout.comments_send.left > layout.comments_attach.right);
             assert!(layout.popup_time.right > layout.popup_time.left);
             assert!(layout.popup_text.right > layout.popup_text.left + 80.0);
             assert!(layout.popup_send.left > layout.popup_text.right);

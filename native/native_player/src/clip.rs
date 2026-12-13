@@ -14,7 +14,8 @@ use anyhow::{bail, Context, Result};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Controls::Dialogs::{
-    GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+    GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+    OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, IsWindowVisible, SetForegroundWindow,
@@ -918,6 +919,33 @@ unsafe extern "system" fn find_save_dialog(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(0);
     }
     BOOL(1)
+}
+
+/// Pick one local jpg / png / gif for the comment composer.
+pub fn open_image_dialog(hwnd: HWND) -> Option<PathBuf> {
+    let filter: Vec<u16> = "图片 / 动图\0*.jpg;*.jpeg;*.png;*.gif\0所有文件\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "选择评论图片\0".encode_utf16().collect();
+    let mut file: Vec<u16> = vec![0; 1024];
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY,
+        ..Default::default()
+    };
+    raise_save_dialog_when_ready(hwnd);
+    let accepted = unsafe { GetOpenFileNameW(&mut dialog).as_bool() };
+    if !accepted {
+        return None;
+    }
+    let end = file.iter().position(|value| *value == 0).unwrap_or(file.len());
+    let value = String::from_utf16_lossy(&file[..end]);
+    (!value.trim().is_empty()).then(|| PathBuf::from(value))
 }
 
 fn save_dialog(hwnd: HWND, default_name: &str, mode: ClipMode) -> Option<PathBuf> {

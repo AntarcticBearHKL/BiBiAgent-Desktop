@@ -1113,7 +1113,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         "video.comment.post" => {
             let session = app.session().await?;
             let (code, message) = session
-                .comment_post(num(&params, "aid"), &text(&params, "message"))
+                .comment_post(num(&params, "aid"), &text(&params, "message"), &[])
                 .await
                 .map_err(e)?;
             Ok(json!({ "code": code, "message": message }))
