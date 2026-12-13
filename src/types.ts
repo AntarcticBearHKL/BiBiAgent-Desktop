@@ -65,6 +65,7 @@ export interface Settings {
   interp_hz: number;
   deepseek_key: string;
   fish_model: string;
+  workspace_dir: string;
   fish_instruction: string;
   fish_budget_videos: number;
   fish_interval_ms: number;

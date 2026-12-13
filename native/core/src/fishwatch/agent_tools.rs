@@ -95,6 +95,30 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 30,
         },
         AgentToolSpec {
+            name: "workspace_list",
+            label: "工作区列表",
+            description: "列出 Agent 工作区里的文件和文件夹；只接受相对路径。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "workspace_read",
+            label: "读取文件",
+            description: "读取工作区内的文件，默认按 UTF-8 文本返回，也可用 base64 读取原始字节。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "workspace_write",
+            label: "写入文件",
+            description: "在工作区内新建或覆盖文件；只接受相对路径，越界路径会被拒绝。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "workspace_mkdir",
+            label: "新建文件夹",
+            description: "在工作区内创建文件夹；只接受相对路径。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
             name: "video_peaks",
             label: "高能时刻",
             description: "按弹幕密度找视频高潮。",
@@ -271,6 +295,10 @@ pub fn tool_label(name: &str) -> &'static str {
         "knowledge_add" => "新增知识",
         "knowledge_update" => "修改知识",
         "knowledge_delete" => "删除知识",
+        "workspace_list" => "工作区列表",
+        "workspace_read" => "读取文件",
+        "workspace_write" => "写入文件",
+        "workspace_mkdir" => "新建文件夹",
         "rate_video" => "点评打分",
         "search_videos" => "搜索视频",
         "search_users" => "搜索 UP",
@@ -675,6 +703,69 @@ fn extra_chat_tools() -> serde_json::Value {
                         "key": { "type": "string", "description": "要删除的 key" }
                     },
                     "required": ["key"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_list",
+                "description": "列出 Agent 工作区里的文件和文件夹。path 必须是工作区内的相对路径；空串表示工作区根目录。工具只能访问安装时选择的工作区，绝对路径、盘符、.. 和符号链接都会被拒绝。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "工作区内的相对路径；空串表示根目录。" },
+                        "recursive": { "type": "boolean", "description": "是否递归列出，默认 false。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "最多返回多少项，默认 200。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_read",
+                "description": "读取 Agent 工作区内的一个文件。path 必须是相对路径；默认按 UTF-8 文本返回，二进制内容可把 encoding 设为 base64。文件过大会被拒绝，可调大 max_bytes（最大 262144）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "工作区内的相对文件路径。" },
+                        "encoding": { "type": "string", "enum": ["text", "base64"], "description": "默认 text。" },
+                        "max_bytes": { "type": "integer", "minimum": 1, "maximum": 262144, "description": "读取上限，默认 65536 字节。" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_write",
+                "description": "在 Agent 工作区内新建或覆盖文件，可自动创建父文件夹。path 必须是相对路径；不允许绝对路径、盘符、.. 或符号链接逃逸。默认写 UTF-8 文本，也可用 base64 写原始字节。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "工作区内的相对文件路径。" },
+                        "content": { "type": "string", "description": "要写入的内容。" },
+                        "encoding": { "type": "string", "enum": ["text", "base64"], "description": "默认 text。" },
+                        "append": { "type": "boolean", "description": "追加而不是覆盖，默认 false。" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_mkdir",
+                "description": "在 Agent 工作区内创建一个文件夹（可递归创建父级）。path 必须是相对路径，越界路径会被拒绝。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "工作区内的相对文件夹路径。" }
+                    },
+                    "required": ["path"]
                 }
             }
         },
@@ -1209,6 +1300,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\
 - 连续调用 B 站接口比较密集时，先用 wait 等 1–5 秒；wait 单次最多 5 秒，需要更久就重复调用，不要用一次超长等待。\n\
 - 需要站外资料时用 web_search 搜网页；引用结果时给出标题和链接，不要把摘要当原文，也不要编造搜索结果。\n\
+- 工作区：用户让你保存、读取或整理文件时，用 workspace_list / workspace_read / workspace_write / workspace_mkdir，所有 path 都必须是工作区内的相对路径；不要使用绝对路径、盘符或 ..，也不要尝试绕过工作区限制。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
@@ -1693,6 +1785,10 @@ mod tests {
             "follow",
             "wait",
             "web_search",
+            "workspace_list",
+            "workspace_read",
+            "workspace_write",
+            "workspace_mkdir",
         ] {
             assert!(chat.iter().any(|item| item == name), "chat schema misses {name}");
             assert!(!watch.iter().any(|item| item == name), "watch schema gained {name}");
@@ -1701,10 +1797,14 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 38);
+        assert_eq!(chat.len(), 42);
         assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("make_poster"), "生成画报");
         assert_eq!(tool_label("knowledge_add"), "新增知识");
+        assert_eq!(tool_label("workspace_list"), "工作区列表");
+        assert_eq!(tool_label("workspace_read"), "读取文件");
+        assert_eq!(tool_label("workspace_write"), "写入文件");
+        assert_eq!(tool_label("workspace_mkdir"), "新建文件夹");
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");

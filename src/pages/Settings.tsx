@@ -332,6 +332,13 @@ export default function SettingsPage() {
                   <button className="btn sm" onClick={checkUpdate}>检查更新</button>
                 )}
               </SettingsRow>
+              <SettingsRow name="Agent 工作区" desc={settings.workspace_dir ? `Agent 唯一可读写目录：${settings.workspace_dir}` : '安装时选择；空值使用文档目录'}>
+                <button className="btn sm" onClick={() => settings.workspace_dir && window.o11a1.shell.openPath(settings.workspace_dir)}>打开</button>
+                <button className="btn sm" onClick={async () => {
+                  const dir = await window.o11a1.dialog.pickFolder('选择 Agent 工作区');
+                  if (dir) saveSettings({ workspace_dir: dir });
+                }}>更换</button>
+              </SettingsRow>
               <SettingsRow name="数据目录" desc="设置、账号、缓存与下载">
                 <button className="btn sm" onClick={() => window.o11a1.info().then((info: any) => window.o11a1.shell.openPath(info.dataRoot))}>打开</button>
               </SettingsRow>

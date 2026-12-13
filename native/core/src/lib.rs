@@ -35,6 +35,7 @@ pub mod paths;
 pub mod settings;
 pub mod theme;
 pub mod wbi;
+pub mod workspace;
 
 // ---- 养鱼 (fish) -----------------------------------------------------------
 // The watch plan (metadata / subtitle / outline / comments / ASR / frames),

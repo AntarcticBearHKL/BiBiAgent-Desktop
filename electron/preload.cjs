@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('o11a1', {
   },
   dialog: {
     error: (title, message) => ipcRenderer.invoke('dialog:error', title, message),
+    pickFolder: (title) => ipcRenderer.invoke('dialog:pick-folder', title),
   },
   share: {
     open: (text) => ipcRenderer.invoke('share:open', text),

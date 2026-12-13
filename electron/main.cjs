@@ -12,7 +12,7 @@ const { app, BrowserWindow, ipcMain, screen, session, Tray, Menu, nativeImage, s
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const https = require('https');
 const updater = require('./updater.cjs');
 
@@ -85,6 +85,84 @@ let windowResize = null;
 function dataRoot() {
   const dir = path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/// The installer's workspace page writes the chosen folder to HKCU. A portable
+/// run has no registry value, so the default is the user's Documents folder.
+function installerWorkspace() {
+  try {
+    // Fast existence check first; most portable runs have no registry value and
+    // should not pay for a PowerShell process on every start.
+    execFileSync('reg.exe', ['query', 'HKCU\\Software\\O11A1', '/v', 'Workspace'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 1500,
+    });
+  } catch {
+    return '';
+  }
+  try {
+    // `reg.exe` prints in the console code page, which mangles non-ASCII
+    // folder names. Ask PowerShell for UTF-8 bytes encoded as ASCII base64 so
+    // Chinese / Japanese workspace paths survive the trip.
+    const script =
+      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-ItemProperty -LiteralPath 'HKCU:\\Software\\O11A1' -Name 'Workspace' -ErrorAction Stop).Workspace))";
+    const encoded = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 },
+    ).trim();
+    const value = Buffer.from(encoded, 'base64').toString('utf8').trim();
+    return value && path.isAbsolute(value) ? value : '';
+  } catch {
+    return '';
+  }
+}
+
+/// Seed settings.workspace_dir once, before the engine starts. The Agent tools
+/// read this value from settings.json on every call; an existing user choice is
+/// never overwritten.
+function ensureWorkspace() {
+  const file = path.join(dataRoot(), 'settings.json');
+  let settings = {};
+  let parsed = false;
+  if (fs.existsSync(file)) {
+    try {
+      settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+      parsed = true;
+    } catch {
+      /* keep the fallback path; do not replace a corrupt settings file */
+    }
+  }
+  const configured =
+    typeof settings.workspace_dir === 'string' ? settings.workspace_dir.trim() : '';
+  const fallback = path.join(app.getPath('documents'), 'O11A1 Workspace');
+  const appData = path.resolve(app.getPath('userData'));
+  const unsafe = (candidate) => {
+    const resolved = path.resolve(candidate);
+    return (
+      resolved === appData ||
+      resolved.startsWith(appData + path.sep) ||
+      appData.startsWith(resolved + path.sep)
+    );
+  };
+  let dir = configured || installerWorkspace() || fallback;
+  if (!path.isAbsolute(dir) || unsafe(dir)) dir = fallback;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    dir = fallback;
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  if ((parsed || !fs.existsSync(file)) && configured !== dir) {
+    settings.workspace_dir = dir;
+    try {
+      fs.writeFileSync(file, JSON.stringify(settings, null, 2));
+    } catch {
+      /* a read-only settings file still uses the in-memory default */
+    }
+  }
   return dir;
 }
 
@@ -1283,6 +1361,8 @@ app.whenReady().then(() => {
       callback({ requestHeaders: details.requestHeaders });
     },
   );
+  migrateLegacyData(dataRoot());
+  ensureWorkspace();
   startEngine();
   createWindow(true);
   createTray();
@@ -1521,6 +1601,21 @@ ipcMain.handle('shell:openPath', (_event, target) => {
 });
 ipcMain.handle('dialog:error', (_event, title, message) => {
   dialog.showMessageBox({ type: 'error', title, message });
+});
+ipcMain.handle('dialog:pick-folder', async (event, title) => {
+  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  const result = await dialog.showOpenDialog(win, {
+    title: title || '选择文件夹',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths[0]) return '';
+  const dir = path.resolve(result.filePaths[0]);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    /* the picker only returns existing directories, so this is best-effort */
+  }
+  return dir;
 });
 
 // ---- clipboard share links ------------------------------------------------

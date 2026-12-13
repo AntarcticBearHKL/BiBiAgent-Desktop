@@ -1,6 +1,6 @@
 {
   "name": "o11a1-electron",
-  "version": "0.9.134",
+  "version": "0.9.136",
   "private": true,
   "description": "O11A1 Electron UI + Rust video engine",
   "author": "O11A1",
@@ -68,7 +68,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "include": "build/installer.nsh"
     }
   }
 }

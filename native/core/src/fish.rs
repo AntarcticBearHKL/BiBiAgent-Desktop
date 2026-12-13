@@ -6880,6 +6880,10 @@ impl FishEngine {
             "knowledge_add" => self.tool_knowledge_add(&args),
             "knowledge_update" => self.tool_knowledge_update(&args),
             "knowledge_delete" => self.tool_knowledge_delete(&args),
+            "workspace_list" => self.tool_workspace_list(&args),
+            "workspace_read" => self.tool_workspace_read(&args),
+            "workspace_write" => self.tool_workspace_write(&args),
+            "workspace_mkdir" => self.tool_workspace_mkdir(&args),
             "rate_video" => self.tool_rate_video(state, &args),
             "search_videos" => self.tool_search_videos(session, &args),
             "search_users" => self.tool_search_users(session, &args),
@@ -7372,6 +7376,95 @@ impl FishEngine {
             serde_json::json!({ "action": "delete", "key": key }),
             format!("已删除知识：{key}"),
         ))
+    }
+
+    fn tool_workspace_list(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let settings = crate::settings::load();
+        let workspace = crate::workspace::Workspace::from_settings(&settings)?;
+        let path = args.get("path").and_then(|value| value.as_str()).unwrap_or("");
+        let recursive = args
+            .get("recursive")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(200) as usize;
+        let list = workspace.list(path, recursive, limit)?;
+        let count = list.get("count").and_then(|value| value.as_u64()).unwrap_or(0);
+        Ok(plain_tool_outcome(list, format!("工作区 · {count} 项")))
+    }
+
+    fn tool_workspace_read(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let settings = crate::settings::load();
+        let workspace = crate::workspace::Workspace::from_settings(&settings)?;
+        let path = args
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if path.trim().is_empty() {
+            bail!("workspace_read 需要相对路径 path");
+        }
+        let encoding = args
+            .get("encoding")
+            .and_then(|value| value.as_str())
+            .unwrap_or("text");
+        let max_bytes = args
+            .get("max_bytes")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(65_536) as usize;
+        let read = workspace.read(path, encoding, max_bytes)?;
+        let bytes = read.get("bytes").and_then(|value| value.as_u64()).unwrap_or(0);
+        Ok(plain_tool_outcome(
+            read,
+            format!("读取 {path} · {bytes} 字节"),
+        ))
+    }
+
+    fn tool_workspace_write(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let settings = crate::settings::load();
+        let workspace = crate::workspace::Workspace::from_settings(&settings)?;
+        let path = args
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if path.trim().is_empty() {
+            bail!("workspace_write 需要相对路径 path");
+        }
+        let Some(content) = args.get("content").and_then(|value| value.as_str()) else {
+            bail!("workspace_write 需要 content");
+        };
+        let encoding = args
+            .get("encoding")
+            .and_then(|value| value.as_str())
+            .unwrap_or("text");
+        let append = args
+            .get("append")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let written = workspace.write(path, content, encoding, append)?;
+        let bytes = written
+            .get("bytes")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        Ok(plain_tool_outcome(
+            written,
+            format!("写入 {path} · {bytes} 字节"),
+        ))
+    }
+
+    fn tool_workspace_mkdir(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let settings = crate::settings::load();
+        let workspace = crate::workspace::Workspace::from_settings(&settings)?;
+        let path = args
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if path.trim().is_empty() {
+            bail!("workspace_mkdir 需要相对路径 path");
+        }
+        let made = workspace.mkdir(path)?;
+        Ok(plain_tool_outcome(made, format!("新建文件夹 {path}")))
     }
 
     fn tool_make_poster(

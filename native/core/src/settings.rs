@@ -325,6 +325,10 @@ pub struct Settings {
     /// [`default_fish_model`]。
     #[serde(default = "default_fish_model")]
     pub fish_model: String,
+    /// Agent 唯一可读写的文件夹。安装器会写入安装时选择的路径；空串时由
+    /// Electron 在启动时按「文档 / O11A1 Workspace」补齐。
+    #[serde(default)]
+    pub workspace_dir: String,
     /// 鱼主人的指令：拼在每条养鱼提示词的最后一段，告诉鲸鱼该怎么看视频。
     /// 空白值在加载时回落到 [`default_fish_instruction`]。
     #[serde(default = "default_fish_instruction")]
@@ -1594,6 +1598,7 @@ impl Default for Settings {
             interp_hz: 0,
             deepseek_key: String::new(),
             fish_model: default_fish_model(),
+            workspace_dir: String::new(),
             fish_instruction: default_fish_instruction(),
             fish_budget_videos: default_fish_budget_videos(),
             fish_interval_ms: default_fish_interval_ms(),
@@ -1751,6 +1756,7 @@ pub fn load() -> Settings {
         interp_hz: normalise_interp_hz(settings.interp_hz),
         deepseek_key: settings.deepseek_key.trim().to_string(),
         fish_model: normalise_fish_model(&settings.fish_model),
+        workspace_dir: settings.workspace_dir.trim().to_string(),
         fish_instruction: normalise_fish_instruction(&settings.fish_instruction),
         fish_budget_videos: normalise_fish_budget(settings.fish_budget_videos),
         fish_interval_ms: normalise_fish_interval(settings.fish_interval_ms),
