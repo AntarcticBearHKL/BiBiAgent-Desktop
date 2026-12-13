@@ -1883,7 +1883,7 @@ pub fn show_player(hwnd: HWND) {
 /// may deny a plain `SetForegroundWindow`; attaching to the foreground thread
 /// for the duration of the call is the standard fallback. This runs once, when
 /// the window is first revealed, and never sets topmost.
-fn activate_new_window(hwnd: HWND) {
+pub(crate) fn activate_new_window(hwnd: HWND) {
     unsafe {
         let foreground = GetForegroundWindow();
         let foreground_thread = if foreground.0.is_null() {

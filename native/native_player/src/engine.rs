@@ -4734,7 +4734,7 @@ impl Engine {
         let fallback = picture.image.clone();
         let url = picture.src.clone();
         let session = self.session.clone();
-        let owner = self.hwnd.0 as isize;
+        let owner = self.hwnd;
         let title = format!(
             "评论图片 {}/{}",
             picture_index + 1,
@@ -4742,44 +4742,40 @@ impl Engine {
         );
         let Some(session) = session else {
             if let Some(image) = fallback {
-                crate::imageview::open(self.hwnd, image, title);
+                crate::imageview::open(owner, image, title);
             } else {
                 self.show_toast("图片还在加载…", false);
             }
             return;
         };
-        self.show_toast("正在打开图片页面…", false);
-        let _ = std::thread::Builder::new()
-            .name("comment-image-full".into())
-            .spawn(move || {
-                let loaded = o11a1::bilibili::shared_runtime().and_then(|runtime| {
-                    runtime
-                        .block_on(session.fetch_image_frames(&url))
-                        .ok()
-                        .filter(|frames| !frames.is_empty())
-                });
-                let image = loaded.map(|frames| {
-                    let width = frames[0].width;
-                    let height = frames[0].height;
-                    let frames: Vec<MediaFrame> = frames
-                        .into_iter()
-                        .map(|frame| MediaFrame {
-                            rgba: Arc::new(frame.rgba),
-                            delay_ms: frame.delay_ms,
-                        })
-                        .collect();
-                    MediaImageData {
-                        id: 0,
-                        width,
-                        height,
-                        frames: Arc::new(frames),
-                    }
-                });
-                let image = image.or(fallback);
-                if let Some(image) = image {
-                    crate::imageview::open(HWND(owner as *mut std::ffi::c_void), image, title);
-                }
+        // The thumbnail is enough to open the page immediately; the original
+        // replaces it when the background download finishes. Waiting for the
+        // full image before creating the window made the click feel stalled.
+        crate::imageview::open_async(owner, fallback, title, move || {
+            let loaded = o11a1::bilibili::shared_runtime().and_then(|runtime| {
+                runtime
+                    .block_on(session.fetch_image_frames(&url))
+                    .ok()
+                    .filter(|frames| !frames.is_empty())
             });
+            loaded.map(|frames| {
+                let width = frames[0].width;
+                let height = frames[0].height;
+                let frames: Vec<MediaFrame> = frames
+                    .into_iter()
+                    .map(|frame| MediaFrame {
+                        rgba: Arc::new(frame.rgba),
+                        delay_ms: frame.delay_ms,
+                    })
+                    .collect();
+                MediaImageData {
+                    id: 0,
+                    width,
+                    height,
+                    frames: Arc::new(frames),
+                }
+            })
+        });
         log::line(&format!(
             "comment image page requested rpid={rpid} picture={picture_index}"
         ));
