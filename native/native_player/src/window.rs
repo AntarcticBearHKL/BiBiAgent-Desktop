@@ -35,11 +35,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
+    BringWindowToTop, CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetParent,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    IsZoomed, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
     ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
@@ -1892,6 +1893,10 @@ pub fn show_player(hwnd: HWND) {
         let _ = UpdateWindow(hwnd);
         apply_player_region(hwnd);
         update_shadow(hwnd);
+        // Raise once more after the first paint/region/shadow setup. A window
+        // that was just mapped can otherwise stay below the old foreground
+        // even though activation already succeeded.
+        raise_window_top(hwnd);
     }
 }
 
@@ -1912,13 +1917,43 @@ pub(crate) fn activate_new_window(hwnd: HWND) {
     }
 }
 
+/// Raise a normal window to the top of the non-topmost band. Activation alone
+/// only changes the foreground/input target on Windows; it does not reliably
+/// move the window above the previous foreground window. This is deliberately
+/// `HWND_TOP`, not `HWND_TOPMOST`: the player should come forward on a click
+/// or open, but must not stay pinned above other applications.
+unsafe fn raise_window_top(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let _ = SetWindowPos(
+        hwnd,
+        Some(HWND_TOP),
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+    );
+    let _ = BringWindowToTop(hwnd);
+}
+
 /// Activate a normal top-level window, restoring it first when minimized.
 /// Used for the first reveal and for a user click on a video window. The
 /// engine normally runs behind Electron, so attach to the current foreground
-/// thread for the duration of the call when Windows denies it.
+/// thread for the duration of the call when Windows denies it. Once the
+/// window is foreground, raise it explicitly; a foreground window can still
+/// sit below the previous foreground window if only SetForegroundWindow ran.
 fn activate_window(hwnd: HWND) {
     unsafe {
-        if hwnd.0.is_null() || GetForegroundWindow() == hwnd {
+        if hwnd.0.is_null() {
+            return;
+        }
+        if GetForegroundWindow() == hwnd {
+            // The first click can land here: the window is already foreground
+            // but still below the old foreground window. Raise it instead of
+            // returning without touching the z-order.
+            raise_window_top(hwnd);
             return;
         }
         if IsIconic(hwnd).as_bool() {
@@ -1947,6 +1982,7 @@ fn activate_window(hwnd: HWND) {
         if attached {
             let _ = AttachThreadInput(foreground_thread, own_thread, false);
         }
+        raise_window_top(hwnd);
     }
 }
 
@@ -1979,6 +2015,7 @@ pub(crate) fn raise_existing(hwnd: HWND) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
         activate_new_window(hwnd);
+        raise_window_top(hwnd);
     }
 }
 

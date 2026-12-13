@@ -387,6 +387,7 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  mainWindow.moveTop();
 }
 
 function entryForWindow(win) {
@@ -938,9 +939,13 @@ function loadClipRenderer(win, playerId) {
 function presentClipWindow(win) {
   if (win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
-  // A normal window: no always-on-top and no forced z-order. Windows decides
-  // whether it comes forward based on the user's click and current focus.
+  // Keep it a normal window, but do not rely on show() alone: focus + moveTop
+  // is what actually raises an already-visible Electron window above the
+  // native player. Without this, opening 赛博松树 can look like nothing
+  // happened because the editor stayed behind the video.
   win.show();
+  if (!win.isFocused()) win.focus();
+  win.moveTop();
 }
 
 function openClipWindow(playerId) {
