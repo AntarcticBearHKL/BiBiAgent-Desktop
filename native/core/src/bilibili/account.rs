@@ -3318,12 +3318,14 @@ mod comment_tests {
                     },
                     "member": { "mid": 7, "uname": "用户A", "avatar": "http://i0.hdslb.com/a.png" },
                     "like": 5, "ctime": 1600000100, "rcount": 2,
+                    "reply_control": { "location": "IP属地：北京" },
                     "replies": [
                         {
                             "rpid": 101,
                             "content": { "message": "楼中楼" },
                             "member": { "mid": "8", "uname": "用户B", "avatar": "" },
-                            "like": "1", "ctime": 1600000200, "rcount": 0
+                            "like": "1", "ctime": 1600000200, "rcount": 0,
+                            "reply_control": { "location": "IP属地: 广东" }
                         }
                     ]
                 },
@@ -3414,6 +3416,8 @@ mod comment_tests {
         assert_eq!(first.map(|c| c.user.mid), Some(7));
         assert_eq!(first.map(|c| c.ctime), Some(1600000100));
         assert_eq!(first.map(|c| c.rcount), Some(2));
+        // Both Chinese and ASCII colons are stripped from the IP region.
+        assert_eq!(first.map(|c| c.location.as_str()), Some("北京"));
         assert_eq!(first.map(|c| c.replies.len()), Some(1));
         assert_eq!(
             first.map(|c| c.message.clone()),
@@ -3442,6 +3446,10 @@ mod comment_tests {
         assert_eq!(
             first.and_then(|c| c.replies.first()).map(|c| c.user.mid),
             Some(8)
+        );
+        assert_eq!(
+            first.and_then(|c| c.replies.first()).map(|c| c.location.as_str()),
+            Some("广东")
         );
         assert_eq!(page.comments.get(1).map(|c| c.replies.len()), Some(0));
         assert!(page
@@ -4054,6 +4062,9 @@ pub struct Comment {
     pub like: u64,
     /// Unix seconds.
     pub ctime: i64,
+    /// Bilibili's IP region with the `IP属地：` prefix removed (`广东`);
+    /// empty when the comment hides it.
+    pub location: String,
     /// Number of replies this comment has (0 for a leaf reply).
     pub rcount: i64,
     /// The API's own `action` bit (`1` = this account already liked it).
@@ -5153,9 +5164,18 @@ struct CommentRaw {
     /// `1` when the current account already liked this comment.
     #[serde(default, deserialize_with = "de_i64_flexible")]
     action: i64,
+    /// Per-comment display controls; `location` carries `IP属地：...`.
+    #[serde(default)]
+    reply_control: Option<CommentReplyControlRaw>,
     /// A few preview replies, inlined by the list endpoint.
     #[serde(default)]
     replies: Option<Vec<CommentRaw>>,
+}
+
+#[derive(Deserialize, Default)]
+struct CommentReplyControlRaw {
+    #[serde(default)]
+    location: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -6111,12 +6131,28 @@ fn comment_from(raw: CommentRaw) -> Comment {
         message,
         like: raw.like,
         ctime: raw.ctime,
+        location: raw
+            .reply_control
+            .map(|control| comment_region(&control.location))
+            .unwrap_or_default(),
         rcount: raw.rcount,
         liked: raw.action != 0,
         replies,
         emote,
         pictures,
     }
+}
+
+/// `IP属地：广东` -> `广东`. The row already labels the field, so keeping the
+/// prefix would waste most of the narrow meta line.
+fn comment_region(location: &str) -> String {
+    let location = location.trim();
+    for prefix in ["IP属地：", "IP属地:"] {
+        if let Some(region) = location.strip_prefix(prefix) {
+            return region.trim().to_string();
+        }
+    }
+    location.to_string()
 }
 
 /// Comment media URLs are served over HTTPS; the API still emits `http://` on

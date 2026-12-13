@@ -198,6 +198,7 @@ export interface Comment {
   message: string;
   like: number;
   ctime: number;
+  location?: string;
   rcount: number;
   liked: boolean;
   replies: Comment[];

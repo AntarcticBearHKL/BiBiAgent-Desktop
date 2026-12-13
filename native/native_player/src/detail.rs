@@ -71,6 +71,7 @@ pub struct CommentData {
     pub message: String,
     pub likes: u64,
     pub ctime: i64,
+    pub location: String,
     pub pinned: bool,
     pub reply_count: i64,
     pub avatar_url: String,
@@ -732,8 +733,12 @@ fn load_comments(
             .into_iter()
             .map(|comment| comment_from(comment, false)),
     );
+    let located = comments
+        .iter()
+        .filter(|comment| !comment.location.trim().is_empty())
+        .count();
     log::line(&format!(
-        "detail comments aid={aid} hot={} n={} total={} end={}",
+        "detail comments aid={aid} hot={} n={} located={located} total={} end={}",
         u8::from(hot),
         comments.len(),
         page.total,
@@ -796,6 +801,7 @@ fn comment_from(comment: o11a1::bilibili::Comment, pinned: bool) -> CommentData 
         message: comment.message.replace('\n', " "),
         likes: comment.like,
         ctime: comment.ctime,
+        location: comment.location,
         pinned,
         reply_count: comment.rcount,
         avatar_url: avatar,
