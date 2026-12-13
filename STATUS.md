@@ -156,6 +156,7 @@
   - 画面观察复用 `frames::lab`，最多 60 帧；视频太长时提高 `interval_s`。
   - 修复 vision 请求误用固定地址：现在走设置里的 endpoint / model（OpenCode Go），不会再 401。
   - 实测 `BV1ftx566EDp`（70 秒，无官方字幕）：7 帧 / 2 张拼图，约 20 秒返回 `source: "vision"`，关键词和屏幕文字正常。
+  - 实测 `BV1nhyPzCEZc`（2:53，无官方字幕）：17 帧 / 3 张拼图，约 44 秒返回 18 段 `source: "vision"`。
 - **0.9.147 关键词支持关注点分组**：
   - `video.keywords` 新增可选 `focus` 数组（如 `["有什么", "是什么", "适合谁"]`）；每段返回 `keywords_by_focus`，键与关注点原文完全一致，值为该关注点相关的关键词。
   - `keywords` 保留为所有关注点关键词的并集，向后兼容；不传 `focus` 时输出与 0.9.146 相同。
