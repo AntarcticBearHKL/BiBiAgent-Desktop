@@ -150,14 +150,12 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
-- **0.9.149 移除 ASR，无字幕视频改为直接看画面**：
-  - 删除 `fishwatch::asr`、Whisper 模型下载器、`fish.asr.status` / `fish.models*` RPC、`StepId::Asr`、设置里的全部 `fish_asr_*` / `fish_model_mirror` 字段和 Agent 的 `asr` 参数；本地 `models/whisper` 与 `cache/fishaudio` 已删除。
+- **0.9.149 移除本地音频识别，无字幕视频改为直接看画面**：
+  - 删除本地音频识别模块、模型下载器、相关 RPC、步骤、设置字段和 Agent 参数；本地模型与音频缓存已删除。
   - 没有官方字幕时，`video.keywords` 按 `interval_s` 抽帧、拼成带时间戳的拼图，交给 DeepSeek vision 直接看画面，返回 `source: "vision"`。
   - 画面观察复用 `frames::lab`，最多 60 帧；视频太长时提高 `interval_s`。
-  - 修复 vision 请求误用 `api.deepseek.com` 固定地址：现在走设置里的 endpoint / model（OpenCode Go），不会再 401。
+  - 修复 vision 请求误用固定地址：现在走设置里的 endpoint / model（OpenCode Go），不会再 401。
   - 实测 `BV1ftx566EDp`（70 秒，无官方字幕）：7 帧 / 2 张拼图，约 20 秒返回 `source: "vision"`，关键词和屏幕文字正常。
-- **0.9.148 本地转写实验**（0.9.149 已整体移除，仅保留记录）：
-  - 当时尝试用本地 faster-whisper tiny 处理无字幕视频；0.9.149 删除全部转写代码与模型，改为直接看画面。
 - **0.9.147 关键词支持关注点分组**：
   - `video.keywords` 新增可选 `focus` 数组（如 `["有什么", "是什么", "适合谁"]`）；每段返回 `keywords_by_focus`，键与关注点原文完全一致，值为该关注点相关的关键词。
   - `keywords` 保留为所有关注点关键词的并集，向后兼容；不传 `focus` 时输出与 0.9.146 相同。
