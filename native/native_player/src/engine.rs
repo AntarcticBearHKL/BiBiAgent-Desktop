@@ -10554,6 +10554,10 @@ impl Engine {
                     self.clip_progress = 1.0;
                     self.clip_status = "导出完成，选择保存位置…".to_string();
                     self.ui_dirty = true;
+                    // Publish the save stage before the modal dialog blocks the
+                    // UI thread, otherwise the renderer stays on "编码" until
+                    // the dialog closes and never sees the 保存 step.
+                    self.sync_shared();
                     match clip::save_temp(
                         self.hwnd,
                         &temp,
