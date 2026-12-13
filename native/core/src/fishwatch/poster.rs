@@ -22,9 +22,9 @@ use crate::fish::runtime;
 use crate::fishwatch::proc;
 
 const POSTER_FILE: &str = "poster.json";
-const MAX_BLOCKS: usize = 3;
-const MAX_CLIPS: usize = 2;
-const MAX_IMAGES: usize = 2;
+pub(crate) const MAX_BLOCKS: usize = 3;
+pub(crate) const MAX_CLIPS: usize = 2;
+pub(crate) const MAX_IMAGES: usize = 2;
 const MAX_CLIP_S: f64 = 20.0;
 const MIN_CLIP_S: f64 = 1.0;
 
@@ -99,7 +99,29 @@ pub struct PosterAction {
     pub items: Vec<String>,
 }
 
+/// One indirect preference question shown at the bottom of a poster. Every
+/// answer is a choice; there is deliberately no free-text field.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PosterProbe {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// The reader's choice for one [`PosterProbe`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PosterProbeAnswer {
+    pub question_id: String,
+    pub question: String,
+    pub option: String,
+    #[serde(default)]
+    pub answered_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PosterDraft {
     #[serde(default)]
     pub bvid: String,
@@ -138,6 +160,10 @@ pub struct PosterDraft {
     pub next_question: String,
     #[serde(default)]
     pub next_options: Vec<String>,
+    /// Two or three indirect multiple-choice questions used to learn taste.
+    #[serde(default)]
+    pub probe_questions: Vec<PosterProbe>,
+    #[serde(default)]
     pub blocks: Vec<PosterBlockDraft>,
 }
 
@@ -213,6 +239,10 @@ pub struct Poster {
     pub next_choice: String,
     #[serde(default)]
     pub next_choice_at: i64,
+    #[serde(default)]
+    pub probe_questions: Vec<PosterProbe>,
+    #[serde(default)]
+    pub probe_answers: Vec<PosterProbeAnswer>,
     #[serde(default)]
     pub cover: String,
     #[serde(default)]
@@ -362,7 +392,17 @@ pub fn get(id: &str) -> Result<Poster> {
     let path = poster_file(id);
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("读取画报失败：{}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("画报格式错误：{}", path.display()))
+    let mut poster: Poster = serde_json::from_str(&text)
+        .with_context(|| format!("画报格式错误：{}", path.display()))?;
+    // Old posters predate the choice-only taste probe. Upgrade them on open
+    // so every poster ends with the same 旁敲侧击 section.
+    if poster.probe_questions.is_empty() {
+        poster.probe_questions = clean_probes(Vec::new());
+        if let Ok(text) = serde_json::to_string_pretty(&poster) {
+            let _ = std::fs::write(&path, text);
+        }
+    }
+    Ok(poster)
 }
 
 /// Store one reader feedback on the poster itself. The value is also folded
@@ -432,6 +472,50 @@ pub fn set_next_choice(id: &str, choice: &str) -> Result<(Poster, String)> {
     std::fs::write(&path, text)
         .with_context(|| format!("写入画报推荐选择失败：{}", path.display()))?;
     Ok((poster, choice.to_string()))
+}
+
+/// Record one choice from the end-of-poster taste probe. The answer must be
+/// one of the generated options, so a stale UI cannot write arbitrary text.
+pub fn set_probe_answer(
+    id: &str,
+    question_id: &str,
+    option: &str,
+) -> Result<(Poster, PosterProbeAnswer)> {
+    let id = safe_id(id)?;
+    let question_id = question_id.trim();
+    let option = option.trim();
+    if question_id.is_empty() || option.is_empty() {
+        bail!("旁敲侧击选项不完整");
+    }
+    let path = poster_file(id);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("读取画报失败：{}", path.display()))?;
+    let mut poster: Poster =
+        serde_json::from_str(&text).with_context(|| format!("画报格式错误：{}", path.display()))?;
+    let Some(probe) = poster
+        .probe_questions
+        .iter()
+        .find(|probe| probe.id == question_id)
+    else {
+        bail!("旁敲侧击问题不存在");
+    };
+    if !probe.options.iter().any(|value| value == option) {
+        bail!("旁敲侧击选项不存在");
+    }
+    let answer = PosterProbeAnswer {
+        question_id: probe.id.clone(),
+        question: probe.question.clone(),
+        option: option.to_string(),
+        answered_at: now_secs(),
+    };
+    poster
+        .probe_answers
+        .retain(|existing| existing.question_id != answer.question_id);
+    poster.probe_answers.push(answer.clone());
+    let text = serde_json::to_string_pretty(&poster)?;
+    std::fs::write(&path, text)
+        .with_context(|| format!("写入旁敲侧击答案失败：{}", path.display()))?;
+    Ok((poster, answer))
 }
 
 fn clean_feedback_tags(tags: Vec<String>) -> Vec<String> {
@@ -701,6 +785,8 @@ fn build(
         next_options: draft.next_options.clone(),
         next_choice: String::new(),
         next_choice_at: 0,
+        probe_questions: draft.probe_questions.clone(),
+        probe_answers: Vec::new(),
         cover: cover_path,
         source_url: format!("https://www.bilibili.com/video/{}", draft.bvid),
         blocks,
@@ -1146,6 +1232,7 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
         .take(120)
         .collect();
     draft.next_options = clean_lines(draft.next_options, 4, 60);
+    draft.probe_questions = clean_probes(draft.probe_questions);
     Ok(draft)
 }
 
@@ -1180,6 +1267,63 @@ fn clean_lines(items: Vec<String>, limit: usize, max_chars: usize) -> Vec<String
             break;
         }
     }
+    out
+}
+
+/// Keep two or three well-formed indirect questions. The model is asked for
+/// them, but a fallback set guarantees the poster always has a choice-only
+/// taste probe even when the model omits the field.
+fn clean_probes(items: Vec<PosterProbe>) -> Vec<PosterProbe> {
+    let mut out: Vec<PosterProbe> = Vec::new();
+    for item in items {
+        let question = strip_moment_refs(item.question.trim())
+            .chars()
+            .take(80)
+            .collect::<String>();
+        if question.is_empty() || out.iter().any(|probe| probe.question == question) {
+            continue;
+        }
+        let options = clean_lines(item.options, 4, 40);
+        if options.len() < 2 {
+            continue;
+        }
+        out.push(PosterProbe {
+            id: format!("q{}", out.len() + 1),
+            question,
+            options,
+        });
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    const FALLBACKS: [(&str, [&str; 4]); 3] = [
+        (
+            "再刷到同类视频，你最想先看到什么？",
+            ["选题够新", "讲得够透", "真实体验", "轻松好笑"],
+        ),
+        (
+            "这条视频哪里最让你愿意看下去？",
+            ["内容本身", "UP 的表达", "画面和节奏", "观点有共鸣"],
+        ),
+        (
+            "下次更想让它推什么？",
+            ["同类深挖", "换个题材", "更短更快", "更长更完整"],
+        ),
+    ];
+    for (question, options) in FALLBACKS {
+        if out.len() >= 3 {
+            break;
+        }
+        if out.iter().any(|probe| probe.question == question) {
+            continue;
+        }
+        out.push(PosterProbe {
+            id: format!("q{}", out.len() + 1),
+            question: question.to_string(),
+            options: options.iter().map(|option| option.to_string()).collect(),
+        });
+    }
+    out.truncate(3);
     out
 }
 
@@ -1227,6 +1371,7 @@ mod tests {
             appreciation: String::new(),
             next_question: String::new(),
             next_options: Vec::new(),
+            probe_questions: Vec::new(),
             blocks,
         }
     }
@@ -1257,6 +1402,19 @@ mod tests {
         }]))
         .expect("text");
         assert_eq!(value.blocks.len(), 1);
+    }
+
+    #[test]
+    fn probes_fill_in_when_the_model_omits_them() {
+        let value = normalise_draft(draft(vec![PosterBlockDraft::Image {
+            at_s: 1.0,
+            title: String::new(),
+            caption: String::new(),
+        }]))
+        .expect("poster");
+        assert!(value.probe_questions.len() >= 2);
+        assert!(value.probe_questions.iter().all(|probe| probe.options.len() >= 2));
+        assert_eq!(value.probe_questions[0].id, "q1");
     }
 
     #[test]

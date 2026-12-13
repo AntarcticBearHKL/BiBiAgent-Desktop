@@ -1561,6 +1561,19 @@ type PosterFeedback = {
   updated_at?: number;
 };
 
+type PosterProbe = {
+  id?: string;
+  question?: string;
+  options?: string[];
+};
+
+type PosterProbeAnswer = {
+  question_id?: string;
+  question?: string;
+  option?: string;
+  answered_at?: number;
+};
+
 type PosterDetail = PosterSummary & {
   blocks?: PosterBlock[];
   takeaways?: string[];
@@ -1570,6 +1583,8 @@ type PosterDetail = PosterSummary & {
   next_options?: string[];
   next_choice?: string;
   next_choice_at?: number;
+  probe_questions?: PosterProbe[];
+  probe_answers?: PosterProbeAnswer[];
   source_url?: string;
   feedback?: PosterFeedback;
 };
@@ -1688,7 +1703,6 @@ function PosterFeedbackCard({
   const [dislikes, setDislikes] = useState<string[]>(
     Array.isArray(initial.dislikes) ? initial.dislikes : [],
   );
-  const [comment, setComment] = useState(String(initial.comment || ''));
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState(
     initial.verdict ? '已记录，可以继续修改。' : '',
@@ -1718,7 +1732,7 @@ function PosterFeedbackCard({
           rating,
           likes,
           dislikes,
-          comment: comment.trim(),
+          comment: '',
         },
       );
       const feedback = data?.feedback || {
@@ -1726,7 +1740,7 @@ function PosterFeedbackCard({
         rating,
         likes,
         dislikes,
-        comment: comment.trim(),
+        comment: '',
         updated_at: Math.floor(Date.now() / 1000),
       };
       onSaved(feedback);
@@ -1751,7 +1765,7 @@ function PosterFeedbackCard({
     <section className="agent-poster-feedback">
       <span className="agent-poster-kicker">评价这份画报</span>
       <h2>这些信息你喜欢吗？</h2>
-      <p>你的选择会写进口味记忆，并由模型提取成事实知识放进知识库，用来调整之后的推荐。</p>
+      <p>全部是选择题，不用打字。你的选择会写进口味记忆，用来调整之后的推荐。</p>
       {last > 0 ? (
         <p className="agent-poster-feedback-last">
           上次评价：{feedbackLabel(initial.verdict)}
@@ -1819,13 +1833,6 @@ function PosterFeedbackCard({
           ))}
         </div>
       </div>
-
-      <textarea
-        value={comment}
-        maxLength={2000}
-        placeholder="再说两句：哪些信息有用、哪里不认同、希望以后多推什么…"
-        onChange={(event) => setComment(event.target.value)}
-      />
 
       {error ? <div className="agent-lake-error">{error}</div> : null}
 
@@ -1899,6 +1906,89 @@ function PosterNextQuestion({
   );
 }
 
+function PosterProbeCard({
+  poster,
+  onAnswered,
+}: {
+  poster: PosterDetail;
+  onAnswered: (answer: PosterProbeAnswer) => void;
+}) {
+  const questions = (Array.isArray(poster.probe_questions) ? poster.probe_questions : [])
+    .map((question) => ({
+      id: String(question.id || '').trim(),
+      question: String(question.question || '').trim(),
+      options: (Array.isArray(question.options) ? question.options : [])
+        .map((option) => String(option || '').trim())
+        .filter(Boolean),
+    }))
+    .filter((question) => question.id && question.question && question.options.length >= 2);
+  const answers = new Map(
+    (Array.isArray(poster.probe_answers) ? poster.probe_answers : [])
+      .map((answer) => [String(answer.question_id || ''), String(answer.option || '')])
+      .filter(([questionId, option]) => questionId && option),
+  );
+  const [savingId, setSavingId] = useState('');
+  const [error, setError] = useState('');
+  if (!questions.length) return null;
+
+  const choose = async (questionId: string, option: string) => {
+    if (savingId) return;
+    setSavingId(questionId);
+    setError('');
+    try {
+      const data = await call<{ answer?: PosterProbeAnswer; warnings?: string[] }>('poster.probe', {
+        id: poster.id,
+        question_id: questionId,
+        option,
+      });
+      const question = questions.find((item) => item.id === questionId);
+      onAnswered(
+        data?.answer || {
+          question_id: questionId,
+          question: question?.question || '',
+          option,
+          answered_at: Math.floor(Date.now() / 1000),
+        },
+      );
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setSavingId('');
+    }
+  };
+
+  return (
+    <section className="agent-poster-probe">
+      <span className="agent-poster-kicker">旁敲侧击</span>
+      <h2>再帮我确认一下你的口味</h2>
+      <p>只选，不用打字。选完会记进口味记忆，用来调整下一次推荐。</p>
+      {questions.map((question) => {
+        const selected = answers.get(question.id) || '';
+        return (
+          <div className="agent-poster-probe-q" key={question.id}>
+            <h3>{question.question}</h3>
+            <div className="agent-poster-probe-options">
+              {question.options.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={selected === option ? 'on' : ''}
+                  onClick={() => void choose(question.id, option)}
+                  disabled={Boolean(savingId)}
+                >
+                  {option}
+                </button>
+              ))}
+            </div>
+            {selected ? <p className="agent-poster-probe-note">已记录：{selected}</p> : null}
+          </div>
+        );
+      })}
+      {error ? <div className="agent-lake-error">{error}</div> : null}
+    </section>
+  );
+}
+
 function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
   const [poster, setPoster] = useState<PosterDetail | null>(null);
   const [error, setError] = useState('');
@@ -1943,31 +2033,59 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
       ) : error ? (
         <div className="agent-lake-error">{error}</div>
       ) : poster ? (
-        <article className="agent-poster-sheet agent-poster-sheet-plain">
-          {poster.cover ? (
-            <img className="agent-poster-hero" src={posterMediaUrl(poster.cover)} alt="" />
-          ) : null}
-          <header className="agent-poster-head">
-            <h1>{poster.title || '未命名画报'}</h1>
-            {poster.summary ? <p className="agent-poster-summary">{poster.summary}</p> : null}
-          </header>
+        <>
+          <article className="agent-poster-sheet agent-poster-sheet-plain">
+            {poster.cover ? (
+              <img className="agent-poster-hero" src={posterMediaUrl(poster.cover)} alt="" />
+            ) : null}
+            <header className="agent-poster-head">
+              <h1>{poster.title || '未命名画报'}</h1>
+              {poster.summary ? <p className="agent-poster-summary">{poster.summary}</p> : null}
+            </header>
 
-          <div className="agent-poster-body">
-            {blocks.map((block, index) => {
-              if (block.type === 'clip') {
-                return <PosterClip key={`block-${index}`} block={block} />;
+            <div className="agent-poster-body">
+              {blocks.map((block, index) => {
+                if (block.type === 'clip') {
+                  return <PosterClip key={`block-${index}`} block={block} />;
+                }
+                if (block.type === 'image') {
+                  return <PosterImage key={`block-${index}`} block={block} />;
+                }
+                return (
+                  <section className="agent-poster-text" key={`block-${index}`}>
+                    <PosterText text={block.text} />
+                  </section>
+                );
+              })}
+            </div>
+          </article>
+          <div className="agent-poster-tail">
+            <PosterFeedbackCard
+              poster={poster}
+              onSaved={(feedback) =>
+                setPoster((current) => (current ? { ...current, feedback } : current))
               }
-              if (block.type === 'image') {
-                return <PosterImage key={`block-${index}`} block={block} />;
+            />
+            <PosterProbeCard
+              poster={poster}
+              onAnswered={(answer) =>
+                setPoster((current) =>
+                  current
+                    ? {
+                        ...current,
+                        probe_answers: [
+                          ...(current.probe_answers || []).filter(
+                            (item) => item.question_id !== answer.question_id,
+                          ),
+                          answer,
+                        ],
+                      }
+                    : current,
+                )
               }
-              return (
-                <section className="agent-poster-text" key={`block-${index}`}>
-                  <PosterText text={block.text} />
-                </section>
-              );
-            })}
+            />
           </div>
-        </article>
+        </>
       ) : null}
     </main>
   );

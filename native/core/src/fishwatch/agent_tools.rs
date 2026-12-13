@@ -584,7 +584,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "make_poster",
-                "description": "只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 只放 1–3 个关键片段或图，不要再加 text 块。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话，也不要写「视频里说」「第几分几秒」。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。省略 bvid 时用当前打开的视频。",
+                "description": "只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 必须同时有至少 1 张图和 1 段短视频（共 1–3 个，不要 text 块）。再用 probe_questions 写 2–3 道旁敲侧击选择题，用来判断用户喜欢看什么、供之后推荐；每题 2–4 个选项，全部是选择，不要让用户输入文字。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。省略 bvid 时用当前打开的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -596,7 +596,7 @@ fn extra_chat_tools() -> serde_json::Value {
                             "type": "array",
                             "minItems": 1,
                             "maxItems": 3,
-                            "description": "只放 1–3 个关键片段或图；summary 已经是文字，不要再加 text 块。不要小标题、不要图注、不要时间戳。",
+                            "description": "1–3 个关键片段或图，必须至少 1 张图和 1 段短视频；不要再加 text 块。不要小标题、不要图注、不要时间戳。",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -607,9 +607,28 @@ fn extra_chat_tools() -> serde_json::Value {
                                 },
                                 "required": ["type"]
                             }
+                        },
+                        "probe_questions": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 3,
+                            "description": "2–3 道旁敲侧击选择题，用来判断用户喜欢看什么，供之后推荐。只问偏好，不问视频内容细节；每题 2–4 个短选项，全部是选择，不要让用户输入文字。",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "question": { "type": "string", "description": "问题，不超过 30 字" },
+                                    "options": {
+                                        "type": "array",
+                                        "minItems": 2,
+                                        "maxItems": 4,
+                                        "items": { "type": "string", "description": "选项，不超过 20 字" }
+                                    }
+                                },
+                                "required": ["question", "options"]
+                            }
                         }
                     },
-                    "required": ["summary", "blocks"]
+                    "required": ["summary", "blocks", "probe_questions"]
                 }
             }
         },
@@ -1266,7 +1285,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
 - 一起看：开局第一件事只调用 watch_bootstrap，一次拿到视频信息、当前窗口字幕/弹幕和 30 帧拼图，不要再逐个调用 player_now / open_video / subtitles / danmaku / watch_clip。把计划用 cue_plan 写到同一个 player_id。必须边看边打点：每看完一个时间窗口就立即 cue_plan 提交该窗口，不要等整部视频看完再一次性输出。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
-- 画报：用 make_poster。只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 只放 1–3 个关键片段或图，不要再加 text 块。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话，也不要写「视频里说」「第几分几秒」。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。\n\
+- 画报：用 make_poster。只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 必须同时有至少 1 张图和 1 段短视频（共 1–3 个，不要再加 text 块）。另外必须写 2–3 道旁敲侧击选择题（probe_questions），每题 2–4 个选项，全部是选择，用来判断用户喜欢看什么、供之后推荐；不要问视频内容细节，不要让用户输入文字。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。\n\
 - 用户要「每 10 秒关键词 / 关键字 / 记忆标签 / 匹配标签」时，用 video_keywords；interval_s 默认 10，直接把它返回的 JSON 给用户，不要改写，也不要再总结成表格。如果用户给了关注点（例如「有什么」「是什么」「适合谁」），原样放进 focus 数组，返回会按关注点分组。\n\
 - 没有官方字幕时，video_keywords 会自动抽帧让 DeepSeek 直接看画面；需要每段文字时传 include_text=true。不要拿弹幕或评论当字幕。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\

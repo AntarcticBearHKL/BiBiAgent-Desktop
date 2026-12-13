@@ -7523,6 +7523,94 @@ impl FishEngine {
         Ok(plain_tool_outcome(made, format!("新建文件夹 {path}")))
     }
 
+    /// A poster must show moving pictures, not just paragraphs. The model is
+    /// asked for one image and one clip, but if it ignores the schema this
+    /// fills the missing pieces from the video's own timeline.
+    fn ensure_poster_visuals(
+        draft: &mut poster::PosterDraft,
+        opened: Option<&OpenedVideo>,
+        duration_s: u64,
+    ) {
+        let duration = duration_s as f64;
+        let mut kept = Vec::new();
+        let mut clips = 0usize;
+        let mut images = 0usize;
+        for block in draft.blocks.drain(..) {
+            match block {
+                poster::PosterBlockDraft::Text { .. } => {}
+                clip @ poster::PosterBlockDraft::Clip { .. } => {
+                    if clips < poster::MAX_CLIPS && kept.len() < poster::MAX_BLOCKS {
+                        clips += 1;
+                        kept.push(clip);
+                    }
+                }
+                image @ poster::PosterBlockDraft::Image { .. } => {
+                    if images < poster::MAX_IMAGES && kept.len() < poster::MAX_BLOCKS {
+                        images += 1;
+                        kept.push(image);
+                    }
+                }
+            }
+        }
+        draft.blocks = kept;
+        let has_clip = draft
+            .blocks
+            .iter()
+            .any(|block| matches!(block, poster::PosterBlockDraft::Clip { .. }));
+        let has_image = draft
+            .blocks
+            .iter()
+            .any(|block| matches!(block, poster::PosterBlockDraft::Image { .. }));
+        let mut clip_range = draft.blocks.iter().find_map(|block| match block {
+            poster::PosterBlockDraft::Clip { start_s, end_s, .. } => Some((*start_s, *end_s)),
+            _ => None,
+        });
+        if !has_clip && duration >= 2.0 {
+            let preferred = opened
+                .and_then(|opened| {
+                    let low = duration * 0.18;
+                    let high = duration * 0.72;
+                    opened
+                        .cues
+                        .iter()
+                        .find(|cue| {
+                            cue.start_s >= low
+                                && cue.start_s <= high
+                                && cue.text.trim().chars().count() >= 6
+                        })
+                        .map(|cue| cue.start_s)
+                })
+                .unwrap_or(duration * 0.28);
+            let start = preferred.clamp(0.0, (duration - 1.0).max(0.0));
+            let end = (start + 6.0).min(duration);
+            if end - start >= 1.0 && draft.blocks.len() < poster::MAX_BLOCKS {
+                clip_range = Some((start, end));
+                draft.blocks.push(poster::PosterBlockDraft::Clip {
+                    start_s: start,
+                    end_s: end,
+                    title: "关键片段".to_string(),
+                    text: String::new(),
+                });
+            }
+        }
+        if !has_image && draft.blocks.len() < poster::MAX_BLOCKS {
+            let mut at = (duration * 0.62).clamp(0.0, (duration - 0.1).max(0.0));
+            if let Some((start, end)) = clip_range {
+                if at >= start && at <= end {
+                    at = (end + 1.5).min((duration - 0.1).max(0.0));
+                    if at <= end {
+                        at = (start - 1.5).max(0.0);
+                    }
+                }
+            }
+            draft.blocks.push(poster::PosterBlockDraft::Image {
+                at_s: at,
+                title: String::new(),
+                caption: String::new(),
+            });
+        }
+    }
+
     fn tool_make_poster(
         &self,
         session: &Arc<Session>,
@@ -7539,6 +7627,16 @@ impl FishEngine {
         }
         if draft.bvid.trim().is_empty() {
             bail!("make_poster 需要 bvid 或当前打开的视频");
+        }
+        if let Some(opened) = state
+            .opened
+            .as_ref()
+            .filter(|opened| opened.bvid == draft.bvid)
+            .cloned()
+        {
+            Self::ensure_poster_visuals(&mut draft, Some(&opened), opened.duration_s);
+        } else if let Ok(meta) = runtime().block_on(session.fish_meta(&draft.bvid)) {
+            Self::ensure_poster_visuals(&mut draft, None, meta.duration_s);
         }
         let config = self.config()?;
         let bvid = draft.bvid.clone();
@@ -15239,6 +15337,49 @@ mod tests {
         assert_eq!(
             value.get("quote").and_then(|v| v.as_str()),
             Some("这里讲得很好")
+        );
+    }
+
+    #[test]
+    fn poster_visual_fallback_adds_a_clip_and_an_image() {
+        let opened = OpenedVideo {
+            bvid: "BV1posterTest".to_string(),
+            duration_s: 120,
+            cues: vec![crate::fishwatch::transcript::Segment {
+                start_s: 22.0,
+                end_s: 26.0,
+                text: "这一段有一个完整的关键动作".to_string(),
+            }],
+            ..OpenedVideo::default()
+        };
+        let mut draft = poster::PosterDraft {
+            bvid: opened.bvid.clone(),
+            blocks: vec![poster::PosterBlockDraft::Text {
+                title: String::new(),
+                text: "只有文字".to_string(),
+            }],
+            ..poster::PosterDraft::default()
+        };
+        FishEngine::ensure_poster_visuals(&mut draft, Some(&opened), 120);
+        assert!(draft
+            .blocks
+            .iter()
+            .all(|block| !matches!(block, poster::PosterBlockDraft::Text { .. })));
+        assert_eq!(
+            draft
+                .blocks
+                .iter()
+                .filter(|block| matches!(block, poster::PosterBlockDraft::Clip { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            draft
+                .blocks
+                .iter()
+                .filter(|block| matches!(block, poster::PosterBlockDraft::Image { .. }))
+                .count(),
+            1
         );
     }
 

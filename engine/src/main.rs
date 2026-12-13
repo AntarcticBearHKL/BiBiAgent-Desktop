@@ -1964,6 +1964,33 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             }
             Ok(json!({ "choice": choice, "warnings": warnings }))
         }
+        "poster.probe" => {
+            let id = text(&params, "id");
+            let question_id = text(&params, "question_id");
+            let option = text(&params, "option");
+            let (poster, answer) = o11a1::fishwatch::poster::set_probe_answer(
+                &id,
+                &question_id,
+                &option,
+            )
+            .map_err(e)?;
+            let mut warnings = Vec::new();
+            if let Ok(engine) = fish_engine(app).await {
+                let marker = format!("[画报旁敲:{}]", poster.id);
+                let line = poster
+                    .probe_answers
+                    .iter()
+                    .map(|answer| format!("{}→{}", answer.question, answer.option))
+                    .collect::<Vec<_>>()
+                    .join("；");
+                if let Err(error) = note_taste(&engine, &marker, &line) {
+                    warnings.push(format!("口味偏好写入失败：{error:#}"));
+                }
+            } else {
+                warnings.push("口味记忆暂未写入".to_string());
+            }
+            Ok(json!({ "answer": answer, "warnings": warnings }))
+        }
         "poster.status" => rv(o11a1::fishwatch::poster::status()),
         "poster.cancel" => {
             o11a1::fishwatch::poster::cancel();
