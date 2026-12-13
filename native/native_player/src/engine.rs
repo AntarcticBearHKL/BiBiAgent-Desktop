@@ -10442,9 +10442,16 @@ impl Engine {
             out_w = 2;
         }
         if self.clip_mode == ClipMode::Gif && out_w > 640 {
-            let scale = 640.0 / out_w as f64;
-            out_w = 640;
-            out_h = even((out_h as f64 * scale).round() as u32);
+            let cap = match self.clip_quality {
+                0 => 720,
+                1 => 640,
+                _ => 480,
+            };
+            if out_w > cap {
+                let scale = cap as f64 / out_w as f64;
+                out_w = cap;
+                out_h = even((out_h as f64 * scale).round() as u32);
+            }
         }
         let fps = if self.clip_mode == ClipMode::Gif {
             self.clip_fps_out.clamp(1, 30)

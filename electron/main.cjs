@@ -941,6 +941,17 @@ function loadRenderer(win, hash) {
   }
 }
 
+/// The clip editor is a separate Vite entry (`clip.html`) so its window never
+/// parses the main shell, feed pages or Agent UI before it can paint.
+function loadClipRenderer(win, playerId) {
+  const hash = `/clip?playerId=${encodeURIComponent(playerId)}`;
+  if (IS_DEV) {
+    win.loadURL(`${process.env.O11A1_DEV_URL}/clip.html#${hash}`);
+  } else {
+    win.loadFile(path.join(ROOT, 'dist', 'clip.html'), { hash });
+  }
+}
+
 /// 赛博松树 editor: a separate window beside the native video. The video
 /// window owns decoding, danmaku and the encoder; this window only draws the
 /// timeline and sends commands / export options to that playerId.
@@ -962,13 +973,10 @@ function presentClipWindow(win) {
 function openClipWindow(playerId) {
   const existing = clipWindows.get(playerId);
   if (existing && !existing.isDestroyed()) {
+    // Just reveal it. Reloading here used to blank the window when the user
+    // clicked 赛博松树 a second time while the first page was still mounting;
+    // the 15s watchdog handles a genuinely dead renderer.
     presentClipWindow(existing);
-    // A hidden/occluded first launch used to leave a blank beige window. If the
-    // editor never reported ready and is not in the middle of a load, reload it
-    // instead of focusing a dead page forever.
-    if (!clipReady.has(playerId) && !existing.webContents.isLoading()) {
-      existing.webContents.reload();
-    }
     return existing;
   }
   const work = screen.getPrimaryDisplay().workArea;
@@ -1032,7 +1040,7 @@ function openClipWindow(playerId) {
     if (!isMainFrame || code === -3) return;
     retryOnce(`load failed: ${code} ${description}`);
   });
-  loadRenderer(win, `clip?playerId=${encodeURIComponent(playerId)}`);
+  loadClipRenderer(win, playerId);
   return win;
 }
 

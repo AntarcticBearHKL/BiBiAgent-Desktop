@@ -1,0 +1,93 @@
+/* Minimal theme for the separate clip-editor entry.
+   It copies the shell's design tokens but none of the main app's 4000+ rules,
+   so opening 赛博松树 never waits for the feed, Agent or player CSS. */
+
+@font-face {
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-55-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-65-Medium.ttf') format('truetype');
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-75-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-85-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --text: #202126;
+  --text-dim: #6f6c66;
+  --text-faint: #a29d94;
+  --accent: #2f5bea;
+  --accent-soft: #e8ecff;
+  --bg: #f3efe7;
+  --card: rgba(255, 252, 246, 0.86);
+  --card-solid: #fffcf6;
+  --card-border: rgba(31, 28, 23, 0.10);
+  --pill: rgba(255, 252, 246, 0.94);
+  --input: rgba(255, 252, 246, 0.78);
+  --danger: #d54848;
+  --success: #2c8b62;
+  --shadow-soft: 0 1px 2px rgba(30, 26, 20, 0.04), 0 10px 30px -18px rgba(30, 26, 20, 0.28);
+  --radius: 30px;
+  --font-ui: 'Alibaba PuHuiTi 3.0', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
+  --wallpaper:
+    radial-gradient(1100px 760px at 6% -12%, rgba(255, 196, 150, 0.30), transparent 62%),
+    radial-gradient(980px 700px at 104% 4%, rgba(149, 177, 255, 0.24), transparent 62%),
+    radial-gradient(760px 560px at 64% 108%, rgba(178, 228, 206, 0.20), transparent 64%);
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --text: #f1eee6;
+  --text-dim: #b3afa6;
+  --text-faint: #7d7971;
+  --accent: #8aa7ff;
+  --accent-soft: #1d2742;
+  --bg: #0f1013;
+  --card: rgba(24, 25, 30, 0.88);
+  --card-solid: #18191e;
+  --card-border: rgba(255, 255, 255, 0.09);
+  --pill: rgba(24, 25, 30, 0.94);
+  --input: rgba(255, 255, 255, 0.055);
+  --danger: #ff7f78;
+  --success: #6ad3a2;
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.24), 0 12px 34px -20px rgba(0, 0, 0, 0.7);
+  --wallpaper:
+    radial-gradient(1100px 760px at 6% -12%, rgba(88, 54, 42, 0.30), transparent 62%),
+    radial-gradient(980px 700px at 104% 4%, rgba(34, 46, 84, 0.34), transparent 62%),
+    radial-gradient(760px 560px at 64% 108%, rgba(28, 60, 52, 0.22), transparent 64%);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  font-family: var(--font-ui);
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+::-webkit-scrollbar { width: 0; height: 0; }

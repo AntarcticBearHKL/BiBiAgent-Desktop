@@ -17,14 +17,6 @@ type PlayerSnapshot = {
   enhance?: number;
 };
 
-type NativePlayer = {
-  playerId: string;
-  bvid?: string;
-  title?: string;
-  cid?: number;
-  cover?: string;
-};
-
 type Settings = {
   theme?: number;
   interp_mode?: number;
@@ -34,36 +26,8 @@ type Settings = {
 
 const RESOLUTIONS = [0, 2160, 1080, 720, 480];
 const FPSS = [24, 30, 60, 120];
+const GIF_FPS = [12, 15, 24, 30];
 const RESOLUTION_LABELS = ['原始', '2160P', '1080P', '720P', '480P'];
-const SCOPES = ['全部', '滚动', '顶部', '底部'];
-
-function fmt(ms: number): string {
-  const value = Math.max(0, Math.round(Number(ms) || 0));
-  const hours = Math.floor(value / 3_600_000);
-  const minutes = Math.floor((value % 3_600_000) / 60_000);
-  const seconds = Math.floor((value % 60_000) / 1000);
-  const millis = value % 1000;
-  const base = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
-  return hours > 0 ? `${hours}:${base}` : base;
-}
-
-function fmtShort(ms: number): string {
-  const value = Math.max(0, Math.round(Number(ms) || 0));
-  const minutes = Math.floor(value / 60_000);
-  const seconds = Math.floor((value % 60_000) / 1000);
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${Math.floor((value % 1000) / 100)}`;
-}
-
-function parseTime(text: string): number | null {
-  const clean = text.trim();
-  if (!clean) return null;
-  if (/^\d+(?:\.\d+)?$/.test(clean)) return Math.round(Number(clean) * 1000);
-  const parts = clean.split(':').map(Number);
-  if (parts.some((part) => !Number.isFinite(part) || part < 0)) return null;
-  if (parts.length === 2) return Math.round((parts[0] * 60 + parts[1]) * 1000);
-  if (parts.length === 3) return Math.round((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000);
-  return null;
-}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -126,7 +90,6 @@ export default function ClipEditor() {
   }, [hash]);
 
   const [snapshot, setSnapshot] = useState<PlayerSnapshot>({});
-  const [info, setInfo] = useState<NativePlayer | null>(null);
   const [settings, setSettings] = useState<Settings>({});
 
   // Tell the main process the page actually painted, so its startup watchdog
@@ -142,21 +105,17 @@ export default function ClipEditor() {
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
   const [crop, setCrop] = useState<CropRect>(FULL_CROP);
-  const [zoom, setZoom] = useState(1);
-  const [viewStart, setViewStart] = useState(0);
   const [error, setError] = useState('');
   const [resolution, setResolution] = useState(0);
-  const [interp, setInterp] = useState(true);
-  const [fps, setFps] = useState(120);
+  const [interp, setInterp] = useState(false);
+  const [fps, setFps] = useState(30);
   const [danmaku, setDanmaku] = useState(true);
-  const [scope, setScope] = useState(0);
   const [danmakuPercent, setDanmakuPercent] = useState(100);
   const [enhance, setEnhance] = useState(0);
   const [format, setFormat] = useState<'mp4' | 'gif' | 'webm'>('mp4');
   const [algorithm, setAlgorithm] = useState(0);
   const [quality, setQuality] = useState(1);
-  const [startText, setStartText] = useState('00:00.000');
-  const [endText, setEndText] = useState('00:15.000');
+  const formatRef = useRef<'mp4' | 'gif' | 'webm'>('mp4');
   const initialized = useRef(false);
   const timelineRef = useRef<HTMLDivElement>(null);
   const previewStageRef = useRef<HTMLDivElement>(null);
@@ -165,9 +124,6 @@ export default function ClipEditor() {
   const seekTimer = useRef<number | null>(null);
 
   const duration = Math.max(1, Number(snapshot.duration || 0));
-  const viewMs = Math.max(500, duration / zoom);
-  const viewMax = Math.max(0, duration - viewMs);
-  const currentViewStart = clamp(viewStart, 0, viewMax);
 
   const cmd = useCallback(
     (command: string, value?: any) => {
@@ -178,25 +134,12 @@ export default function ClipEditor() {
     [playerId],
   );
 
-  const focusVideo = () => {
-    void cmd('focus').catch(() => {});
-  };
-
   useEffect(() => {
     if (!playerId) {
       setError('没有收到播放器标识，无法打开剪辑窗口。');
       return;
     }
     let alive = true;
-    const loadInfo = async () => {
-      try {
-        const rows = await (window as any).o11a1?.player?.nativeList?.();
-        const row = (Array.isArray(rows) ? rows : []).find((item: NativePlayer) => item.playerId === playerId);
-        if (alive && row) setInfo(row);
-      } catch {
-        /* player may still be opening */
-      }
-    };
     const loadSettings = async () => {
       try {
         const value = await call<Settings>('settings.get');
@@ -205,12 +148,9 @@ export default function ClipEditor() {
         /* keep light theme */
       }
     };
-    void loadInfo();
     void loadSettings();
-    const infoTimer = window.setInterval(loadInfo, 1500);
     return () => {
       alive = false;
-      window.clearInterval(infoTimer);
     };
   }, [playerId]);
 
@@ -219,14 +159,18 @@ export default function ClipEditor() {
     else document.documentElement.dataset.theme = 'light';
   }, [settings.theme]);
 
+  // GIF is the slowest format: each frame goes through palettegen/paletteuse.
+  // Drop to 15 fps when the user switches to GIF (they can still pick 30), and
+  // restore a normal 30 fps when switching back.
   useEffect(() => {
-    if (!settings.interp_mode) return;
-    const target = Number(settings.interp_hz || 60) || 60;
-    const nearest = FPSS.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a), 30);
-    setFps(nearest);
-    setInterp(true);
-    setEnhance(Number(settings.player_enhance || 0) || 0);
-  }, [settings.interp_mode, settings.interp_hz, settings.player_enhance]);
+    if (format === 'gif' && formatRef.current !== 'gif') setFps(15);
+    if (format !== 'gif' && formatRef.current === 'gif') {
+      setFps((current) => (current <= 15 ? 30 : current));
+    }
+    formatRef.current = format;
+  }, [format]);
+
+  const fpsOptions = format === 'gif' ? GIF_FPS : FPSS;
 
   useEffect(() => {
     if (!playerId) return;
@@ -256,10 +200,7 @@ export default function ClipEditor() {
     setStartMs(begin);
     setEndMs(Math.max(begin + 500, finish));
     setPreviewMs(begin);
-    setStartText(fmt(begin));
-    setEndText(fmt(finish));
-    setViewStart(clamp(begin - 5000, 0, Math.max(0, total - total / zoom)));
-  }, [snapshot.duration, snapshot.position, zoom]);
+  }, [snapshot.duration, snapshot.position]);
 
   // A single still is enough: the big preview always shows the timeline
   // position, not two fixed start/end cards.
@@ -295,60 +236,6 @@ export default function ClipEditor() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (!previewMs || dragRef.current) return;
-    if (previewMs < currentViewStart || previewMs > currentViewStart + viewMs) {
-      setViewStart(clamp(previewMs - viewMs / 2, 0, viewMax));
-    }
-  }, [previewMs, currentViewStart, viewMs, viewMax]);
-
-  useEffect(() => {
-    setStartText(fmt(startMs));
-  }, [startMs]);
-  useEffect(() => {
-    setEndText(fmt(endMs));
-  }, [endMs]);
-
-  const setRange = (start: number, end: number, seek = false) => {
-    const total = duration;
-    const a = clamp(Math.min(start, end), 0, Math.max(0, total - 500));
-    const b = clamp(Math.max(start, end), a + 500, total);
-    setStartMs(a);
-    setEndMs(b);
-    if (seek) {
-      void cmd('seek', a).catch(() => {});
-    }
-  };
-
-  const setStartAt = (value: number) => {
-    setPreviewMs(value);
-    setRange(value, Math.max(value + 500, endMs), true);
-  };
-  const setEndAt = (value: number) => {
-    setPreviewMs(value);
-    setRange(Math.min(startMs, value - 500), value, true);
-  };
-
-  const setStartFromPlayhead = () => setStartAt(previewMs);
-  const setEndFromPlayhead = () => setEndAt(previewMs);
-
-  const applyStartText = () => {
-    const value = parseTime(startText);
-    if (value === null) {
-      setStartText(fmt(startMs));
-      return;
-    }
-    setStartAt(value);
-  };
-  const applyEndText = () => {
-    const value = parseTime(endText);
-    if (value === null) {
-      setEndText(fmt(endMs));
-      return;
-    }
-    setEndAt(value);
-  };
-
   const seekSoon = (value: number) => {
     setPreviewMs(value);
     if (seekTimer.current) window.clearTimeout(seekTimer.current);
@@ -378,7 +265,6 @@ export default function ClipEditor() {
         fps,
         interpolate: interp,
         danmaku,
-        danmaku_scope: scope,
         danmaku_percent: danmakuPercent,
         enhance,
         format,
@@ -405,9 +291,9 @@ export default function ClipEditor() {
   const onTimelinePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
     const rect = event.currentTarget.getBoundingClientRect();
-    const ms = currentViewStart + ((event.clientX - rect.left) / Math.max(1, rect.width)) * viewMs;
-    const startX = ((startMs - currentViewStart) / viewMs) * rect.width;
-    const endX = ((endMs - currentViewStart) / viewMs) * rect.width;
+    const ms = ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration;
+    const startX = (startMs / duration) * rect.width;
+    const endX = (endMs / duration) * rect.width;
     const localX = event.clientX - rect.left;
     if (near(localX, startX, 9)) {
       dragRef.current = { mode: 'start', anchor: ms, moved: false };
@@ -426,7 +312,7 @@ export default function ClipEditor() {
     if (!drag) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const ms = clamp(
-      currentViewStart + ((event.clientX - rect.left) / Math.max(1, rect.width)) * viewMs,
+      ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration,
       0,
       duration,
     );
@@ -454,7 +340,7 @@ export default function ClipEditor() {
     if (!drag) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const ms = clamp(
-      currentViewStart + ((event.clientX - rect.left) / Math.max(1, rect.width)) * viewMs,
+      ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration,
       0,
       duration,
     );
@@ -478,32 +364,6 @@ export default function ClipEditor() {
     } else {
       seekNow(ms);
     }
-  };
-
-  const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const direction = event.deltaY > 0 ? -1 : 1;
-    if (event.ctrlKey || event.metaKey) {
-      const nextZoom = clamp(zoom * (direction > 0 ? 1.5 : 1 / 1.5), 1, 30);
-      const anchor = previewMs;
-      setZoom(nextZoom);
-      setViewStart(clamp(anchor - duration / nextZoom / 2, 0, Math.max(0, duration - duration / nextZoom)));
-      return;
-    }
-    if (event.shiftKey) {
-      const next = clamp(startMs + direction * 500, 0, Math.max(0, endMs - 500));
-      setStartMs(next);
-      setPreviewMs(next);
-      return;
-    }
-    if (event.altKey) {
-      const next = clamp(endMs + direction * 500, startMs + 500, duration);
-      setEndMs(next);
-      setPreviewMs(next);
-      return;
-    }
-    const target = clamp(previewMs + direction * 1000, 0, duration);
-    seekSoon(target);
   };
 
   const algorithms = useMemo(() => {
@@ -530,12 +390,25 @@ export default function ClipEditor() {
   const exportStatus = String(snapshot.clipStatus || '');
   const saved = String(snapshot.clipSaved || '');
 
-  const playX = ((previewMs - currentViewStart) / viewMs) * 100;
-  const startX = ((startMs - currentViewStart) / viewMs) * 100;
-  const endX = ((endMs - currentViewStart) / viewMs) * 100;
+  const playX = (previewMs / duration) * 100;
+  const startX = (startMs / duration) * 100;
+  const endX = (endMs / duration) * 100;
   const selectionLeft = Math.max(0, Math.min(100, startX));
   const selectionWidth = Math.max(0, Math.min(100, endX) - selectionLeft);
   const selectedSeconds = Math.max(0, (endMs - startMs) / 1000);
+  const exportFailed = Boolean(error) || /失败|取消|错误/.test(exportStatus);
+  const exportStep = saved
+    ? 5
+    : /选择保存位置|保存位置/.test(exportStatus)
+      ? 4
+      : exporting
+        ? progress < 0.03
+          ? 1
+          : progress < 0.09
+            ? 2
+            : 3
+        : 0;
+  const exportSteps = ['准备', '读取', '裁剪', '编码', '保存', '完成'];
 
   const stageFit = Math.min(
     stageSize.w > 0 ? stageSize.w / (frameSize.w || 960) : 0,
@@ -549,6 +422,8 @@ export default function ClipEditor() {
     width: `${crop.w * 100}%`,
     height: `${crop.h * 100}%`,
   };
+  const cropFull =
+    crop.x <= 0.0005 && crop.y <= 0.0005 && crop.w >= 0.9995 && crop.h >= 0.9995;
 
   const resetCrop = () => setCrop(FULL_CROP);
 
@@ -608,30 +483,7 @@ export default function ClipEditor() {
       </header>
 
       <main className="clip-body">
-        <section className="clip-head">
-          <div className="clip-head-copy">
-            <span className="clip-kicker">赛博琥珀 · 预览与裁剪</span>
-            <h1>{info?.title || '未命名视频'}</h1>
-            <p>{info?.bvid || ''} · 在时间轴上点一下就能看到那个位置；拖两端定范围，预览里的裁剪框决定最终画面。</p>
-          </div>
-          <div className="clip-head-actions">
-            <button type="button" className="clip-btn" onClick={focusVideo}>显示视频窗口</button>
-            <span>{snapshot.open === false ? '视频窗口已关闭' : snapshot.playing ? '播放中' : '已暂停'}</span>
-          </div>
-        </section>
-
         <section className="clip-preview">
-          <div className="clip-preview-head">
-            <div className="clip-preview-title">
-              <span className="clip-kicker">预览</span>
-              <b>{fmt(previewMs)}</b>
-              <span className="clip-preview-meta">点时间轴换位置</span>
-            </div>
-            <div className="clip-preview-tools">
-              <span className="clip-crop-size">裁剪 {Math.round(crop.w * 100)}% × {Math.round(crop.h * 100)}%</span>
-              <button type="button" className="clip-mini" onClick={resetCrop}>重置裁剪</button>
-            </div>
-          </div>
           <div ref={previewStageRef} className="clip-preview-stage">
             {previewFrame && canvasWidth === 0 ? (
               <img className="clip-preview-probe" src={frameUrl(previewFrame)} alt="" aria-hidden="true" onLoad={onPreviewLoad} />
@@ -663,39 +515,16 @@ export default function ClipEditor() {
             ) : (
               <span className="clip-preview-empty">{previewBusy ? '正在截取预览…' : '在时间轴上选择一个位置'}</span>
             )}
-            <span className="clip-preview-badge">{previewBusy ? '正在更新…' : '预览'}</span>
-            <span className="clip-preview-range">选区 {fmt(startMs)} – {fmt(endMs)} · {selectedSeconds.toFixed(1)} 秒</span>
+            {!cropFull ? (
+              <button type="button" className="clip-crop-reset clip-no-drag" onClick={resetCrop}>重置裁剪</button>
+            ) : null}
           </div>
         </section>
 
         <section className="clip-card">
           <div className="clip-section-head">
-            <div>
-              <h2>截取范围</h2>
-              <p>点一下时间轴看该位置；拖出一段或拖两端圆点定范围，也可以把两次预览位置分别设为起点 / 终点。滚轮滑时间，Ctrl + 滚轮缩放。</p>
-            </div>
+            <h2>截取范围</h2>
             <strong>{selectedSeconds.toFixed(1)} 秒</strong>
-          </div>
-
-          <div className="clip-zoom-row">
-            <span>视图</span>
-            <button type="button" className="clip-mini" onClick={() => setZoom((value) => Math.max(1, value / 1.5))}>−</button>
-            <input type="range" min={1} max={30} step={0.5} value={zoom} onChange={(event) => {
-              const next = Number(event.target.value);
-              setZoom(next);
-              setViewStart(clamp(previewMs - duration / next / 2, 0, Math.max(0, duration - duration / next)));
-            }} />
-            <button type="button" className="clip-mini" onClick={() => setZoom((value) => Math.min(30, value * 1.5))}>＋</button>
-            <span className="clip-zoom-label">{zoom.toFixed(1)}×</span>
-          </div>
-
-          <div className="clip-overview" onPointerDown={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            const ms = ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration;
-            setViewStart(clamp(ms - viewMs / 2, 0, viewMax));
-          }}>
-            <i style={{ left: `${(currentViewStart / duration) * 100}%`, width: `${(viewMs / duration) * 100}%` }} />
-            <b style={{ left: `${(startMs / duration) * 100}%`, width: `${((endMs - startMs) / duration) * 100}%` }} />
           </div>
 
           <div
@@ -704,7 +533,6 @@ export default function ClipEditor() {
             onPointerDown={onTimelinePointerDown}
             onPointerMove={onTimelinePointerMove}
             onPointerUp={onTimelinePointerUp}
-            onWheel={onWheel}
           >
             <div className="clip-track">
               <div className="clip-selection" style={{ left: `${selectionLeft}%`, width: `${selectionWidth}%` }} />
@@ -712,40 +540,13 @@ export default function ClipEditor() {
               <div className="clip-handle end" style={{ left: `${selectionLeft + selectionWidth}%` }} />
               <div className="clip-playhead" style={{ left: `${playX}%` }} />
             </div>
-            <div className="clip-ticks">
-              {[0, 0.25, 0.5, 0.75, 1].map((fraction) => (
-                <span key={fraction} style={{ left: `${fraction * 100}%` }}>
-                  {fmtShort(currentViewStart + viewMs * fraction)}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          <div className="clip-time-grid">
-            <label>
-              <span>起点</span>
-              <input value={startText} onChange={(event) => setStartText(event.target.value)} onBlur={applyStartText} onKeyDown={(event) => { if (event.key === 'Enter') applyStartText(); }} />
-              <button type="button" className="clip-mini" onClick={setStartFromPlayhead}>设为起点</button>
-            </label>
-            <label>
-              <span>终点</span>
-              <input value={endText} onChange={(event) => setEndText(event.target.value)} onBlur={applyEndText} onKeyDown={(event) => { if (event.key === 'Enter') applyEndText(); }} />
-              <button type="button" className="clip-mini" onClick={setEndFromPlayhead}>设为终点</button>
-            </label>
-            <label>
-              <span>预览</span>
-              <b className="clip-time-value">{fmt(previewMs)}</b>
-            </label>
           </div>
 
         </section>
 
         <section className="clip-card">
           <div className="clip-section-head">
-            <div>
-              <h2>输出设置</h2>
-              <p>裁剪先应用，再缩放 / 增强 / 加弹幕；「原始」输出裁剪后的原始像素。压缩算法和压缩程度会直接影响体积。</p>
-            </div>
+            <h2>输出设置</h2>
           </div>
 
           <div className="clip-options">
@@ -769,7 +570,7 @@ export default function ClipEditor() {
             <div className="clip-option">
               <span>帧率</span>
               <div className="clip-chips">
-                {FPSS.map((value) => (
+                {fpsOptions.map((value) => (
                   <button key={value} type="button" className={fps === value ? 'on' : ''} onClick={() => setFps(value)}>{value}</button>
                 ))}
               </div>
@@ -779,14 +580,6 @@ export default function ClipEditor() {
               <div className="clip-chips">
                 <button type="button" className={!danmaku ? 'on' : ''} onClick={() => setDanmaku(false)}>关闭</button>
                 <button type="button" className={danmaku ? 'on' : ''} onClick={() => setDanmaku(true)}>显示</button>
-              </div>
-            </div>
-            <div className="clip-option">
-              <span>弹幕范围</span>
-              <div className="clip-chips">
-                {SCOPES.map((label, index) => (
-                  <button key={label} type="button" className={scope === index ? 'on' : ''} onClick={() => setScope(index)}>{label}</button>
-                ))}
               </div>
             </div>
             <div className="clip-option">
@@ -831,22 +624,29 @@ export default function ClipEditor() {
           </div>
         </section>
 
-        <section className="clip-export">
-          <div>
-            <span className="clip-kicker">输出</span>
-            <h2>{exporting ? '正在导出赛博琥珀' : saved ? '导出完成' : '准备导出'}</h2>
-            <p>{error || exportStatus || '导出完成后会弹出保存位置，也会自动收进画报。'}</p>
-            {saved ? <code className="clip-saved">{saved}</code> : null}
+        <section className="clip-export" title={exportFailed ? (error || exportStatus) : undefined}>
+          <div className="clip-export-steps">
+            {exportSteps.map((label, index) => (
+              <span
+                key={label}
+                className={`clip-export-step${index < exportStep ? ' done' : ''}${index === exportStep ? ' active' : ''}${exportFailed && index === exportStep ? ' failed' : ''}`}
+              >
+                <i>{index < exportStep ? '✓' : index + 1}</i>
+                {label}
+              </span>
+            ))}
           </div>
-          <div className="clip-progress-wrap">
-            <div className="clip-progress"><i style={{ width: `${Math.max(1, progress * 100)}%` }} /></div>
-            <span>{Math.round(progress * 100)}%</span>
+          <div className="clip-export-foot">
+            <div className="clip-progress-wrap">
+              <div className="clip-progress"><i style={{ width: `${Math.max(1, progress * 100)}%` }} /></div>
+              <span>{Math.round(progress * 100)}%</span>
+            </div>
+            {exporting ? (
+              <button type="button" className="clip-btn danger" onClick={() => void cancelExport()}>取消导出</button>
+            ) : (
+              <button type="button" className="clip-btn primary" onClick={() => void requestExport()}>开始导出</button>
+            )}
           </div>
-          {exporting ? (
-            <button type="button" className="clip-btn danger" onClick={() => void cancelExport()}>取消导出</button>
-          ) : (
-            <button type="button" className="clip-btn primary" onClick={() => void requestExport()}>开始导出</button>
-          )}
         </section>
       </main>
     </div>

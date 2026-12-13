@@ -284,8 +284,16 @@ fn run_once(
         filters.push(filter);
     }
     if request.width >= 2 && request.height >= 2 {
+        // Lanczos is visibly sharper but costs a lot on long clips. Keep it
+        // only for 高画质; 平衡 / 小体积 use the much faster bicubic/bilinear
+        // paths. This is usually the largest single CPU saving in an export.
+        let scale_flags = match request.quality {
+            0 => "lanczos",
+            1 => "bicubic",
+            _ => "bilinear",
+        };
         filters.push(format!(
-            "scale={}:{}:flags=lanczos",
+            "scale={}:{}:flags={scale_flags}",
             even(request.width),
             even(request.height)
         ));
@@ -323,7 +331,7 @@ fn run_once(
             pre.push(',');
         }
         format!(
-            "{pre}split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5"
+            "{pre}split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
         )
     } else {
         filters.join(",")
@@ -555,12 +563,18 @@ fn video_codec_args(
     let x264_crf = [18, 22, 26][q];
     let x265_crf = [20, 25, 30][q];
     let vp9_crf = [28, 34, 40][q];
+    let nvenc_preset = ["p5", "p4", "p2"][q];
+    let x264_preset = ["medium", "veryfast", "superfast"][q];
+    let x265_preset = ["medium", "fast", "superfast"][q];
+    let svt_preset = ["6", "8", "10"][q];
+    let aom_cpu = ["4", "6", "8"][q];
+    let vp9_cpu = ["2", "4", "5"][q];
     match encoder {
         "h264_nvenc" => vec![
             "-c:v".to_string(),
             "h264_nvenc".to_string(),
             "-preset".to_string(),
-            "p4".to_string(),
+            nvenc_preset.to_string(),
             "-rc".to_string(),
             "vbr".to_string(),
             "-cq".to_string(),
@@ -576,7 +590,7 @@ fn video_codec_args(
             "-c:v".to_string(),
             "hevc_nvenc".to_string(),
             "-preset".to_string(),
-            "p4".to_string(),
+            nvenc_preset.to_string(),
             "-rc".to_string(),
             "vbr".to_string(),
             "-cq".to_string(),
@@ -592,7 +606,7 @@ fn video_codec_args(
             "-c:v".to_string(),
             "av1_nvenc".to_string(),
             "-preset".to_string(),
-            "p4".to_string(),
+            nvenc_preset.to_string(),
             "-rc".to_string(),
             "vbr".to_string(),
             "-cq".to_string(),
@@ -626,7 +640,7 @@ fn video_codec_args(
             "-c:v".to_string(),
             "libx265".to_string(),
             "-preset".to_string(),
-            "medium".to_string(),
+            x265_preset.to_string(),
             "-crf".to_string(),
             x265_crf.to_string(),
             "-maxrate".to_string(),
@@ -638,7 +652,7 @@ fn video_codec_args(
             "-c:v".to_string(),
             "libsvtav1".to_string(),
             "-preset".to_string(),
-            "8".to_string(),
+            svt_preset.to_string(),
             "-crf".to_string(),
             av1_cq.to_string(),
             "-b:v".to_string(),
@@ -648,7 +662,7 @@ fn video_codec_args(
             "-c:v".to_string(),
             "libaom-av1".to_string(),
             "-cpu-used".to_string(),
-            "6".to_string(),
+            aom_cpu.to_string(),
             "-crf".to_string(),
             av1_cq.to_string(),
             "-b:v".to_string(),
@@ -657,6 +671,10 @@ fn video_codec_args(
         "libvpx-vp9" => vec![
             "-c:v".to_string(),
             "libvpx-vp9".to_string(),
+            "-cpu-used".to_string(),
+            vp9_cpu.to_string(),
+            "-deadline".to_string(),
+            "realtime".to_string(),
             "-b:v".to_string(),
             "0".to_string(),
             "-crf".to_string(),
@@ -666,7 +684,7 @@ fn video_codec_args(
             "-c:v".to_string(),
             "libx264".to_string(),
             "-preset".to_string(),
-            "veryfast".to_string(),
+            x264_preset.to_string(),
             "-crf".to_string(),
             x264_crf.to_string(),
             "-maxrate".to_string(),
