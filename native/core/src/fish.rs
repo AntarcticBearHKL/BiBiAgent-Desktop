@@ -7115,11 +7115,23 @@ impl FishEngine {
             .get("include_text")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
+        let focus: Vec<String> = args
+            .get("focus")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         let value = runtime().block_on(self.video_keywords(
             session.clone(),
             &bvid,
             interval_s,
             include_text,
+            focus,
         ))?;
         let segments = value
             .get("segments")
@@ -10282,11 +10294,20 @@ impl FishEngine {
         bvid: &str,
         interval_s: u64,
         include_text: bool,
+        focus: Vec<String>,
     ) -> Result<serde_json::Value> {
         let bvid = bvid.trim();
         if bvid.is_empty() {
             bail!("缺少 bvid");
         }
+        let mut seen = HashSet::new();
+        let focus: Vec<String> = focus
+            .into_iter()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty() && name.chars().count() <= 40)
+            .filter(|name| seen.insert(name.clone()))
+            .take(8)
+            .collect();
         let config = self.config()?;
         if config.key.trim().is_empty() {
             bail!("还没有配置模型 API Key，无法提取关键词");
@@ -10301,6 +10322,7 @@ impl FishEngine {
                 "cid": opened.cid,
                 "title": title,
                 "interval_s": interval,
+                "focus": focus,
                 "source": "none",
                 "segments": [],
                 "note": "这个视频没有官方字幕，无法按字幕提取关键词。"
@@ -10313,13 +10335,15 @@ impl FishEngine {
                 "cid": opened.cid,
                 "title": title,
                 "interval_s": interval,
+                "focus": focus,
                 "source": "official",
                 "segments": []
             }));
         }
         let mut segments = Vec::with_capacity(windows.len());
         for batch in windows.chunks(crate::fishwatch::keywords::BATCH_WINDOWS) {
-            let (system, user) = crate::fishwatch::keywords::keyword_prompt(&title, interval, batch);
+            let (system, user) =
+                crate::fishwatch::keywords::keyword_prompt(&title, interval, batch, &focus);
             let asked = self
                 .ask(&config, &config.model, &system, &user, 16_000)
                 .await?;
@@ -10327,6 +10351,7 @@ impl FishEngine {
                 &asked.content,
                 batch,
                 include_text,
+                &focus,
             )?;
             segments.append(&mut parsed);
         }
@@ -10335,6 +10360,7 @@ impl FishEngine {
             "cid": opened.cid,
             "title": title,
             "interval_s": interval,
+            "focus": focus,
             "source": "official",
             "segments": segments,
         }))

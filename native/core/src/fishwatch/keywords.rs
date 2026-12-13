@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use super::Segment;
 
@@ -28,6 +29,8 @@ pub struct KeywordSegment {
     pub start_s: u64,
     pub end_s: u64,
     pub keywords: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keywords_by_focus: Option<BTreeMap<String, Vec<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
@@ -73,8 +76,39 @@ pub fn build_windows(
 }
 
 /// Prompt for one batch. `interval_s` is only used in the explanation; the
-/// concrete window bounds are already in the user message.
-pub fn keyword_prompt(title: &str, interval_s: u64, windows: &[KeywordWindow]) -> (String, String) {
+/// concrete window bounds are already in the user message. When `focus` is
+/// non-empty the model also fills `keywords_by_focus`, keyed by the exact
+/// focus strings the caller supplied.
+pub fn keyword_prompt(
+    title: &str,
+    interval_s: u64,
+    windows: &[KeywordWindow],
+    focus: &[String],
+) -> (String, String) {
+    let focus_rules = if focus.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n用户关注点：{}\n\
+             每个窗口除了 keywords，还要给 keywords_by_focus：键必须与上面的关注点原文完全一致，\
+             值只放该关注点相关的关键词；没有就给空数组。keywords 是所有关注点关键词的并集。\n",
+            focus.join("、")
+        )
+    };
+    let schema = if focus.is_empty() {
+        format!(
+            "{{\"segments\": [{{\"start_s\": 0, \"end_s\": {interval_s}, \"keywords\": [\"关键词1\", \"关键词2\"]}}]}}"
+        )
+    } else {
+        let keys = focus
+            .iter()
+            .map(|name| format!("{}: [\"关键词\"]", json_string(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{{\"segments\": [{{\"start_s\": 0, \"end_s\": {interval_s}, \"keywords\": [\"关键词1\", \"关键词2\"], \"keywords_by_focus\": {{{keys}}}}}]}}"
+        )
+    };
     let system = format!(
         "你是视频关键词提取器。给定视频标题和按 {interval_s} 秒切分的字幕窗口，为每个窗口提取尽可能多的中文关键词。\n\
          规则：\n\
@@ -82,8 +116,9 @@ pub fn keyword_prompt(title: &str, interval_s: u64, windows: &[KeywordWindow]) -
          - 不要「视频」「内容」「这个」「然后」「但是」等泛词；不要重复；不要解释。\n\
          - 每个窗口尽量给 12–25 个；可以给出同义、上位/下位、人物/地点/动作/主题，但不要编造字幕里没有的具体事实。\n\
          - 中英文专有名词原样保留。没有内容的窗口给空数组。\n\
+         {focus_rules}\
          - 只输出 JSON 对象，不要 Markdown、不要代码块。格式：\n\
-         {{\"segments\": [{{\"start_s\": 0, \"end_s\": {interval_s}, \"keywords\": [\"关键词1\", \"关键词2\"]}}]}}\n\
+         {schema}\n\
          - 窗口数量、顺序、start_s/end_s 必须与输入一致。"
     );
     let mut user = format!("视频标题：{}\n窗口：\n", title.trim());
@@ -98,6 +133,10 @@ pub fn keyword_prompt(title: &str, interval_s: u64, windows: &[KeywordWindow]) -
     (system, user)
 }
 
+fn json_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
 /// Parse the model answer and return exactly one segment per input window.
 /// Order is the primary key (the prompt asks for the same order); timestamps
 /// are a fallback when the model returns a different row count.
@@ -105,6 +144,7 @@ pub fn parse_response(
     content: &str,
     windows: &[KeywordWindow],
     include_text: bool,
+    focus: &[String],
 ) -> anyhow::Result<Vec<KeywordSegment>> {
     let value = parse_json(content)
         .ok_or_else(|| anyhow::anyhow!("模型没有返回可解析的 JSON"))?;
@@ -114,12 +154,19 @@ pub fn parse_response(
         .or_else(|| value.as_array())
         .ok_or_else(|| anyhow::anyhow!("模型返回的 JSON 不是数组"))?;
 
+    let focus_template = (!focus.is_empty()).then(|| {
+        focus
+            .iter()
+            .map(|name| (name.clone(), Vec::new()))
+            .collect::<BTreeMap<_, _>>()
+    });
     let mut segments: Vec<KeywordSegment> = windows
         .iter()
         .map(|window| KeywordSegment {
             start_s: window.start_s,
             end_s: window.end_s,
             keywords: Vec::new(),
+            keywords_by_focus: focus_template.clone(),
             text: include_text.then(|| window.text.clone()),
         })
         .collect();
@@ -142,10 +189,41 @@ pub fn parse_response(
         if target >= segments.len() {
             continue;
         }
-        let keywords = item
+        if let Some(map) = item.get("keywords_by_focus").and_then(Value::as_object) {
+            if let Some(target_map) = segments[target].keywords_by_focus.as_mut() {
+                for name in focus {
+                    if let Some(value) = map.get(name) {
+                        target_map.insert(name.clone(), clean_keywords(value));
+                    }
+                }
+            }
+        }
+        let mut keywords = item
             .get("keywords")
             .map(clean_keywords)
             .unwrap_or_default();
+        if !focus.is_empty() {
+            if let Some(map) = segments[target].keywords_by_focus.as_ref() {
+                for list in map.values() {
+                    for keyword in list {
+                        if !keywords.iter().any(|existing| existing == keyword) {
+                            keywords.push(keyword.clone());
+                        }
+                    }
+                }
+            }
+            if focus.len() == 1 {
+                if let Some(map) = segments[target].keywords_by_focus.as_mut() {
+                    let empty = map
+                        .get(&focus[0])
+                        .map(|list| list.is_empty())
+                        .unwrap_or(false);
+                    if empty {
+                        map.insert(focus[0].clone(), keywords.clone());
+                    }
+                }
+            }
+        }
         if !keywords.is_empty() {
             segments[target].keywords = keywords;
         }
