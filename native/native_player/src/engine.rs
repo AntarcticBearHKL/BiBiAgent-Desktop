@@ -7506,7 +7506,15 @@ impl Engine {
             Command::Pause => self.pause(),
             Command::TogglePlay => self.toggle_play(),
             Command::Seek(ms) => self.seek(ms),
-            Command::LoadSource(config) => self.begin_source_replace(config),
+            Command::LoadSource(config) => {
+                // A card click that reuses this window is a user request to
+                // show the new video now: raise and focus the existing player
+                // before the loading card replaces the old one.
+                if !self.external {
+                    crate::window::raise_existing(self.hwnd);
+                }
+                self.begin_source_replace(config);
+            }
             Command::SetVolume(value) => self.set_volume(value),
             Command::SetSpeed(value) => self.set_speed(value),
             Command::SetInterp(mode) => {

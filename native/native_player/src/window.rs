@@ -37,7 +37,7 @@ use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
@@ -1911,6 +1911,25 @@ pub(crate) fn activate_new_window(hwnd: HWND) {
             u8::from(focus_ok),
             u8::from(attached)
         ));
+    }
+}
+
+/// Bring an existing player forward when the user opens another video in it.
+/// This is the replacement path (a card click reuses the most recent window),
+/// so it restores a minimized window and raises it once, without topmost.
+pub(crate) fn raise_existing(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        activate_new_window(hwnd);
     }
 }
 
