@@ -36,13 +36,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
     PM_REMOVE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
@@ -52,6 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCLBUTTONUP, WM_PAINT,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_EX_APPWINDOW,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
@@ -65,6 +66,13 @@ const WM_MOVE: u32 = 0x0003;
 /// soft shadow behind it.
 const SHADOW_PAD: f32 = 26.0;
 const SHADOW_RADIUS: f32 = 18.0;
+
+#[link(name = "user32")]
+extern "system" {
+    /// Undocumented but stable user32 fallback for a background process that
+    /// must reveal a window on a user click; never used for topmost state.
+    fn SwitchToThisWindow(hwnd: HWND, f_alt_tab: i32);
+}
 
 struct ShadowSlot {
     hwnd: isize,
@@ -173,18 +181,17 @@ fn set_window_icon(hwnd: HWND) {
 /// Cascade standalone player windows like the old native client.
 static WINDOW_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-/// The Electron shell registers this AppUserModelID
+/// The Electron shell registers `com.o11a1.electron`
 /// (`app.setAppUserModelId` in `electron/main.cjs`, and the installer's appId).
-/// Windows groups taskbar buttons by AppUserModelID, not by process, so the
-/// sidecar engine must join the same group. Without this the standalone player
-/// is a second O11A1 button next to the main window instead of folding into
-/// its previews.
-const APP_USER_MODEL_ID: &str = "com.o11a1.electron";
+/// The sidecar uses its own AppUserModelID so a video window gets its own
+/// taskbar button instead of folding into the shell's grouped thumbnail menu.
+/// Windows groups taskbar buttons by AppUserModelID, not by process.
+const APP_USER_MODEL_ID: &str = "com.o11a1.electron.player";
 
-/// Join the Electron shell's taskbar group. Safe to call more than once: the
-/// AppUserModelID is process-wide, so the first call wins and later ones are
-/// no-ops.
-pub fn join_shell_taskbar_group() {
+/// Join the sidecar's own player taskbar group. Safe to call more than once:
+/// the AppUserModelID is process-wide, so the first call wins and later ones
+/// are no-ops. Player windows group with each other, never with the shell.
+pub fn join_player_taskbar_group() {
     static JOINED: OnceLock<()> = OnceLock::new();
     JOINED.get_or_init(|| unsafe {
         let id: Vec<u16> = APP_USER_MODEL_ID
@@ -915,6 +922,13 @@ unsafe extern "system" fn wndproc(
             }
             LRESULT(0)
         }
+        WM_MOUSEACTIVATE => {
+            // A background sidecar window may receive the click while another
+            // app owns the foreground. Activate explicitly instead of leaving
+            // the click without focus.
+            activate_window(hwnd);
+            LRESULT(MA_ACTIVATE as isize)
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if wparam.0 as u32 == VK_SHIFT.0 as u32 {
                 // Shift changes the resize rule; re-evaluate the drag rectangle
@@ -1452,7 +1466,7 @@ pub fn create(
 ) -> Result<(HWND, Arc<WindowEvents>)> {
     // Must happen before the first top-level window exists in this process, or
     // the taskbar has already decided the engine is its own app.
-    join_shell_taskbar_group();
+    join_player_taskbar_group();
     unsafe {
         let instance = GetModuleHandleW(None)?;
         let class = w!("O11A1NativePlayer");
@@ -1488,7 +1502,7 @@ pub fn create(
         let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
         let cascade = (WINDOW_SEQ.fetch_add(1, Ordering::SeqCst) % 6) as i32;
         let hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
             class,
             PCWSTR(title_wide.as_ptr()),
             style,
@@ -1743,7 +1757,10 @@ unsafe extern "system" fn sidebar_wndproc(
             let _ = unsafe { ValidateRect(Some(hwnd), None) };
             LRESULT(0)
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => {
+            activate_owner(hwnd);
+            LRESULT(MA_NOACTIVATE as isize)
+        }
         // The lane normally leaves focus on the player, but route typing here
         // too so the favourite-folder name field still works if the sidebar
         // window does get activated (taskbar, alt-tab, accessibility tools).
@@ -1886,6 +1903,30 @@ pub fn show_player(hwnd: HWND) {
 pub(crate) fn activate_new_window(hwnd: HWND) {
     unsafe {
         let foreground = GetForegroundWindow();
+        activate_window(hwnd);
+        let after = GetForegroundWindow();
+        crate::log::line(&format!(
+            "window open focus before={:?} after={:?}",
+            foreground.0, after.0
+        ));
+    }
+}
+
+/// Activate a normal top-level window, restoring it first when minimized.
+/// Used for the first reveal and for a user click on a video window. The
+/// engine normally runs behind Electron, so attach to the current foreground
+/// thread for the duration of the call when Windows denies it.
+fn activate_window(hwnd: HWND) {
+    unsafe {
+        if hwnd.0.is_null() || GetForegroundWindow() == hwnd {
+            return;
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let foreground = GetForegroundWindow();
         let foreground_thread = if foreground.0.is_null() {
             0
         } else {
@@ -1895,22 +1936,30 @@ pub(crate) fn activate_new_window(hwnd: HWND) {
         let attached = foreground_thread != 0
             && foreground_thread != own_thread
             && AttachThreadInput(foreground_thread, own_thread, true).as_bool();
-        let set_ok = SetForegroundWindow(hwnd).as_bool();
-        let active_ok = SetActiveWindow(hwnd).is_ok();
-        let focus_ok = SetFocus(Some(hwnd)).is_ok();
+        let _ = SetActiveWindow(hwnd);
+        if !SetForegroundWindow(hwnd).as_bool() {
+            // Foreground lock: a sidecar opened from the shell can be denied
+            // even after AttachThreadInput. This only runs for an explicit
+            // open/click, so it does not make the player topmost or persistent.
+            SwitchToThisWindow(hwnd, 1);
+        }
+        let _ = SetFocus(Some(hwnd));
         if attached {
             let _ = AttachThreadInput(foreground_thread, own_thread, false);
         }
-        let after = GetForegroundWindow();
-        crate::log::line(&format!(
-            "window open focus before={:?} after={:?} set={} active={} focus={} attached={}",
-            foreground.0,
-            after.0,
-            u8::from(set_ok),
-            u8::from(active_ok),
-            u8::from(focus_ok),
-            u8::from(attached)
-        ));
+    }
+}
+
+/// Clicking the video-only popup must activate its Electron player window,
+/// not the popup itself (`WS_EX_NOACTIVATE`). The popup is owned by that
+/// window, so raising the owner also keeps the video above its chrome.
+fn activate_owner(hwnd: HWND) {
+    unsafe {
+        if let Ok(owner) = GetParent(hwnd) {
+            if !owner.0.is_null() {
+                activate_window(owner);
+            }
+        }
     }
 }
 
@@ -1984,6 +2033,12 @@ unsafe extern "system" fn hosted_wndproc(
                 events.push(InputEvent::Resize { width, height });
             }
             LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => {
+            // The video popup never takes focus itself; the Electron player
+            // window it belongs to should come forward and get the keyboard.
+            activate_owner(hwnd);
+            LRESULT(MA_NOACTIVATE as isize)
         }
         WM_MOUSEMOVE => {
             if let Some(events) = events {
