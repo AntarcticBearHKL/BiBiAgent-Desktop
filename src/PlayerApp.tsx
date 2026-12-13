@@ -629,12 +629,6 @@ export default function PlayerApp() {
   miniRef.current = mini;
   fullscreenRef.current = fullscreen;
 
-  const toggleTopmost = async () => {
-    const next = !state.topmost;
-    await command('topmost', next);
-    await window.o11a1.window.topmost(next);
-  };
-
   const screenshot = async () => {
     await command('screenshot');
     show('截图已保存到 screenshots 目录');
@@ -956,8 +950,7 @@ export default function PlayerApp() {
 
   const openOwner = () => {
     if (!detail || detail.owner_mid <= 0) return;
-    // navigateMain shows and focuses the shell; the IPC handler also calls
-    // moveTop so a player window can never keep the shell behind it.
+    // navigateMain shows the shell through the normal Windows activation path.
     window.o11a1.app?.navigateMain?.(`user/${detail.owner_mid}`);
   };
 
@@ -1460,7 +1453,6 @@ export default function PlayerApp() {
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button className={`chip small ${Number(settings.interp_mode) ? 'active' : ''}`} onClick={async () => { const next = Number(settings.interp_mode) ? 0 : 1; await saveSettings({ interp_mode: next }); command('interp', next); }}>插帧</button>
                     <button className={`chip small ${Number(settings.player_enhance) ? 'active' : ''}`} onClick={async () => { const next = Number(settings.player_enhance) ? 0 : 1; await saveSettings({ player_enhance: next }); command('enhance', next); }}>画质增强</button>
-                    <button className={`chip small ${state.topmost ? 'active' : ''}`} onClick={toggleTopmost}>置顶</button>
                     <button className={`chip small ${state.audioOnly ? 'active' : ''}`} onClick={() => command('audio_only', !state.audioOnly)}>仅音频</button>
                   </div>
                   <div className="side-title" style={{ marginTop: 18 }}>比例</div>

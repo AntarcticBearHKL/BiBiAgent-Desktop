@@ -28,7 +28,6 @@ contextBridge.exposeInMainWorld('o11a1', {
     endResize: () => ipcRenderer.invoke('window:end-resize'),
     fullscreen: (on) => ipcRenderer.invoke('window:fullscreen', on),
     isFullscreen: () => ipcRenderer.invoke('window:isFullscreen'),
-    topmost: (on) => ipcRenderer.invoke('window:topmost', on),
     mini: (on) => ipcRenderer.invoke('player:mini', on),
   },
   shell: {

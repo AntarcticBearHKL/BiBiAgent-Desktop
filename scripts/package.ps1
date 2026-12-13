@@ -6,6 +6,16 @@ if ($LASTEXITCODE -ne 0) { throw 'engine build failed' }
 $runtime = Join-Path $root 'runtime'
 $ffmpegSource = $env:BILI_FFMPEG_DIR
 if (-not $ffmpegSource) {
+  # Prefer the shared SDK the engine is linked against: its small ffmpeg.exe /
+  # ffprobe.exe use the same DLL set already copied beside them. A static
+  # build from PATH would add ~170 MB of duplicate binaries to the installer.
+  $sdk = Get-ChildItem (Join-Path $root 'native\ffmpeg81') -Directory -Filter 'ffmpeg-n8.1-*' -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($sdk -and (Test-Path (Join-Path $sdk.FullName 'bin\ffmpeg.exe'))) {
+    $ffmpegSource = Join-Path $sdk.FullName 'bin'
+  }
+}
+if (-not $ffmpegSource) {
   $command = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
   if ($command) { $ffmpegSource = Split-Path $command.Source }
 }

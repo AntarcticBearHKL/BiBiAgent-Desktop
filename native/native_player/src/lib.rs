@@ -447,8 +447,8 @@ impl Player {
         self.send(Command::ToggleDanmaku);
     }
 
-    /// 迷你窗: shrink to a 480×270 topmost player and back to the exact saved
-    /// rect. Ctrl+M / Alt+M and double-click do the same in the window.
+    /// 迷你窗: shrink to a 480×270 player and back to the exact saved rect.
+    /// Ctrl+M / Alt+M and double-click do the same in the window.
     pub fn toggle_mini(&self) {
         self.send(Command::ToggleMini);
     }
@@ -470,8 +470,8 @@ impl Player {
         AspectMode::from_u8(self.shared.aspect.load(std::sync::atomic::Ordering::SeqCst))
     }
 
-    /// Always-on-top (`T`). Mini is always topmost; its restore returns to this
-    /// state.
+    /// Kept for API compatibility. Window z-order follows Windows; this does
+    /// not set an always-on-top flag.
     pub fn set_always_on_top(&self, ontop: bool) {
         self.send(Command::SetOnTop(ontop));
     }

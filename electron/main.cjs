@@ -423,22 +423,9 @@ async function launchNativePlayer(options) {
     await engineCall('player.open', { ...record.options, playerId }, 120000);
     record.opened = true;
     record.lastFocused = Date.now();
-    // Raise the freshly created window before the queue write. The queue lives
-    // on the busy normal lane; the player must not stay behind the shell while
-    // 稍后再看 is being updated.
-    const focusPlayer = () => engineCall('player.command', {
-      playerId,
-      cmd: 'focus',
-    }, 15000).catch(() => {});
-    await focusPlayer();
     await queueEnqueue(record.options).catch((error) => {
       console.error('native queue enqueue failed', error);
     });
-    // The Electron window that owned the click can otherwise keep the
-    // foreground and cover the freshly shown player. Retry once shortly after,
-    // because Windows sometimes denies the first activation while the new
-    // window is still settling.
-    setTimeout(() => { void focusPlayer(); }, 150);
     return playerId;
   } catch (error) {
     nativePlayers.delete(playerId);
@@ -470,15 +457,9 @@ async function replaceNativePlayback(record, options) {
     record.endedHandled = false;
     record.queueRetired = false;
     record.lastFocused = Date.now();
-    const focusPlayer = () => engineCall('player.command', {
-      playerId: record.playerId,
-      cmd: 'focus',
-    }, 15000).catch(() => {});
-    await focusPlayer();
     await queueReplace(oldBvid, record.options).catch((error) => {
       console.error('native queue replace failed', error);
     });
-    setTimeout(() => { void focusPlayer(); }, 150);
   } catch (error) {
     // The native window can disappear between the map update and the replace
     // (closed by its own titlebar, by the OS, or by a player.closeAll). Drop
@@ -705,7 +686,6 @@ function handleEngineEvent(message) {
         const mid = Number(data.ownerMid) || 0;
         if (mid > 0 && mainWindow && !mainWindow.isDestroyed()) {
           showMainWindow();
-          mainWindow.moveTop();
           mainWindow.webContents.send('app:navigate', `user/${mid}`);
         }
       }
@@ -958,16 +938,9 @@ function loadClipRenderer(win, playerId) {
 function presentClipWindow(win) {
   if (win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
-  // The native video is a separate HWND and can be fullscreen or 置顶. A
-  // normal window cannot rise above it, so the editor would open behind the
-  // picture and look like it never appeared. Float while focused, then drop
-  // back to normal z-order when the user returns to the video.
-  win.setAlwaysOnTop(true, 'floating');
+  // A normal window: no always-on-top and no forced z-order. Windows decides
+  // whether it comes forward based on the user's click and current focus.
   win.show();
-  win.focus();
-  // Raise within the topmost band too: if the video was activated later, it
-  // can still sit above an equally-topmost editor until this call.
-  win.moveTop();
 }
 
 function openClipWindow(playerId) {
@@ -1007,12 +980,6 @@ function openClipWindow(playerId) {
   });
   clipWindows.set(playerId, win);
   clipReady.delete(playerId);
-  win.on('focus', () => {
-    if (!win.isDestroyed()) win.setAlwaysOnTop(true, 'floating');
-  });
-  win.on('blur', () => {
-    if (!win.isDestroyed()) win.setAlwaysOnTop(false);
-  });
   presentClipWindow(win);
   // The editor shows still frames, not playback. Pause the video window so the
   // moving playhead cannot pull the timeline away from the user's selection.
@@ -1549,17 +1516,7 @@ ipcMain.handle('window:start-drag', (event) => {
 ipcMain.handle('app:navigate-main', (_event, route) => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   showMainWindow();
-  // A player window can still own the foreground. Raise and focus the shell
-  // twice so opening an UP card always brings the profile into view.
-  mainWindow.moveTop();
   mainWindow.webContents.send('app:navigate', String(route || ''));
-  setTimeout(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.moveTop();
-    mainWindow.focus();
-  }, 60);
   return true;
 });
 ipcMain.handle('app:quit', () => {
@@ -1575,23 +1532,15 @@ ipcMain.handle('window:isFullscreen', (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   return !!win && win.isFullScreen();
 });
-ipcMain.handle('window:topmost', (event, on) => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  if (!win) return false;
-  win.setAlwaysOnTop(!!on);
-  return win.isAlwaysOnTop();
-});
 ipcMain.handle('player:mini', (event, on) => {
   const entry = entryForEvent(event);
   if (!entry) return false;
   const win = entry.window;
   if (on) {
     entry.miniBounds = win.getBounds();
-    win.setAlwaysOnTop(true);
     win.setMinimumSize(360, 200);
     win.setSize(480, 270);
   } else {
-    win.setAlwaysOnTop(false);
     if (entry.miniBounds) {
       win.setBounds(entry.miniBounds);
       entry.miniBounds = null;
@@ -1883,12 +1832,6 @@ ipcMain.handle('clip:ready', (event) => {
 ipcMain.handle('player:command-for', async (_event, playerId, cmd, value) => {
   const id = String(playerId || '');
   if (!id) throw new Error('播放器未打开');
-  // 显示视频窗口 from the clip editor must actually bring the video forward,
-  // even when the editor is currently floating above a topmost player.
-  if (cmd === 'focus') {
-    const clip = clipWindows.get(id);
-    if (clip && !clip.isDestroyed()) clip.setAlwaysOnTop(false);
-  }
   return engineCall('player.command', { playerId: id, cmd, value });
 });
 ipcMain.handle('player:status', async (event) => {

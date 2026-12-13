@@ -1296,13 +1296,6 @@ impl Engine {
         log::line("player init window created");
         // Shift-resize needs the source aspect inside the window proc.
         events.set_video_aspect(source.source_width, source.source_height);
-        // Apply 置顶 before the composition tree is built; the state is also
-        // read back so the UI reflects the measured window style, not a wish.
-        if state.topmost {
-            if let Err(error) = window::set_topmost(hwnd, true) {
-                log::line(&format!("player state topmost failed: {error:#}"));
-            }
-        }
         // The picture is locked to its source aspect; window mismatch is
         // filled with the window background instead of stretching.
         let initial_aspect = AspectMode::Fit;
@@ -5669,31 +5662,15 @@ impl Engine {
         self.set_aspect(self.aspect.next());
     }
 
-    fn set_ontop(&mut self, ontop: bool) {
-        self.ontop = ontop;
-        if !self.mini {
-            if let Err(error) = window::set_topmost(self.hwnd, ontop) {
-                log::line(&format!(
-                    "ontop change failed enabled={} err={error:#}",
-                    u8::from(ontop)
-                ));
-            }
-        }
-        let effective = window::is_topmost(self.hwnd);
-        self.shared.topmost.store(effective, Ordering::SeqCst);
-        self.state_changed();
+    fn set_ontop(&mut self, _ontop: bool) {
+        // Window z-order is controlled by Windows, not by a player flag.
+        self.ontop = false;
+        self.shared.topmost.store(false, Ordering::SeqCst);
         self.ui_dirty = true;
-        log::line(&format!(
-            "ontop={} effective={} mini={}",
-            u8::from(ontop),
-            u8::from(effective),
-            u8::from(self.mini)
-        ));
     }
 
     fn toggle_ontop(&mut self) {
-        let desired = !self.ontop;
-        self.set_ontop(desired);
+        self.set_ontop(false);
     }
 
     fn set_brightness(&mut self, value: f32) {
@@ -7576,9 +7553,7 @@ impl Engine {
                 window::set_visible(self.hwnd, visible);
             }
             Command::Focus => {
-                if !self.external {
-                    window::focus_player(self.hwnd);
-                }
+                // Window activation follows the user's click / Windows rules.
             }
             Command::Preview(time) => {
                 self.hover_preview = time;
@@ -9751,10 +9726,6 @@ impl Engine {
         self.playing = false;
         self.requested_play = true;
         self.ended = false;
-        // A replacement is usually triggered from the main window. Focus the
-        // player before the loading card appears so the first press is a
-        // drag, not an activation click.
-        window::focus_player(self.hwnd);
         self.seek_in_flight = false;
         self.stalled = false;
         self.stall_audio_paused = false;
@@ -10613,9 +10584,8 @@ impl Engine {
     fn settings_action(&mut self, index: usize) {
         if self.is_live {
             match index {
-                1 => self.toggle_ontop(),
-                2 => self.toggle_audio_only(),
-                3 => {
+                1 => self.toggle_audio_only(),
+                2 => {
                     self.audio_fx_open = true;
                     self.sidebar_scroll = 0.0;
                     self.ui_dirty = true;
@@ -10715,8 +10685,7 @@ impl Engine {
                     self.enhance_rows().len()
                 ));
             }
-            6 => self.toggle_ontop(),
-            7 => self.toggle_audio_only(),
+            6 => self.toggle_audio_only(),
             _ => {}
         }
     }
@@ -11862,7 +11831,6 @@ impl Engine {
                 self.toggle_stats();
             }
             0x41 => self.cycle_aspect(),
-            0x54 => self.toggle_ontop(),
             0x56 => self.toggle_audio_only(),
             0xBD => self.step_brightness(-0.1),
             0xBB => self.step_brightness(0.1),
@@ -11878,12 +11846,7 @@ impl Engine {
             return;
         }
         window::toggle_fullscreen(self.hwnd, &mut self.fullscreen, &mut self.saved_window);
-        if let Err(error) = window::set_topmost(self.hwnd, self.ontop) {
-            log::line(&format!("fullscreen topmost failed: {error:#}"));
-        }
-        self.shared
-            .topmost
-            .store(window::is_topmost(self.hwnd), Ordering::SeqCst);
+        self.shared.topmost.store(false, Ordering::SeqCst);
         self.client = window::client_size(self.hwnd);
         if let Err(error) = self
             .overlay
@@ -12028,9 +11991,7 @@ impl Engine {
             self.client = window::client_size(self.hwnd);
             self.apply_client_geometry();
             self.shared.mini.store(true, Ordering::SeqCst);
-            self.shared
-                .topmost
-                .store(window::is_topmost(self.hwnd), Ordering::SeqCst);
+            self.shared.topmost.store(false, Ordering::SeqCst);
             self.ui_dirty = true;
             log::line(&format!(
                 "mini=1 client={}x{} saved_client={}x{} saved_rect={}x{} topmost={}",
@@ -12060,17 +12021,10 @@ impl Engine {
             self.sidebar_external = false;
             self.overlay
                 .set_chrome_state(self.sidebar_open, self.fullscreen, false);
-            // Mini is always topmost; normal mode returns to the state the
-            // user had chosen with T before entering mini.
-            if let Err(error) = window::set_topmost(self.hwnd, self.ontop) {
-                log::line(&format!("mini restore topmost failed: {error:#}"));
-            }
             self.client = window::client_size(self.hwnd);
             self.apply_client_geometry();
             self.shared.mini.store(false, Ordering::SeqCst);
-            self.shared
-                .topmost
-                .store(window::is_topmost(self.hwnd), Ordering::SeqCst);
+            self.shared.topmost.store(false, Ordering::SeqCst);
             self.ui_dirty = true;
             log::line(&format!(
                 "mini=0 client={}x{} restored={}x{} topmost={}",

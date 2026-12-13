@@ -17,8 +17,8 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos,
-    GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    EnumWindows, GetClassNameW, GetWindow, IsWindowVisible, SetForegroundWindow,
+    GW_OWNER,
 };
 
 use crate::format::format_time;
@@ -871,15 +871,6 @@ fn raise_save_dialog_when_ready(owner: HWND) {
             }
             if !search.found.0.is_null() {
                 unsafe {
-                    let _ = SetWindowPos(
-                        search.found,
-                        Some(HWND_TOPMOST),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
                     let _ = SetForegroundWindow(search.found);
                 }
                 crate::log::line("clip save dialog raised");

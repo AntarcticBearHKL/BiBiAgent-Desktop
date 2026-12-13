@@ -27,21 +27,20 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON, VK_SHIFT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_LBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW,
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
     ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
     PM_REMOVE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
@@ -1444,65 +1443,6 @@ fn update_shadow(owner: HWND) {
     }
 }
 
-/// The engine is a background process, so Windows usually denies a plain
-/// `SetForegroundWindow`. Attaching to the current foreground thread for the
-/// duration of the call lets the player take keyboard focus immediately rather
-/// than waiting for the user to click the picture. Without this, Space goes to
-/// the Electron window that launched the player.
-/// Bring the player window to the foreground. Used on initial show and on a
-/// card replacement: an inactive player swallows the first press as an
-/// activation click, which made the loading card feel undraggable.
-pub fn focus_player(hwnd: HWND) {
-    unsafe {
-        // A player opened from the Electron shell can lose the z-order race
-        // with the main window even when SetForegroundWindow succeeds. Raise it
-        // to the top of the normal windows first; the activation call then
-        // gives it keyboard focus without making it permanently topmost.
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOP),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
-    force_foreground(hwnd);
-}
-
-fn force_foreground(hwnd: HWND) {
-    unsafe {
-        let foreground = GetForegroundWindow();
-        let foreground_thread = if foreground.0.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(foreground, None)
-        };
-        let own_thread = GetCurrentThreadId();
-        let attached = foreground_thread != 0
-            && foreground_thread != own_thread
-            && AttachThreadInput(foreground_thread, own_thread, true).as_bool();
-        let set_ok = SetForegroundWindow(hwnd).as_bool();
-        let active_ok = SetActiveWindow(hwnd).is_ok();
-        let focus_ok = SetFocus(Some(hwnd)).is_ok();
-        let after = GetForegroundWindow();
-        if attached {
-            let _ = AttachThreadInput(foreground_thread, own_thread, false);
-        }
-        crate::log::line(&format!(
-            "window focus before={:?} after={:?} set={} active={} focus={} attached={}",
-            foreground.0,
-            after.0,
-            u8::from(set_ok),
-            u8::from(active_ok),
-            u8::from(focus_ok),
-            u8::from(attached)
-        ));
-    }
-}
-
 /// Create the player window. `client_width`/`client_height` are physical pixels.
 pub fn create(
     title: &str,
@@ -1753,11 +1693,7 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     if y + height > work.bottom {
         y = (work.bottom - height).max(work.top);
     }
-    let after = if is_topmost(owner) {
-        HWND_TOPMOST
-    } else {
-        HWND_TOP
-    };
+    let after = HWND_TOP;
     let _ = unsafe {
         SetWindowPos(
             sidebar,
@@ -1919,33 +1855,14 @@ unsafe extern "system" fn sidebar_wndproc(
     }
 }
 
-/// Reveal the standalone player after its first composed frame exists. The
-/// topmost -> not-topmost bump raises it above the Electron window without
-/// stealing focus; `create` deliberately leaves the HWND hidden.
+/// Reveal the standalone player after its first composed frame exists.
+/// `create` deliberately leaves the HWND hidden; showing it lets Windows apply
+/// its normal activation and z-order rules without a topmost bump.
 pub fn show_player(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_NOTOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
         let _ = UpdateWindow(hwnd);
         apply_player_region(hwnd);
-        force_foreground(hwnd);
         update_shadow(hwnd);
     }
 }
@@ -2428,8 +2345,8 @@ fn outer_size(client_width: i32, client_height: i32) -> (i32, i32) {
 }
 
 /// Shrink the window to a 480×270 client (16:9), clamped to the monitor work
-/// area and centered there, and make it topmost. The standard decorated frame
-/// stays, so the title bar still drags the mini window.
+/// area and centered there. The standard decorated frame stays, so the title
+/// bar still drags the mini window.
 pub fn set_mini(hwnd: HWND) -> Result<()> {
     unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -2466,7 +2383,7 @@ pub fn set_mini(hwnd: HWND) -> Result<()> {
         let y = work.top + ((work_height - outer_height) / 2).max(0);
         SetWindowPos(
             hwnd,
-            Some(HWND_TOPMOST),
+            Some(HWND_TOP),
             x,
             y,
             outer_width,
@@ -2477,12 +2394,12 @@ pub fn set_mini(hwnd: HWND) -> Result<()> {
     }
 }
 
-/// Restore a previously saved outer window rect and drop topmost.
+/// Restore a previously saved outer window rect without changing topmost.
 pub fn restore_rect(hwnd: HWND, rect: RECT) -> Result<()> {
     unsafe {
         SetWindowPos(
             hwnd,
-            Some(HWND_NOTOPMOST),
+            Some(HWND_TOP),
             rect.left,
             rect.top,
             (rect.right - rect.left).max(160),
@@ -2490,28 +2407,6 @@ pub fn restore_rect(hwnd: HWND, rect: RECT) -> Result<()> {
             SWP_SHOWWINDOW,
         )?;
     }
-    Ok(())
-}
-
-/// Add or remove `HWND_TOPMOST` without moving, resizing or activating the
-/// window. The edge style is verified separately with [`is_topmost`].
-pub fn set_topmost(hwnd: HWND, topmost: bool) -> Result<()> {
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            Some(if topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            }),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )?;
-    }
-    update_shadow(hwnd);
     Ok(())
 }
 

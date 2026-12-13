@@ -136,7 +136,7 @@ impl SidebarTab {
 }
 
 /// The 设置 tab's rows, in draw/hit-test order.
-pub const SETTINGS_ROWS: usize = 8;
+pub const SETTINGS_ROWS: usize = 7;
 
 /// Right-side 赛博松树 editor page. It is wider than the normal sidebar so
 /// the timeline and option chips have room to breathe.
@@ -6989,11 +6989,6 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             vec![
                 ("直播画质", quality_value, false),
                 (
-                    "置顶",
-                    if model.ontop { "开" } else { "关" }.to_string(),
-                    true,
-                ),
-                (
                     "仅音频",
                     if model.audio_only { "开" } else { "关" }.to_string(),
                     true,
@@ -7012,11 +7007,6 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 ("音量均衡 / EQ", model.audio_fx.summary(), true),
                 ("插帧", interp_level_label(model), true),
                 ("画质增强", model.enhance.label().to_string(), true),
-                (
-                    "置顶",
-                    if model.ontop { "开" } else { "关" }.to_string(),
-                    true,
-                ),
                 (
                     "仅音频",
                     if model.audio_only { "开" } else { "关" }.to_string(),

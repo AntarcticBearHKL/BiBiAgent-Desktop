@@ -17,11 +17,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_DBLCLKS, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE, WM_DESTROY,
+    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, CS_DBLCLKS, GWLP_USERDATA, IDC_ARROW, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOW, WM_CLOSE, WM_DESTROY,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+    WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
     WS_VISIBLE,
 };
 
@@ -135,7 +135,7 @@ unsafe fn run(owner: HWND, image: MediaImageData, title: &str) -> anyhow::Result
         .encode_utf16()
         .collect();
     let hwnd = CreateWindowExW(
-        WS_EX_TOPMOST,
+        WS_EX_APPWINDOW,
         class,
         PCWSTR(title_wide.as_ptr()),
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -165,7 +165,6 @@ unsafe fn run(owner: HWND, image: MediaImageData, title: &str) -> anyhow::Result
         SetTimer(Some(hwnd), 1, delay, None);
     }
     let _ = owner;
-    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = UpdateWindow(hwnd);
     let _ = SetForegroundWindow(hwnd);
