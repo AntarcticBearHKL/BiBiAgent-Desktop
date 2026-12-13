@@ -10412,11 +10412,14 @@ impl Engine {
         if out_w < 2 {
             out_w = 2;
         }
-        if self.clip_mode == ClipMode::Gif && out_w > 640 {
+        if self.clip_mode == ClipMode::Gif {
+            // Sticker-sized caps. The old 640–720 px ceiling produced 9 MB
+            // ten-second GIFs; a palette is 256 colours regardless of size, so
+            // pixels are the expensive part.
             let cap = match self.clip_quality {
-                0 => 720,
-                1 => 640,
-                _ => 480,
+                0 => 480,
+                1 => 320,
+                _ => 256,
             };
             if out_w > cap {
                 let scale = cap as f64 / out_w as f64;

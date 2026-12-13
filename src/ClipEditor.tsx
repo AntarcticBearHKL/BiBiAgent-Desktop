@@ -116,6 +116,7 @@ export default function ClipEditor() {
   const [algorithm, setAlgorithm] = useState(0);
   const [quality, setQuality] = useState(1);
   const formatRef = useRef<'mp4' | 'gif' | 'webm'>('mp4');
+  const gifQualityAuto = useRef(false);
   const initialized = useRef(false);
   const timelineRef = useRef<HTMLDivElement>(null);
   const previewStageRef = useRef<HTMLDivElement>(null);
@@ -160,15 +161,34 @@ export default function ClipEditor() {
   }, [settings.theme]);
 
   // GIF is the slowest format: each frame goes through palettegen/paletteuse.
-  // Drop to 15 fps when the user switches to GIF (they can still pick 30), and
-  // restore a normal 30 fps when switching back.
+  // Switch to 12 fps and the sticker-friendly 小体积 palette on entry; both are
+  // restored when the user goes back to a video format. Choosing a quality by
+  // hand cancels the automatic restore.
   useEffect(() => {
-    if (format === 'gif' && formatRef.current !== 'gif') setFps(15);
+    if (format === 'gif' && formatRef.current !== 'gif') {
+      setFps(12);
+      setQuality((current) => {
+        if (current === 1) {
+          gifQualityAuto.current = true;
+          return 2;
+        }
+        return current;
+      });
+    }
     if (format !== 'gif' && formatRef.current === 'gif') {
       setFps((current) => (current <= 15 ? 30 : current));
+      if (gifQualityAuto.current) {
+        setQuality(1);
+        gifQualityAuto.current = false;
+      }
     }
     formatRef.current = format;
   }, [format]);
+
+  const chooseQuality = (index: number) => {
+    gifQualityAuto.current = false;
+    setQuality(index);
+  };
 
   const fpsOptions = format === 'gif' ? GIF_FPS : FPSS;
 
@@ -367,7 +387,10 @@ export default function ClipEditor() {
   };
 
   const algorithms = useMemo(() => {
-    if (format === 'gif') return [{ value: 0, label: 'GIF 调色板' }];
+    if (format === 'gif') {
+      const colors = quality === 0 ? 256 : quality === 1 ? 128 : 64;
+      return [{ value: 0, label: `GIF ${colors} 色` }];
+    }
     if (format === 'webm') return [
       { value: 3, label: 'VP9' },
       { value: 2, label: 'AV1' },
@@ -377,7 +400,7 @@ export default function ClipEditor() {
       { value: 1, label: 'HEVC' },
       { value: 2, label: 'AV1' },
     ];
-  }, [format]);
+  }, [format, quality]);
 
   useEffect(() => {
     if (!algorithms.some((item) => item.value === algorithm)) {
@@ -617,7 +640,7 @@ export default function ClipEditor() {
               <span>压缩程度</span>
               <div className="clip-chips">
                 {['高画质', '平衡', '小体积'].map((label, index) => (
-                  <button key={label} type="button" className={quality === index ? 'on' : ''} onClick={() => setQuality(index)}>{label}</button>
+                  <button key={label} type="button" className={quality === index ? 'on' : ''} onClick={() => chooseQuality(index)}>{label}</button>
                 ))}
               </div>
             </div>

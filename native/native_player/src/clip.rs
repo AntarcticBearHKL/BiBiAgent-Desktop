@@ -315,6 +315,12 @@ fn run_once(
             filters.push(format!("fps={}", request.fps.clamp(1, 240)));
         }
     }
+    if request.mode == ClipMode::Gif && request.quality >= 1 {
+        // GIF has no lossy stage: sensor noise and dither speckle survive into
+        // the palette and defeat LZW. A light denoise at the export resolution
+        // cuts the file noticeably without touching the motion.
+        filters.push("hqdn3d=3:2:6:4".to_string());
+    }
     if request
         .danmaku_ass
         .as_deref()
@@ -330,8 +336,16 @@ fn run_once(
         if !pre.is_empty() {
             pre.push(',');
         }
+        // 高画质 keeps the full palette and fine ordered dither. 平衡 halves
+        // the palette and coarsens the dither; 小体积 drops to 64 colours with
+        // no dither, which is what makes a 10 s sticker land near 1–2 MB.
+        let (colors, dither) = match request.quality {
+            0 => (256, "bayer:bayer_scale=3"),
+            1 => (128, "bayer:bayer_scale=5"),
+            _ => (64, "none"),
+        };
         format!(
-            "{pre}split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+            "{pre}split[s0][s1];[s0]palettegen=max_colors={colors}:stats_mode=diff[p];[s1][p]paletteuse=dither={dither}"
         )
     } else {
         filters.join(",")
