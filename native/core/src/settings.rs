@@ -392,11 +392,11 @@ pub struct Settings {
     /// 的热搜面板。见 [`normalise_hide_hot_search`]。
     #[serde(default)]
     pub hide_hot_search: bool,
-    /// 看片力度：`0..=4` 是 T0–T4 预设，`5` = 自定义（下面六个开关为准）。
+    /// 看片力度：`0..=4` 是 T0–T4 预设，`5` = 自定义（下面五个开关为准）。
     /// 未知值在加载时回落到 T1。见 [`normalise_fish_tier`]。
     #[serde(default = "default_fish_tier")]
     pub fish_tier: u32,
-    /// 自定义档位下的步骤开关。预设档位（`fish_tier < 5`）忽略这六个值，
+    /// 自定义档位下的步骤开关。预设档位（`fish_tier < 5`）忽略这五个值，
     /// 由 `fish.rs` 按档位展开，避免手改文件后档位与开关互相矛盾。
     #[serde(default = "default_true")]
     pub fish_step_meta: bool,
