@@ -5,7 +5,7 @@ import { prepareVideo } from '../player';
 import { CoverImage } from './CoverImage';
 import { useApp } from '../context';
 import { scheduleCardRightClick } from '../rightClickGuard';
-import type { FeedVideo, VideoCard, FeedStat } from '../types';
+import type { FeedVideo, VideoCard } from '../types';
 
 export function Spinner({ label }: { label?: string }) {
   return (
@@ -285,7 +285,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('scroll', () => { lastScrollAt = performance.now(); }, { capture: true, passive: true });
 }
 
-function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction, navigate, stat, showStats }: {
+function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction, navigate }: {
   item: any;
   index: number;
   onPlay: (item: any, newWindow?: boolean) => void;
@@ -293,8 +293,6 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
   getProgress?: (item: any) => number | undefined;
   renderAction?: (item: any) => React.ReactNode;
   navigate: (to: string) => void;
-  stat?: FeedStat;
-  showStats?: boolean;
 }) {
   const [tip, setTip] = useState<CardTipState | null>(null);
   const closeTip = useCallback(() => setTip(null), []);
@@ -519,11 +517,6 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
           onMouseEnter={showTip('title')}
           onMouseLeave={hideTip}
         >{item.title}</div>
-        {showStats ? (
-          <div className="video-stat-debug">
-            / 展示：{Number(stat?.impressions || 0)}/ 点击： {Number(stat?.plays || 0)}
-          </div>
-        ) : null}
         <div className="video-meta">
           <span className={`video-play ${playTone}`}>{playLabel}</span>
           <span className="video-meta-spacer" aria-hidden="true" />
@@ -546,13 +539,11 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
   );
 }
 
-export function VideoGrid({ items, onPlay, getProgress, renderAction, stats, showStats }: {
+export function VideoGrid({ items, onPlay, getProgress, renderAction }: {
   items: Array<FeedVideo | VideoCard | Record<string, any>>;
   onPlay: (item: any, newWindow?: boolean) => void;
   getProgress?: (item: any) => number | undefined;
   renderAction?: (item: any) => React.ReactNode;
-  stats?: Record<string, FeedStat>;
-  showStats?: boolean;
 }) {
   const { navigate, enqueue } = useApp();
   if (!items.length) return <Empty title="这里还没有内容" hint="试试刷新或换个关键词" />;
@@ -568,8 +559,6 @@ export function VideoGrid({ items, onPlay, getProgress, renderAction, stats, sho
           getProgress={getProgress}
           renderAction={renderAction}
           navigate={navigate}
-          stat={item.bvid ? stats?.[String(item.bvid)] : undefined}
-          showStats={showStats}
         />
       ))}
     </div>
