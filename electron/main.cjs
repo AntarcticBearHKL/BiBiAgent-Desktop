@@ -1833,6 +1833,15 @@ ipcMain.handle('clip:ready', (event) => {
   }
   return false;
 });
+ipcMain.handle('clip:source', (_event, playerId) => {
+  const record = nativePlayers.get(String(playerId || ''));
+  if (!record) return null;
+  return {
+    bvid: String(record.options?.bvid || ''),
+    cid: Number(record.options?.cid) || 0,
+    title: String(record.options?.title || ''),
+  };
+});
 ipcMain.handle('player:command-for', async (_event, playerId, cmd, value) => {
   const id = String(playerId || '');
   if (!id) throw new Error('播放器未打开');

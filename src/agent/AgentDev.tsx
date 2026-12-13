@@ -1922,9 +1922,12 @@ function PosterProbeCard({
         .filter(Boolean),
     }))
     .filter((question) => question.id && question.question && question.options.length >= 2);
-  const answers = new Map(
+  const answers = new Map<string, string>(
     (Array.isArray(poster.probe_answers) ? poster.probe_answers : [])
-      .map((answer) => [String(answer.question_id || ''), String(answer.option || '')])
+      .map((answer): [string, string] => [
+        String(answer.question_id || ''),
+        String(answer.option || ''),
+      ])
       .filter(([questionId, option]) => questionId && option),
   );
   const [savingId, setSavingId] = useState('');

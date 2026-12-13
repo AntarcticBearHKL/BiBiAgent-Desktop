@@ -105,6 +105,19 @@ body,
   user-select: none;
   -webkit-user-drag: none;
 }
+.clip-preview-video {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.clip-preview-video.on { opacity: 1; }
 .clip-preview-empty {
   color: rgba(255, 255, 255, 0.55);
   font-size: 11px;
@@ -177,7 +190,45 @@ body,
 .clip-section-head p { margin: 4px 0 0; color: var(--text-faint); font-size: 10px; line-height: 1.55; }
 .clip-section-head > strong { flex: none; color: var(--accent); font-size: 18px; font-variant-numeric: tabular-nums; }
 
+.clip-preview-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 32px;
+  margin-top: 8px;
+}
+.clip-preview-note { color: var(--text-faint); font-size: 10px; line-height: 1.5; }
+.clip-preview-note.error { color: var(--danger); }
+
 .clip-timeline { position: relative; height: 74px; margin-top: 10px; cursor: crosshair; touch-action: none; }
+.clip-play-toggle {
+  position: absolute;
+  top: 42px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  transform: translate(-50%, -50%);
+  border: 1px solid color-mix(in srgb, var(--accent) 62%, #fff);
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 12px -3px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.clip-play-toggle:hover { filter: brightness(1.06); }
+.clip-play-toggle.on {
+  background: var(--card-solid);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.clip-play-toggle:disabled { opacity: 0.4; cursor: default; filter: none; }
 .clip-handle-label {
   position: absolute;
   top: 0;

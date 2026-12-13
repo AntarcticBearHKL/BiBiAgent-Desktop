@@ -102,6 +102,11 @@ export default function ClipEditor() {
   const [previewMs, setPreviewMs] = useState(0);
   const [previewFrame, setPreviewFrame] = useState('');
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewVisible, setPreviewVisible] = useState(false);
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
   const [crop, setCrop] = useState<CropRect>(FULL_CROP);
@@ -120,6 +125,10 @@ export default function ClipEditor() {
   const initialized = useRef(false);
   const timelineRef = useRef<HTMLDivElement>(null);
   const previewStageRef = useRef<HTMLDivElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewUrlRef = useRef('');
+  const previewSourceRef = useRef({ bvid: '', cid: 0 });
+  const rangeRef = useRef({ startMs: 0, endMs: 15_000 });
   const cropDragRef = useRef<{ mode: CropMode; startX: number; startY: number; crop: CropRect } | null>(null);
   const dragRef = useRef<{ mode: 'start' | 'end' | 'select'; anchor: number; moved: boolean } | null>(null);
 
@@ -133,6 +142,104 @@ export default function ClipEditor() {
     },
     [playerId],
   );
+
+  useEffect(() => {
+    rangeRef.current = { startMs, endMs };
+  }, [startMs, endMs]);
+
+  /// Resolve a progressive H.264 preview stream for the current player. The
+  /// feed already uses `video.preview` for its muted hover cards, so this is
+  /// the same URL an HTML5 video can play without MSE or DASH support.
+  const resolvePreview = useCallback(async (): Promise<string> => {
+    if (!playerId) return '';
+    try {
+      const info = await (window as any).o11a1?.clip?.source?.(playerId);
+      const bvid = String(info?.bvid || '').trim();
+      const cid = Number(info?.cid || 0);
+      if (!bvid || !cid) {
+        setPreviewError('当前视频没有可用的预览流');
+        return '';
+      }
+      const same =
+        previewSourceRef.current.bvid === bvid &&
+        previewSourceRef.current.cid === cid;
+      if (same && previewUrlRef.current) return previewUrlRef.current;
+      setPreviewLoading(true);
+      setPreviewError('');
+      const data = await call<{ url: string }>('video.preview', { bvid, cid });
+      if (!data?.url) throw new Error('没有可用的预览流');
+      previewSourceRef.current = { bvid, cid };
+      previewUrlRef.current = data.url;
+      setPreviewUrl(data.url);
+      return data.url;
+    } catch (reason: any) {
+      setPreviewError(reason?.message || '预览流加载失败');
+      return '';
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, [playerId]);
+
+  useEffect(() => {
+    if (playerId) void resolvePreview();
+  }, [playerId, resolvePreview]);
+
+  const stopPreview = useCallback(() => {
+    const video = previewVideoRef.current;
+    let at = previewMs;
+    if (video) {
+      video.pause();
+      at = Math.max(startMs, Math.min(endMs, video.currentTime * 1000));
+    }
+    setPreviewPlaying(false);
+    setPreviewVisible(false);
+    setPreviewMs(at);
+  }, [endMs, previewMs, startMs]);
+
+  const startPreview = useCallback(async () => {
+    const url = previewUrlRef.current || (await resolvePreview());
+    if (!url) return;
+    const video = previewVideoRef.current;
+    if (!video) return;
+    setPreviewError('');
+    try {
+      video.pause();
+      if (video.src !== url) video.src = url;
+      video.currentTime = Math.max(0, startMs / 1000);
+      setPreviewVisible(true);
+      setPreviewPlaying(true);
+      await video.play();
+    } catch {
+      setPreviewPlaying(false);
+      setPreviewVisible(false);
+      setPreviewError('预览播放失败');
+    }
+  }, [resolvePreview, startMs]);
+
+  useEffect(() => {
+    if (!previewPlaying) return;
+    let frame = 0;
+    const tick = () => {
+      const video = previewVideoRef.current;
+      if (!video) return;
+      const end = rangeRef.current.endMs;
+      if (video.currentTime * 1000 >= end) {
+        video.pause();
+        setPreviewPlaying(false);
+        setPreviewVisible(false);
+        setPreviewMs(end);
+        return;
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [previewPlaying]);
+
+  useEffect(() => () => {
+    const video = previewVideoRef.current;
+    if (video) video.pause();
+  }, []);
 
   useEffect(() => {
     if (!playerId) {
@@ -290,6 +397,7 @@ export default function ClipEditor() {
   };
 
   const onTimelinePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (previewPlaying) stopPreview();
     event.currentTarget.setPointerCapture(event.pointerId);
     const rect = event.currentTarget.getBoundingClientRect();
     const ms = ((event.clientX - rect.left) / Math.max(1, rect.width)) * duration;
@@ -497,7 +605,25 @@ export default function ClipEditor() {
                   draggable={false}
                   onLoad={onPreviewLoad}
                 />
-                {canvasWidth > 0 ? (
+                {previewUrl ? (
+                  <video
+                    ref={previewVideoRef}
+                    className={`clip-preview-video${previewVisible ? ' on' : ''}`}
+                    src={previewUrl}
+                    muted
+                    playsInline
+                    preload="auto"
+                    onEnded={stopPreview}
+                    onError={() => {
+                      previewUrlRef.current = '';
+                      setPreviewUrl('');
+                      setPreviewPlaying(false);
+                      setPreviewVisible(false);
+                      setPreviewError('预览流已失效，再点一次重试');
+                    }}
+                  />
+                ) : null}
+                {canvasWidth > 0 && !previewVisible ? (
                   <div
                     className="clip-crop"
                     style={cropStyle}
@@ -516,7 +642,7 @@ export default function ClipEditor() {
             ) : (
               <span className="clip-preview-empty">{previewBusy ? '正在截取预览…' : '在时间轴上选择一个位置'}</span>
             )}
-            {!cropFull ? (
+            {!cropFull && !previewVisible ? (
               <button type="button" className="clip-crop-reset clip-no-drag" onClick={resetCrop}>重置裁剪</button>
             ) : null}
           </div>
@@ -559,8 +685,34 @@ export default function ClipEditor() {
               <div className="clip-handle end" style={{ left: `${selectionRight}%` }} />
               <div className="clip-playhead" style={{ left: `${playX}%` }} />
             </div>
+            <button
+              type="button"
+              className={`clip-play-toggle${previewPlaying ? ' on' : ''}`}
+              style={{ left: `${selectionLeft + selectionWidth / 2}%` }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (previewPlaying) stopPreview();
+                else void startPreview();
+              }}
+              disabled={previewLoading || (!previewPlaying && !previewFrame)}
+              title="从起点开始播放选中范围"
+            >
+              <span aria-hidden="true">{previewPlaying ? '■' : '▶'}</span>
+            </button>
           </div>
 
+          <div className="clip-preview-controls">
+            {previewLoading ? (
+              <span className="clip-preview-note">正在准备预览…</span>
+            ) : previewError ? (
+              <span className="clip-preview-note error">{previewError}</span>
+            ) : previewPlaying ? (
+              <span className="clip-preview-note">正在播放选中范围 · 再点一次停止</span>
+            ) : (
+              <span className="clip-preview-note">点时间轴中间的 ▶ 从起点预览选中范围</span>
+            )}
+          </div>
         </section>
 
         <section className="clip-card">
