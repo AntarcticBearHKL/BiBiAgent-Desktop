@@ -240,6 +240,36 @@ fn compile_uncached(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
     }
 }
 
+/// Compile the bytecode every video window needs before the first click.
+/// `compile` already caches per entry point; doing the work at engine startup
+/// keeps the first player window from paying ~600 ms of D3DCompile on its
+/// loading path. Failures stay cached and are reported again by the real open.
+pub fn prewarm_shaders() {
+    let started = std::time::Instant::now();
+    let _ = compile(ENHANCE_HLSL, "vs_main", "vs_5_0");
+    for entry in [
+        "brightness_main",
+        "blend_main",
+        "blur_main",
+        "nv12_main",
+        "nv12_hw_main",
+        "p010_hw_main",
+        "cas_main",
+        "clamp_stats_x",
+        "clamp_stats_y",
+        "clamp_apply",
+    ] {
+        let _ = compile(ENHANCE_HLSL, entry, "ps_5_0");
+    }
+    for entry in ["ps0", "ps1", "ps2", "ps3"] {
+        let _ = compile(ANIME4K_S_HLSL, entry, "ps_5_0");
+    }
+    log::line(&format!(
+        "shader prewarm ready in {:.1}ms",
+        started.elapsed().as_secs_f32() * 1000.0
+    ));
+}
+
 const ENHANCE_HLSL: &str = include_str!("shaders/enhance.hlsl");
 const ANIME4K_S_HLSL: &str = include_str!("shaders/anime4k_restore_s.hlsl");
 

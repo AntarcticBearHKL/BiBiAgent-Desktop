@@ -57,6 +57,14 @@ pub fn prewarm_hwdecode() {
     hwdecode::prewarm([7, 12, 13, 14]);
 }
 
+/// Compile the video-pass shaders before the first player opens. The
+/// process-wide bytecode cache in `enhance` makes the first window skip the
+/// ~600 ms D3DCompile step that otherwise sits between the click and the
+/// first painted frame.
+pub fn prewarm_shaders() {
+    enhance::prewarm_shaders();
+}
+
 /// Create one D3D11 device at engine startup and keep it alive for the life of
 /// the process. The first player otherwise pays DXGI/driver initialization
 /// (~280 ms) before its window can be shown; later windows reuse the warmed

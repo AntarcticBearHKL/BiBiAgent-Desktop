@@ -487,6 +487,12 @@ async fn main() -> Result<()> {
     // shell's taskbar group before the first window exists so one O11A1 button
     // holds both the main window and the player previews.
     native_player::join_shell_taskbar_group();
+    // D3DCompile for the video passes is the largest first-open cost. Compile
+    // the bytecode beside startup so the first window paints immediately;
+    // the cache in `enhance` is process-wide.
+    let _ = std::thread::Builder::new()
+        .name("shader-prewarm".into())
+        .spawn(|| native_player::prewarm_shaders());
     // The codec-support probes are process-wide and final. Run them beside
     // startup so the first player open does not pay them on its loading card.
     let _ = std::thread::Builder::new()
