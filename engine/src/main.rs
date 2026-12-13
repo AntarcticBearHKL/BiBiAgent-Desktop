@@ -1187,6 +1187,10 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .get("include_text")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let force_asr = params
+                .get("asr")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let focus: Vec<String> = match params.get("focus") {
                 Some(Value::String(text)) => vec![text.clone()],
                 Some(Value::Array(items)) => items
@@ -1197,7 +1201,14 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 _ => Vec::new(),
             };
             let value = engine
-                .video_keywords(session, &bvid, interval_s, include_text, focus)
+                .video_keywords(
+                    session,
+                    &bvid,
+                    interval_s,
+                    include_text,
+                    focus,
+                    force_asr,
+                )
                 .await
                 .map_err(e)?;
             Ok(value)

@@ -431,7 +431,7 @@ pub async fn ensure_audio(
 
 async fn download_stream(session: &Session, url: &str, referer: &str, path: &Path) -> Result<u64> {
     let response = session
-        .open_stream(url, referer)
+        .open_media_stream(url, referer)
         .await
         .context("请求音频流失败")?;
     if !response.status().is_success() {
@@ -899,6 +899,14 @@ impl Step for AsrStep {
             if ctx.cancelled() {
                 return Ok(StepOutput {
                     skip_reason: Some("已取消".to_string()),
+                    ..StepOutput::default()
+                });
+            }
+            // The subtitle step runs first. When it already produced an
+            // official transcript, ASR must not spend the GPU again.
+            if !ctx.gathered.transcript.trim().is_empty() {
+                return Ok(StepOutput {
+                    skip_reason: Some("已有字幕，跳过 ASR".to_string()),
                     ..StepOutput::default()
                 });
             }

@@ -617,13 +617,14 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "video_keywords",
-                "description": "把视频按固定秒数切分，返回每段尽可能多的关键词 JSON。只读；省略 bvid 时用当前打开的视频。用户要关键词 / 记忆标签 / 匹配标签时用它，直接把 JSON 给用户。",
+                "description": "把视频按固定秒数切分，返回每段尽可能多的关键词 JSON。只读；字幕优先，没有官方字幕时直接对视频音轨做本地 ASR，不使用弹幕/评论；asr=true 可强制转写。省略 bvid 时用当前打开的视频。用户要关键词 / 记忆标签 / 匹配标签时用它，直接把 JSON 给用户。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频" },
                         "interval_s": { "type": "integer", "minimum": 1, "maximum": 60, "description": "切分秒数，默认 10" },
                         "include_text": { "type": "boolean", "description": "是否在每段带上原始字幕文本，默认 false" },
+                        "asr": { "type": "boolean", "description": "true 时强制用本地 ASR 转写音频；默认 false：有官方字幕先用官方字幕，没有才 ASR。" },
                         "focus": {
                             "type": "array",
                             "items": { "type": "string" },
@@ -1268,6 +1269,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 画报：用 make_poster。只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 只放 1–3 个关键片段或图，不要再加 text 块。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话，也不要写「视频里说」「第几分几秒」。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。\n\
 - 用户要「每 10 秒关键词 / 关键字 / 记忆标签 / 匹配标签」时，用 video_keywords；interval_s 默认 10，直接把它返回的 JSON 给用户，不要改写，也不要再总结成表格。如果用户给了关注点（例如「有什么」「是什么」「适合谁」），原样放进 focus 数组，返回会按关注点分组。\n\
+- 没有官方字幕时，video_keywords 会自动用本地 ASR 转写视频音轨；需要字幕原文时传 include_text=true。不要拿弹幕或评论当字幕。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\
@@ -1289,7 +1291,7 @@ pub const SYSTEM_PROMPT: &str = "你是 O11A1「养鱼」栏目里的看片 agen
 - 只依据实际获取到的材料判断，不编造剧情、数据或评论。\n\
 - 每条依据都要能指出来源：画面里看到的、字幕里说的、弹幕/评论里写的。\n\
 - 弹幕和评论是观众反应，不是事实本身；不要因为弹幕多就判好看。\n\
-- 没字幕时不要假装听过口播，只能依据画面和评论判断，并在结论里说明。\n\
+- 没官方字幕时，系统会用 ASR 直接转写视频音轨；按转写和画面判断，不要拿弹幕/评论当字幕。\n\
 - 标题党、封面党、前 30 秒纯引流：直接判「不看」，并引用证据。\n\
 - 同一件事反复讲，按有效信息量给分，不按时长给分。\n\
 - 评分锚点：9-10 必看；7-8 值得看；5-6 看情况、可只看片段；3-4 不值得；0-2 别点开。\n\

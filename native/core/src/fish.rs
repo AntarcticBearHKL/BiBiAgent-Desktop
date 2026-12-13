@@ -6011,7 +6011,14 @@ impl FishEngine {
         let signals = self.signals.lock().ok().and_then(|slot| slot.clone());
         let (materials, mut evidence) = match signals {
             Some(Signals::Live(session)) => {
-                let watch = config.watch_config(true);
+                let mut watch = config.watch_config(true);
+                // A video without official subtitles must still get a transcript:
+                // the ASR step runs after subtitles and skips itself when the
+                // subtitle step already filled `gathered.transcript`.
+                if base.transcript.trim().is_empty() {
+                    watch.selection.asr = true;
+                    watch.asr.enabled = true;
+                }
                 let mut ctx = WatchCtx::new(watch, meta_of(&base))
                     .with_session(session)
                     .with_gate(self.conclusion_gate.clone())
@@ -7126,12 +7133,17 @@ impl FishEngine {
                     .collect()
             })
             .unwrap_or_default();
+        let force_asr = args
+            .get("asr")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
         let value = runtime().block_on(self.video_keywords(
             session.clone(),
             &bvid,
             interval_s,
             include_text,
             focus,
+            force_asr,
         ))?;
         let segments = value
             .get("segments")
@@ -10285,9 +10297,107 @@ impl FishEngine {
         Ok(facts)
     }
 
+    /// Transcribe a video with the local ASR engine when it has no official
+    /// subtitles. The tiny faster-whisper model is downloaded once if needed.
+    async fn asr_transcript(
+        &self,
+        session: &Arc<Session>,
+        opened: &OpenedVideo,
+    ) -> Result<(Vec<crate::fishwatch::transcript::Segment>, String)> {
+        let settings = settings::load();
+        let config = self.config()?;
+        let mut watch =
+            watch_config_from_settings(&settings, &config.key, &config.model, &config.endpoint);
+        watch.online = true;
+        watch.selection = StepSelection::only(StepId::Asr);
+        watch.asr.enabled = true;
+        // A video's transcript does not change between calls; keep it beside
+        // the cached audio so changing focus does not re-run the model.
+        let cache = watch.audio_dir.join(format!(
+            "{}-{}.asr-{}.json",
+            opened.bvid, opened.cid, watch.asr.model
+        ));
+        if let Ok(text) = std::fs::read_to_string(&cache) {
+            if let Ok(segments) =
+                serde_json::from_str::<Vec<crate::fishwatch::transcript::Segment>>(&text)
+            {
+                if !segments.is_empty() {
+                    return Ok((segments, String::new()));
+                }
+            }
+        }
+        if !crate::fishwatch::asr::model_ready(&watch) {
+            let Some(spec) = crate::fishwatch::asr::spec_for(&watch) else {
+                return Ok((Vec::new(), "ASR 模型档位不可用".to_string()));
+            };
+            let root = watch.model_dir.clone();
+            crate::debug_log(&format!("asr model download start model={}", spec.id));
+            let downloaded = tokio::task::spawn_blocking(move || {
+                let mut progress = |_progress| {};
+                crate::fishwatch::asr::models::download(&root, spec, &mut progress)
+            })
+            .await;
+            match downloaded {
+                Ok(Ok(())) => crate::debug_log("asr model download ok"),
+                Ok(Err(error)) => {
+                    return Ok((Vec::new(), format!("ASR 模型下载失败：{error:#}")));
+                }
+                Err(error) => {
+                    return Ok((Vec::new(), format!("ASR 模型下载任务失败：{error}")));
+                }
+            }
+        }
+        if !crate::fishwatch::asr::model_ready(&watch) {
+            return Ok((Vec::new(), "ASR 模型未就绪".to_string()));
+        }
+        let meta = Meta {
+            bvid: opened.bvid.clone(),
+            cid: opened.cid,
+            aid: opened.aid,
+            title: opened.title.clone(),
+            up_mid: opened.up_mid,
+            up_name: opened.up_name.clone(),
+            duration_s: opened.duration_s,
+            view: opened.view,
+            pub_ts: opened.pub_ts,
+            cover: opened.cover.clone(),
+            tname: opened.tname.clone(),
+            desc: opened.desc.clone(),
+        };
+        let ctx = WatchCtx::new(watch, meta).with_session(session.clone());
+        let outcome = WatchRun::new(ctx).execute().await;
+        let note = outcome
+            .evidence
+            .steps
+            .iter()
+            .find(|step| step.id == "asr")
+            .map(|step| {
+                let reason = step.reason.trim();
+                let reason = reason.strip_prefix("asr_failed:").unwrap_or(reason).trim();
+                if step.state == "ok" && reason.is_empty() {
+                    String::new()
+                } else if reason.is_empty() {
+                    step.state.clone()
+                } else if step.state == "skipped" {
+                    reason.to_string()
+                } else {
+                    format!("{}：{}", step.state, reason)
+                }
+            })
+            .unwrap_or_default();
+        let segments = outcome.gathered.transcript_segments;
+        if !segments.is_empty() {
+            if let Ok(json) = serde_json::to_vec(&segments) {
+                let _ = std::fs::write(&cache, json);
+            }
+        }
+        Ok((segments, note))
+    }
+
     /// Extract keywords for every fixed interval of a video. Official
-    /// subtitles are the source; a video without them returns a `source:
-    /// "none"` JSON instead of failing the whole call.
+    /// subtitles are preferred; when there are none the local ASR engine
+    /// transcribes the audio, and only a genuinely silent/failed video returns
+    /// `source: "none"`.
     pub async fn video_keywords(
         &self,
         session: Arc<Session>,
@@ -10295,6 +10405,7 @@ impl FishEngine {
         interval_s: u64,
         include_text: bool,
         focus: Vec<String>,
+        force_asr: bool,
     ) -> Result<serde_json::Value> {
         let bvid = bvid.trim();
         if bvid.is_empty() {
@@ -10315,18 +10426,37 @@ impl FishEngine {
         let interval = interval_s.clamp(1, crate::fishwatch::keywords::MAX_INTERVAL_S);
         let opened = agent_tools::open_video(&session, &self.conclusion_gate, bvid, 0).await?;
         let title = opened.title.clone();
-        let cues = opened.cues.clone();
-        if cues.is_empty() {
-            return Ok(serde_json::json!({
-                "bvid": opened.bvid,
-                "cid": opened.cid,
-                "title": title,
-                "interval_s": interval,
-                "focus": focus,
-                "source": "none",
-                "segments": [],
-                "note": "这个视频没有官方字幕，无法按字幕提取关键词。"
-            }));
+        let mut cues = opened.cues.clone();
+        let mut source = "official";
+        let mut note = String::new();
+        if force_asr || cues.is_empty() {
+            let (segments, asr_note) = self.asr_transcript(&session, &opened).await?;
+            if segments.is_empty() {
+                let note = if asr_note.trim().is_empty() {
+                    if opened.cues.is_empty() {
+                        "没有官方字幕，ASR 也没有生成转写。".to_string()
+                    } else {
+                        "ASR 没有生成转写。".to_string()
+                    }
+                } else if opened.cues.is_empty() {
+                    format!("没有官方字幕；ASR 未生成转写：{asr_note}")
+                } else {
+                    format!("ASR 未生成转写：{asr_note}")
+                };
+                return Ok(serde_json::json!({
+                    "bvid": opened.bvid,
+                    "cid": opened.cid,
+                    "title": title,
+                    "interval_s": interval,
+                    "focus": focus,
+                    "source": "none",
+                    "segments": [],
+                    "note": note
+                }));
+            }
+            cues = segments;
+            source = "asr";
+            note = asr_note;
         }
         let windows = crate::fishwatch::keywords::build_windows(&cues, opened.duration_s, interval);
         if windows.is_empty() {
@@ -10336,7 +10466,7 @@ impl FishEngine {
                 "title": title,
                 "interval_s": interval,
                 "focus": focus,
-                "source": "official",
+                "source": source,
                 "segments": []
             }));
         }
@@ -10355,15 +10485,19 @@ impl FishEngine {
             )?;
             segments.append(&mut parsed);
         }
-        Ok(serde_json::json!({
+        let mut output = serde_json::json!({
             "bvid": opened.bvid,
             "cid": opened.cid,
             "title": title,
             "interval_s": interval,
             "focus": focus,
-            "source": "official",
+            "source": source,
             "segments": segments,
-        }))
+        });
+        if !note.trim().is_empty() {
+            output["note"] = serde_json::json!(note);
+        }
+        Ok(output)
     }
 
     // -- DeepSeek ----------------------------------------------------------

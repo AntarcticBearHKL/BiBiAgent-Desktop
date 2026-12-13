@@ -69,6 +69,33 @@ const FW_TURBO_REPO: &str = "dropbox-dash/faster-whisper-large-v3-turbo";
 const FW_MEDIUM_REPO: &str = "Systran/faster-whisper-medium";
 const CPP_REPO: &str = "ggerganov/whisper.cpp";
 
+const FW_TINY: &[ModelFile] = &[
+    ModelFile {
+        name: "model.bin",
+        size: 75_538_270,
+        sha256: "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1",
+        repo: "Systran/faster-whisper-tiny",
+    },
+    ModelFile {
+        name: "config.json",
+        size: 2_249,
+        sha256: "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8",
+        repo: "Systran/faster-whisper-tiny",
+    },
+    ModelFile {
+        name: "tokenizer.json",
+        size: 2_203_239,
+        sha256: "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+        repo: "Systran/faster-whisper-tiny",
+    },
+    ModelFile {
+        name: "vocabulary.txt",
+        size: 459_861,
+        sha256: "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+        repo: "Systran/faster-whisper-tiny",
+    },
+];
+
 const FW_SMALL: &[ModelFile] = &[
     ModelFile {
         name: "model.bin",
@@ -191,6 +218,12 @@ const CPP_TURBO: &[ModelFile] = &[ModelFile {
     repo: CPP_REPO,
 }];
 
+pub const FW_TINY_SPEC: ModelSpec = ModelSpec {
+    id: "tiny",
+    engine: "faster-whisper",
+    dir: "faster-whisper-tiny",
+    files: FW_TINY,
+};
 pub const FW_SMALL_SPEC: ModelSpec = ModelSpec {
     id: "small",
     engine: "faster-whisper",
@@ -244,6 +277,7 @@ pub const CPP_MEDIUM_SPEC: ModelSpec = ModelSpec {
 /// it is the engine with a GPU verified on this machine.
 pub fn spec(model: &str, engine: &str) -> Option<&'static ModelSpec> {
     match (model.trim(), engine.trim()) {
+        ("tiny", "faster-whisper") | ("tiny", "auto") | ("tiny", "") => Some(&FW_TINY_SPEC),
         ("small", "faster-whisper") | ("small", "auto") | ("small", "") => Some(&FW_SMALL_SPEC),
         ("turbo", "faster-whisper") | ("turbo", "auto") | ("turbo", "") => Some(&FW_TURBO_SPEC),
         ("medium", "faster-whisper") | ("medium", "auto") | ("medium", "") => Some(&FW_MEDIUM_SPEC),

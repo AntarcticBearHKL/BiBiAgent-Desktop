@@ -3,7 +3,7 @@
 更新：2026-12-13
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.147\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.148\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,15 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.148 没有字幕时直接转写视频音轨**：
+  - `video.keywords` 不再只看官方字幕：没有官方字幕时自动用本地 faster-whisper tiny 转写视频音频，返回 `source: "asr"`；`asr: true` 可强制走 ASR。
+  - 修复媒体 CDN 567：音频下载改用带 Cookie + HTTP/1.1 + `Range: bytes=0-` 的媒体请求；有官方字幕时仍优先用字幕。
+  - 转写结果按 `bvid-cid` 缓存在 `cache/fishaudio`，同一视频换 `focus` 不会重复转写。
+  - 首次使用自动下载 faster-whisper-tiny（约 75MB）到 `models/whisper/faster-whisper-tiny`，之后直接复用。
+  - Agent 提示词明确：没有字幕时用 `video_keywords` 的 ASR，不拿弹幕/评论当字幕。
+  - 养鱼 / 画报后台流程在官方字幕为空时也会自动补 ASR；字幕步骤已经拿到官方字幕时，ASR 步骤自动跳过。
+  - 实测 `BV1fjyqzwECg` 强制 ASR：14 段、`source: "asr"`，每段带关键词和文本。
+  - 实测 `BV1ftx566EDp`（70 秒，无官方字幕）：自动 ASR，7 段；第二次调用命中转写缓存，不再启动转写进程。
 - **0.9.147 关键词支持关注点分组**：
   - `video.keywords` 新增可选 `focus` 数组（如 `["有什么", "是什么", "适合谁"]`）；每段返回 `keywords_by_focus`，键与关注点原文完全一致，值为该关注点相关的关键词。
   - `keywords` 保留为所有关注点关键词的并集，向后兼容；不传 `focus` 时输出与 0.9.146 相同。
@@ -864,8 +873,8 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.147.exe`（228,152,487 字节，SHA-256 `51284163C5871DF2900260C4634108C8DB8424C85A4A3BDBEAC58E48791C7947`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.147/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步，独立 Agent 快捷方式已删除。
+- 产物：`release/O11A1 Setup 0.9.148.exe`（228,172,687 字节，SHA-256 `E10A8EAA076A6AAF96E50885973C904EC68282C8BBFDB70BC96D8743A579E3F2`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.148/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。

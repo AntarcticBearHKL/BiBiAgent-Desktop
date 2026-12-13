@@ -248,12 +248,15 @@ impl Session {
     /// [`Self::open_stream`] request (UA + Referer only) is answered with a
     /// 567 by the media CDN for logged-in streams, while the player's cached
     /// downloads succeed. HTTP/1.1 matches the media cache as well; Bilibili
-    /// resets multiplexed HTTP/2 range bodies.
+    /// resets multiplexed HTTP/2 range bodies. The CDN also insists on a
+    /// `Range` header: a plain GET is answered with 567 even with the right
+    /// cookies, while `bytes=0-` returns the whole body as 206.
     pub async fn open_media_stream(&self, url: &str, referer: &str) -> Result<reqwest::Response> {
         let mut request = live_stream_client()?
             .get(url)
             .version(reqwest::Version::HTTP_11)
             .header(REFERER, referer)
+            .header(reqwest::header::RANGE, "bytes=0-")
             .header(reqwest::header::ACCEPT_ENCODING, "identity");
         if let Some(cookie) = self.api_cookie_header() {
             request = request.header(reqwest::header::COOKIE, cookie);
