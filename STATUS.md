@@ -3,7 +3,7 @@
 更新：2026-12-13
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.145\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.146\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.146 视频每 10 秒关键词 JSON**：
+  - 新增引擎 API `video.keywords`：参数 `{ bvid, interval_s = 10, include_text = false }`，返回 `{ bvid, cid, title, interval_s, source, segments: [{ start_s, end_s, keywords, text? }] }`。
+  - 按官方字幕切固定窗口（默认 10 秒），模型为每个窗口提取尽可能多的关键词；没有官方字幕时返回 `source: "none"`，不报错。
+  - 新增 Agent 工具 `video_keywords`，聊天里可以直接要每 10 秒关键词 JSON；RPC 也可以从 `window.o11a1.call('video.keywords', ...)` 调用。
+  - 实测 `BV1fjyqzwECg`（2:20）：14 段、82 个关键词，单次调用约 6.7 秒。
 - **0.9.145 画报改成极简看图报告**：
   - 生成提示改成：一句不超过 20 字的总评 + 1–3 个关键片段/图；不再生成 takeaways、actionables、appreciation、tags、value_note、take、next_question，也不再生成 text 块。
   - 画报页只保留原标题、总评、封面和关键图片/视频；移除关键收获、直接可用、欣赏提示、标签、反馈卡和下一条推荐。
@@ -854,8 +859,8 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.145.exe`（228,119,521 字节，SHA-256 `F644BC90B5B1875AA55268B121415070D74A41B07016CD4E83879F4EBEFCAC68`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.145/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步，独立 Agent 快捷方式已删除。
+- 产物：`release/O11A1 Setup 0.9.146.exe`（228,150,749 字节，SHA-256 `6D45CAACAA840791C2B6F1514CCBA57E1B41017B37025CC60BADA31223EC5EF3`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.146/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。

@@ -6877,6 +6877,7 @@ impl FishEngine {
             "comments" => self.tool_comments(session, state, &args),
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
             "make_poster" => self.tool_make_poster(session, state, &args),
+            "video_keywords" => self.tool_video_keywords(config, session, state, &args),
             "knowledge_add" => self.tool_knowledge_add(&args),
             "knowledge_update" => self.tool_knowledge_update(&args),
             "knowledge_delete" => self.tool_knowledge_delete(&args),
@@ -7082,6 +7083,68 @@ impl FishEngine {
             bytes: opened_bytes,
             rate: None,
         })
+    }
+
+    fn tool_video_keywords(
+        &self,
+        _config: &EngineConfig,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
+        }
+        if bvid.is_empty() {
+            bail!("video_keywords 需要 bvid 或当前打开的视频");
+        }
+        let interval_s = args
+            .get("interval_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(10)
+            .clamp(1, 60);
+        let include_text = args
+            .get("include_text")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let value = runtime().block_on(self.video_keywords(
+            session.clone(),
+            &bvid,
+            interval_s,
+            include_text,
+        ))?;
+        let segments = value
+            .get("segments")
+            .and_then(|value| value.as_array())
+            .map(|items| items.len())
+            .unwrap_or(0);
+        let keywords = value
+            .get("segments")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        item.get("keywords")
+                            .and_then(|value| value.as_array())
+                            .map(|list| list.len())
+                            .unwrap_or(0)
+                    })
+                    .sum::<usize>()
+            })
+            .unwrap_or(0);
+        Ok(plain_tool_outcome(
+            value,
+            format!("视频关键字 · {segments} 段 · {keywords} 个"),
+        ))
     }
 
     fn tool_subtitles(
@@ -10208,6 +10271,73 @@ impl FishEngine {
             bail!("模型没有提取出可用的事实知识");
         }
         Ok(facts)
+    }
+
+    /// Extract keywords for every fixed interval of a video. Official
+    /// subtitles are the source; a video without them returns a `source:
+    /// "none"` JSON instead of failing the whole call.
+    pub async fn video_keywords(
+        &self,
+        session: Arc<Session>,
+        bvid: &str,
+        interval_s: u64,
+        include_text: bool,
+    ) -> Result<serde_json::Value> {
+        let bvid = bvid.trim();
+        if bvid.is_empty() {
+            bail!("缺少 bvid");
+        }
+        let config = self.config()?;
+        if config.key.trim().is_empty() {
+            bail!("还没有配置模型 API Key，无法提取关键词");
+        }
+        let interval = interval_s.clamp(1, crate::fishwatch::keywords::MAX_INTERVAL_S);
+        let opened = agent_tools::open_video(&session, &self.conclusion_gate, bvid, 0).await?;
+        let title = opened.title.clone();
+        let cues = opened.cues.clone();
+        if cues.is_empty() {
+            return Ok(serde_json::json!({
+                "bvid": opened.bvid,
+                "cid": opened.cid,
+                "title": title,
+                "interval_s": interval,
+                "source": "none",
+                "segments": [],
+                "note": "这个视频没有官方字幕，无法按字幕提取关键词。"
+            }));
+        }
+        let windows = crate::fishwatch::keywords::build_windows(&cues, opened.duration_s, interval);
+        if windows.is_empty() {
+            return Ok(serde_json::json!({
+                "bvid": opened.bvid,
+                "cid": opened.cid,
+                "title": title,
+                "interval_s": interval,
+                "source": "official",
+                "segments": []
+            }));
+        }
+        let mut segments = Vec::with_capacity(windows.len());
+        for batch in windows.chunks(crate::fishwatch::keywords::BATCH_WINDOWS) {
+            let (system, user) = crate::fishwatch::keywords::keyword_prompt(&title, interval, batch);
+            let asked = self
+                .ask(&config, &config.model, &system, &user, 16_000)
+                .await?;
+            let mut parsed = crate::fishwatch::keywords::parse_response(
+                &asked.content,
+                batch,
+                include_text,
+            )?;
+            segments.append(&mut parsed);
+        }
+        Ok(serde_json::json!({
+            "bvid": opened.bvid,
+            "cid": opened.cid,
+            "title": title,
+            "interval_s": interval,
+            "source": "official",
+            "segments": segments,
+        }))
     }
 
     // -- DeepSeek ----------------------------------------------------------

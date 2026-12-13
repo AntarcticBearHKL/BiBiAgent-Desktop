@@ -26,6 +26,7 @@ pub mod cost;
 pub mod coverage;
 pub mod evidence;
 pub mod frames;
+pub mod keywords;
 pub mod proc;
 pub mod steps;
 pub mod transcript;

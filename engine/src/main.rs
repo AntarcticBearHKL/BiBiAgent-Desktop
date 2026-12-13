@@ -1171,6 +1171,28 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let _ = (view, play);
             Ok(json!(true))
         }
+        "video.keywords" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            if bvid.is_empty() {
+                return Err("video.keywords 缺少 bvid".to_string());
+            }
+            let interval_s = params
+                .get("interval_s")
+                .and_then(Value::as_u64)
+                .unwrap_or(10)
+                .clamp(1, 60);
+            let include_text = params
+                .get("include_text")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let value = engine
+                .video_keywords(session, &bvid, interval_s, include_text)
+                .await
+                .map_err(e)?;
+            Ok(value)
+        }
         "video.shot" => {
             let session = app.session().await?;
             rv(session
