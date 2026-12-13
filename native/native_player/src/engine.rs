@@ -687,6 +687,11 @@ struct Engine {
     clip_algorithm: u8,
     clip_quality: u8,
     clip_danmaku_percent: u8,
+    /// Normalized crop inside the source frame.
+    clip_crop_x: f32,
+    clip_crop_y: f32,
+    clip_crop_w: f32,
+    clip_crop_h: f32,
     clip_previewing: bool,
     clip_page_scroll: f32,
     clip_drag: Option<ClipDrag>,
@@ -1579,6 +1584,10 @@ impl Engine {
             clip_algorithm: 0,
             clip_quality: 1,
             clip_danmaku_percent: 100,
+            clip_crop_x: 0.0,
+            clip_crop_y: 0.0,
+            clip_crop_w: 1.0,
+            clip_crop_h: 1.0,
             clip_previewing: false,
             clip_page_scroll: 0.0,
             clip_drag: None,
@@ -10043,7 +10052,19 @@ impl Engine {
     /// window only owns the source and the encoder; it does not draw an editor
     /// page any more.
     fn apply_clip_options(&mut self, options: &serde_json::Value) {
-        let number = |key: &str| options.get(key).and_then(|value| value.as_u64());
+        let number = |key: &str| {
+            options
+                .get(key)
+                .and_then(|value| value.as_f64())
+                .map(|value| value.max(0.0).round() as u64)
+        };
+        let float = |key: &str, fallback: f32| {
+            options
+                .get(key)
+                .and_then(|value| value.as_f64())
+                .map(|value| value as f32)
+                .unwrap_or(fallback)
+        };
         let flag = |key: &str, fallback: bool| {
             options
                 .get(key)
@@ -10082,6 +10103,12 @@ impl Engine {
             .and_then(|value| value.as_u64())
             .unwrap_or(100)
             .min(100) as u8;
+        let crop_w = float("crop_w", 1.0).clamp(0.06, 1.0);
+        let crop_h = float("crop_h", 1.0).clamp(0.06, 1.0);
+        self.clip_crop_w = crop_w;
+        self.clip_crop_h = crop_h;
+        self.clip_crop_x = float("crop_x", 0.0).clamp(0.0, 1.0 - crop_w);
+        self.clip_crop_y = float("crop_y", 0.0).clamp(0.0, 1.0 - crop_h);
         self.clip_enhance = options
             .get("enhance")
             .and_then(|value| value.as_u64())
@@ -10392,19 +10419,28 @@ impl Engine {
         }
         let source_w = self.source.width.max(2);
         let source_h = self.source.height.max(2);
+        let crop_px = |total: u32, fraction: f32| {
+            let value = (total as f64 * fraction as f64).floor() as u32;
+            (value.max(2) / 2 * 2).max(2)
+        };
+        let crop_w = crop_px(source_w, self.clip_crop_w);
+        let crop_h = crop_px(source_h, self.clip_crop_h);
         let target_h = CLIP_RESOLUTIONS
             .get(self.clip_resolution as usize)
             .copied()
             .unwrap_or(0);
-        let mut out_h = if target_h == 0 { source_h } else { target_h };
+        let mut out_h = if target_h == 0 { crop_h } else { target_h };
         if self.clip_mode == ClipMode::Gif && target_h == 0 {
             out_h = 480;
         }
         let even = |value: u32| (value.max(2) / 2 * 2).max(2);
         let mut out_w = even(
-            (source_w as f64 * out_h as f64 / source_h as f64).round() as u32,
+            (crop_w as f64 * out_h as f64 / crop_h as f64).round() as u32,
         );
         out_h = even(out_h);
+        if out_w < 2 {
+            out_w = 2;
+        }
         if self.clip_mode == ClipMode::Gif && out_w > 640 {
             let scale = 640.0 / out_w as f64;
             out_w = 640;
@@ -10429,6 +10465,19 @@ impl Engine {
             None
         };
         let has_danmaku = danmaku_ass.is_some();
+        let crop_label = if self.clip_crop_x > 0.0005
+            || self.clip_crop_y > 0.0005
+            || self.clip_crop_w < 0.9995
+            || self.clip_crop_h < 0.9995
+        {
+            format!(
+                " · 裁剪 {:.0}%×{:.0}%",
+                self.clip_crop_w * 100.0,
+                self.clip_crop_h * 100.0
+            )
+        } else {
+            String::new()
+        };
         let (video_url, audio_url) = clip::source_urls(&self.source);
         let request = clip::ClipRequest {
             title: self.source.title.clone(),
@@ -10446,6 +10495,10 @@ impl Engine {
             enhance: self.clip_enhance.min(2),
             algorithm: self.clip_algorithm.min(3),
             quality: self.clip_quality.min(2),
+            crop_x: self.clip_crop_x,
+            crop_y: self.clip_crop_y,
+            crop_w: self.clip_crop_w,
+            crop_h: self.clip_crop_h,
             danmaku_ass,
         };
         match clip::start(request) {
@@ -10458,12 +10511,13 @@ impl Engine {
                 self.clip_end_ms = end;
                 self.clip_saved.clear();
                 self.clip_status = format!(
-                    "正在导出 {} · {}×{} · {} fps{}",
+                    "正在导出 {} · {}×{} · {} fps{}{}",
                     self.clip_mode.label(),
                     out_w,
                     out_h,
                     fps,
-                    if has_danmaku { " · 含弹幕" } else { "" }
+                    if has_danmaku { " · 含弹幕" } else { "" },
+                    crop_label
                 );
                 self.ui_dirty = true;
                 self.sync_shared();

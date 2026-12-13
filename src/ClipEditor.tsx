@@ -83,6 +83,41 @@ function frameUrl(path: string): string {
     .join('/')}`;
 }
 
+type CropRect = { x: number; y: number; w: number; h: number };
+type CropMode = 'move' | 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+
+const FULL_CROP: CropRect = { x: 0, y: 0, w: 1, h: 1 };
+const MIN_CROP = 0.06;
+
+function resizeCrop(base: CropRect, mode: CropMode, dx: number, dy: number): CropRect {
+  if (mode === 'move') {
+    return {
+      x: clamp(base.x + dx, 0, 1 - base.w),
+      y: clamp(base.y + dy, 0, 1 - base.h),
+      w: base.w,
+      h: base.h,
+    };
+  }
+  let { x, y, w, h } = base;
+  if (mode.includes('w')) {
+    const nextX = clamp(x + dx, 0, x + w - MIN_CROP);
+    w += x - nextX;
+    x = nextX;
+  }
+  if (mode.includes('e')) {
+    w = clamp(w + dx, MIN_CROP, 1 - x);
+  }
+  if (mode.includes('n')) {
+    const nextY = clamp(y + dy, 0, y + h - MIN_CROP);
+    h += y - nextY;
+    y = nextY;
+  }
+  if (mode.includes('s')) {
+    h = clamp(h + dy, MIN_CROP, 1 - y);
+  }
+  return { x, y, w, h };
+}
+
 export default function ClipEditor() {
   const hash = window.location.hash || '';
   const playerId = useMemo(() => {
@@ -101,13 +136,14 @@ export default function ClipEditor() {
   }, []);
   const [startMs, setStartMs] = useState(0);
   const [endMs, setEndMs] = useState(15_000);
-  const [startFrame, setStartFrame] = useState('');
-  const [endFrame, setEndFrame] = useState('');
-  const [startFrameBusy, setStartFrameBusy] = useState(false);
-  const [endFrameBusy, setEndFrameBusy] = useState(false);
+  const [previewMs, setPreviewMs] = useState(0);
+  const [previewFrame, setPreviewFrame] = useState('');
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
+  const [crop, setCrop] = useState<CropRect>(FULL_CROP);
   const [zoom, setZoom] = useState(1);
   const [viewStart, setViewStart] = useState(0);
-  const [dragMs, setDragMs] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [resolution, setResolution] = useState(0);
   const [interp, setInterp] = useState(true);
@@ -123,11 +159,12 @@ export default function ClipEditor() {
   const [endText, setEndText] = useState('00:15.000');
   const initialized = useRef(false);
   const timelineRef = useRef<HTMLDivElement>(null);
+  const previewStageRef = useRef<HTMLDivElement>(null);
+  const cropDragRef = useRef<{ mode: CropMode; startX: number; startY: number; crop: CropRect } | null>(null);
   const dragRef = useRef<{ mode: 'start' | 'end' | 'select'; anchor: number; moved: boolean } | null>(null);
   const seekTimer = useRef<number | null>(null);
 
   const duration = Math.max(1, Number(snapshot.duration || 0));
-  const position = Number(snapshot.position || 0);
   const viewMs = Math.max(500, duration / zoom);
   const viewMax = Math.max(0, duration - viewMs);
   const currentViewStart = clamp(viewStart, 0, viewMax);
@@ -135,7 +172,8 @@ export default function ClipEditor() {
   const cmd = useCallback(
     (command: string, value?: any) => {
       if (!playerId) return Promise.resolve(null);
-      return (window as any).o11a1?.player?.commandFor?.(playerId, command, value) ?? Promise.resolve(null);
+      const arg = typeof value === 'number' ? Math.round(value) : value;
+      return (window as any).o11a1?.player?.commandFor?.(playerId, command, arg) ?? Promise.resolve(null);
     },
     [playerId],
   );
@@ -217,62 +255,52 @@ export default function ClipEditor() {
     const finish = Math.min(begin + 15_000, total);
     setStartMs(begin);
     setEndMs(Math.max(begin + 500, finish));
+    setPreviewMs(begin);
     setStartText(fmt(begin));
     setEndText(fmt(finish));
     setViewStart(clamp(begin - 5000, 0, Math.max(0, total - total / zoom)));
   }, [snapshot.duration, snapshot.position, zoom]);
 
-  // The editor never plays video; it asks the player for one still at each
-  // edge. A short debounce keeps a drag from spawning one ffmpeg per pixel.
+  // A single still is enough: the big preview always shows the timeline
+  // position, not two fixed start/end cards.
   useEffect(() => {
-    if (!playerId || !snapshot.duration) return;
-    setStartFrameBusy(true);
+    if (!playerId || !snapshot.duration || !initialized.current) return;
+    setPreviewBusy(true);
     const timer = window.setTimeout(() => {
-      void cmd('frame_start', Math.round(startMs)).catch(() => setStartFrameBusy(false));
-    }, 240);
+      void cmd('frame_start', Math.round(previewMs)).catch(() => setPreviewBusy(false));
+    }, 220);
     return () => window.clearTimeout(timer);
-  }, [playerId, snapshot.duration, startMs, cmd]);
-
-  useEffect(() => {
-    if (!playerId || !snapshot.duration) return;
-    setEndFrameBusy(true);
-    const timer = window.setTimeout(() => {
-      void cmd('frame_end', Math.round(endMs)).catch(() => setEndFrameBusy(false));
-    }, 240);
-    return () => window.clearTimeout(timer);
-  }, [playerId, snapshot.duration, endMs, cmd]);
+  }, [playerId, snapshot.duration, previewMs, cmd]);
 
   useEffect(() => {
     const path = String(snapshot.clipStartFrame || '');
     if (!path) return;
-    setStartFrame(path);
-    setStartFrameBusy(false);
+    setPreviewFrame(path);
+    setPreviewBusy(false);
   }, [snapshot.clipStartFrame]);
 
+  // A failed extraction has no path to report; stop the badge after a while.
   useEffect(() => {
-    const path = String(snapshot.clipEndFrame || '');
-    if (!path) return;
-    setEndFrame(path);
-    setEndFrameBusy(false);
-  }, [snapshot.clipEndFrame]);
-
-  // A failed seek has no path to report; stop the badge after a while instead
-  // of leaving the card spinning forever.
-  useEffect(() => {
-    const timer = window.setTimeout(() => setStartFrameBusy(false), 15_000);
+    const timer = window.setTimeout(() => setPreviewBusy(false), 15_000);
     return () => window.clearTimeout(timer);
-  }, [startMs]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setEndFrameBusy(false), 15_000);
-    return () => window.clearTimeout(timer);
-  }, [endMs]);
+  }, [previewMs]);
 
   useEffect(() => {
-    if (!duration) return;
-    if (position < currentViewStart || position > currentViewStart + viewMs) {
-      setViewStart(clamp(position - viewMs / 2, 0, viewMax));
+    const node = previewStageRef.current;
+    if (!node) return;
+    const update = () => setStageSize({ w: node.clientWidth, h: node.clientHeight });
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!previewMs || dragRef.current) return;
+    if (previewMs < currentViewStart || previewMs > currentViewStart + viewMs) {
+      setViewStart(clamp(previewMs - viewMs / 2, 0, viewMax));
     }
-  }, [position, duration, currentViewStart, viewMs, viewMax]);
+  }, [previewMs, currentViewStart, viewMs, viewMax]);
 
   useEffect(() => {
     setStartText(fmt(startMs));
@@ -293,14 +321,16 @@ export default function ClipEditor() {
   };
 
   const setStartAt = (value: number) => {
+    setPreviewMs(value);
     setRange(value, Math.max(value + 500, endMs), true);
   };
   const setEndAt = (value: number) => {
+    setPreviewMs(value);
     setRange(Math.min(startMs, value - 500), value, true);
   };
 
-  const setStartFromPlayhead = () => setStartAt(position);
-  const setEndFromPlayhead = () => setEndAt(position);
+  const setStartFromPlayhead = () => setStartAt(previewMs);
+  const setEndFromPlayhead = () => setEndAt(previewMs);
 
   const applyStartText = () => {
     const value = parseTime(startText);
@@ -320,13 +350,21 @@ export default function ClipEditor() {
   };
 
   const seekSoon = (value: number) => {
-    setDragMs(value);
+    setPreviewMs(value);
     if (seekTimer.current) window.clearTimeout(seekTimer.current);
     seekTimer.current = window.setTimeout(() => {
       seekTimer.current = null;
-      setDragMs(null);
       void cmd('seek', value).catch(() => {});
     }, 180);
+  };
+
+  const seekNow = (value: number) => {
+    if (seekTimer.current) {
+      window.clearTimeout(seekTimer.current);
+      seekTimer.current = null;
+    }
+    setPreviewMs(value);
+    void cmd('seek', value).catch(() => {});
   };
 
   const requestExport = async () => {
@@ -334,8 +372,8 @@ export default function ClipEditor() {
     setError('');
     try {
       await cmd('clip', {
-        start_ms: startMs,
-        end_ms: endMs,
+        start_ms: Math.round(startMs),
+        end_ms: Math.round(endMs),
         resolution,
         fps,
         interpolate: interp,
@@ -346,6 +384,10 @@ export default function ClipEditor() {
         format,
         algorithm,
         quality,
+        crop_x: crop.x,
+        crop_y: crop.y,
+        crop_w: crop.w,
+        crop_h: crop.h,
       });
     } catch (reason: any) {
       setError(reason?.message || String(reason));
@@ -369,8 +411,10 @@ export default function ClipEditor() {
     const localX = event.clientX - rect.left;
     if (near(localX, startX, 9)) {
       dragRef.current = { mode: 'start', anchor: ms, moved: false };
+      setPreviewMs(startMs);
     } else if (near(localX, endX, 9)) {
       dragRef.current = { mode: 'end', anchor: ms, moved: false };
+      setPreviewMs(endMs);
     } else {
       dragRef.current = { mode: 'select', anchor: ms, moved: false };
       seekSoon(ms);
@@ -388,12 +432,19 @@ export default function ClipEditor() {
     );
     if (Math.abs(ms - drag.anchor) > 120) drag.moved = true;
     if (drag.mode === 'start') {
-      setStartMs(clamp(ms, 0, Math.max(0, endMs - 500)));
+      const next = clamp(ms, 0, Math.max(0, endMs - 500));
+      setStartMs(next);
+      setPreviewMs(next);
     } else if (drag.mode === 'end') {
-      setEndMs(clamp(ms, startMs + 500, duration));
+      const next = clamp(ms, startMs + 500, duration);
+      setEndMs(next);
+      setPreviewMs(next);
     } else if (drag.moved) {
-      setStartMs(clamp(Math.min(drag.anchor, ms), 0, Math.max(0, duration - 500)));
-      setEndMs(clamp(Math.max(drag.anchor, ms), Math.min(drag.anchor, ms) + 500, duration));
+      const a = clamp(Math.min(drag.anchor, ms), 0, Math.max(0, duration - 500));
+      const b = clamp(Math.max(drag.anchor, ms), a + 500, duration);
+      setStartMs(a);
+      setEndMs(b);
+      setPreviewMs(ms);
     }
   };
 
@@ -410,21 +461,23 @@ export default function ClipEditor() {
     if (drag.mode === 'start') {
       const next = clamp(ms, 0, Math.max(0, endMs - 500));
       setStartMs(next);
-      void cmd('seek', next).catch(() => {});
+      setPreviewMs(next);
+      seekNow(next);
     } else if (drag.mode === 'end') {
       const next = clamp(ms, startMs + 500, duration);
       setEndMs(next);
-      void cmd('seek', next).catch(() => {});
+      setPreviewMs(next);
+      seekNow(next);
     } else if (drag.moved) {
       const a = clamp(Math.min(drag.anchor, ms), 0, Math.max(0, duration - 500));
       const b = clamp(Math.max(drag.anchor, ms), a + 500, duration);
       setStartMs(a);
       setEndMs(b);
-      void cmd('seek', a).catch(() => {});
+      setPreviewMs(a);
+      seekNow(a);
     } else {
-      void cmd('seek', ms).catch(() => {});
+      seekNow(ms);
     }
-    setDragMs(null);
   };
 
   const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
@@ -432,20 +485,24 @@ export default function ClipEditor() {
     const direction = event.deltaY > 0 ? -1 : 1;
     if (event.ctrlKey || event.metaKey) {
       const nextZoom = clamp(zoom * (direction > 0 ? 1.5 : 1 / 1.5), 1, 30);
-      const anchor = dragMs ?? position;
+      const anchor = previewMs;
       setZoom(nextZoom);
       setViewStart(clamp(anchor - duration / nextZoom / 2, 0, Math.max(0, duration - duration / nextZoom)));
       return;
     }
     if (event.shiftKey) {
-      setStartMs(clamp(startMs + direction * 500, 0, Math.max(0, endMs - 500)));
+      const next = clamp(startMs + direction * 500, 0, Math.max(0, endMs - 500));
+      setStartMs(next);
+      setPreviewMs(next);
       return;
     }
     if (event.altKey) {
-      setEndMs(clamp(endMs + direction * 500, startMs + 500, duration));
+      const next = clamp(endMs + direction * 500, startMs + 500, duration);
+      setEndMs(next);
+      setPreviewMs(next);
       return;
     }
-    const target = clamp(position + direction * 1000, 0, duration);
+    const target = clamp(previewMs + direction * 1000, 0, duration);
     seekSoon(target);
   };
 
@@ -473,13 +530,63 @@ export default function ClipEditor() {
   const exportStatus = String(snapshot.clipStatus || '');
   const saved = String(snapshot.clipSaved || '');
 
-  const playhead = dragMs ?? position;
-  const playX = ((playhead - currentViewStart) / viewMs) * 100;
+  const playX = ((previewMs - currentViewStart) / viewMs) * 100;
   const startX = ((startMs - currentViewStart) / viewMs) * 100;
   const endX = ((endMs - currentViewStart) / viewMs) * 100;
   const selectionLeft = Math.max(0, Math.min(100, startX));
   const selectionWidth = Math.max(0, Math.min(100, endX) - selectionLeft);
   const selectedSeconds = Math.max(0, (endMs - startMs) / 1000);
+
+  const stageFit = Math.min(
+    stageSize.w > 0 ? stageSize.w / (frameSize.w || 960) : 0,
+    stageSize.h > 0 ? stageSize.h / (frameSize.h || 540) : 0,
+  );
+  const canvasWidth = frameSize.w > 0 && stageFit > 0 ? Math.round(frameSize.w * stageFit) : 0;
+  const canvasHeight = frameSize.h > 0 && stageFit > 0 ? Math.round(frameSize.h * stageFit) : 0;
+  const cropStyle = {
+    left: `${crop.x * 100}%`,
+    top: `${crop.y * 100}%`,
+    width: `${crop.w * 100}%`,
+    height: `${crop.h * 100}%`,
+  };
+
+  const resetCrop = () => setCrop(FULL_CROP);
+
+  const onPreviewLoad = (event: React.SyntheticEvent<HTMLImageElement>) => {
+    const image = event.currentTarget;
+    setFrameSize({ w: image.naturalWidth || 960, h: image.naturalHeight || 540 });
+  };
+
+  const onCropPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.target as HTMLElement;
+    const mode = (target.dataset.dir as CropMode) || 'move';
+    event.currentTarget.setPointerCapture(event.pointerId);
+    cropDragRef.current = {
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      crop,
+    };
+  };
+
+  const onCropPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = cropDragRef.current;
+    if (!drag) return;
+    const rect = event.currentTarget.parentElement?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const dx = (event.clientX - drag.startX) / rect.width;
+    const dy = (event.clientY - drag.startY) / rect.height;
+    setCrop(resizeCrop(drag.crop, drag.mode, dx, dy));
+  };
+
+  const onCropPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    cropDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
 
   return (
     <div className="clip-root" onPointerDown={(event) => {
@@ -503,9 +610,9 @@ export default function ClipEditor() {
       <main className="clip-body">
         <section className="clip-head">
           <div className="clip-head-copy">
-            <span className="clip-kicker">赛博琥珀 · 首尾帧</span>
+            <span className="clip-kicker">赛博琥珀 · 预览与裁剪</span>
             <h1>{info?.title || '未命名视频'}</h1>
-            <p>{info?.bvid || ''} · 下面两张就是开始与结束画面；拖动时间轴即时重截，不会在内嵌窗口里播放视频。</p>
+            <p>{info?.bvid || ''} · 在时间轴上点一下就能看到那个位置；拖两端定范围，预览里的裁剪框决定最终画面。</p>
           </div>
           <div className="clip-head-actions">
             <button type="button" className="clip-btn" onClick={focusVideo}>显示视频窗口</button>
@@ -513,42 +620,59 @@ export default function ClipEditor() {
           </div>
         </section>
 
-        <section className="clip-stills">
-          <figure className="clip-still-card">
-            <div className="clip-still-frame">
-              {startFrame ? <img src={frameUrl(startFrame)} alt="开始画面" draggable={false} /> : null}
-              {!startFrame ? (
-                <span className="clip-still-empty">{startFrameBusy ? '正在截取开始画面…' : '拖动时间轴选择开始画面'}</span>
-              ) : null}
-              <span className="clip-still-badge">开始</span>
-              {startFrameBusy && startFrame ? <span className="clip-still-busy">更新中…</span> : null}
+        <section className="clip-preview">
+          <div className="clip-preview-head">
+            <div className="clip-preview-title">
+              <span className="clip-kicker">预览</span>
+              <b>{fmt(previewMs)}</b>
+              <span className="clip-preview-meta">点时间轴换位置</span>
             </div>
-            <figcaption>
-              <b>{fmt(startMs)}</b>
-              <span>起始帧</span>
-            </figcaption>
-          </figure>
-          <figure className="clip-still-card end">
-            <div className="clip-still-frame">
-              {endFrame ? <img src={frameUrl(endFrame)} alt="结束画面" draggable={false} /> : null}
-              {!endFrame ? (
-                <span className="clip-still-empty">{endFrameBusy ? '正在截取结束画面…' : '拖动时间轴选择结束画面'}</span>
-              ) : null}
-              <span className="clip-still-badge">结束</span>
-              {endFrameBusy && endFrame ? <span className="clip-still-busy">更新中…</span> : null}
+            <div className="clip-preview-tools">
+              <span className="clip-crop-size">裁剪 {Math.round(crop.w * 100)}% × {Math.round(crop.h * 100)}%</span>
+              <button type="button" className="clip-mini" onClick={resetCrop}>重置裁剪</button>
             </div>
-            <figcaption>
-              <b>{fmt(endMs)}</b>
-              <span>结束帧</span>
-            </figcaption>
-          </figure>
+          </div>
+          <div ref={previewStageRef} className="clip-preview-stage">
+            {previewFrame && canvasWidth === 0 ? (
+              <img className="clip-preview-probe" src={frameUrl(previewFrame)} alt="" aria-hidden="true" onLoad={onPreviewLoad} />
+            ) : null}
+            {previewFrame ? (
+              <div className="clip-preview-canvas" style={{ width: canvasWidth || undefined, height: canvasHeight || undefined }}>
+                <img
+                  src={frameUrl(previewFrame)}
+                  alt="当前预览"
+                  draggable={false}
+                  onLoad={onPreviewLoad}
+                />
+                {canvasWidth > 0 ? (
+                  <div
+                    className="clip-crop"
+                    style={cropStyle}
+                    onPointerDown={onCropPointerDown}
+                    onPointerMove={onCropPointerMove}
+                    onPointerUp={onCropPointerUp}
+                    onPointerCancel={onCropPointerUp}
+                  >
+                    <div className="clip-crop-grid"><i /><i /><b /><b /></div>
+                    {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as CropMode[]).map((dir) => (
+                      <span key={dir} className="clip-crop-handle" data-dir={dir} />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <span className="clip-preview-empty">{previewBusy ? '正在截取预览…' : '在时间轴上选择一个位置'}</span>
+            )}
+            <span className="clip-preview-badge">{previewBusy ? '正在更新…' : '预览'}</span>
+            <span className="clip-preview-range">选区 {fmt(startMs)} – {fmt(endMs)} · {selectedSeconds.toFixed(1)} 秒</span>
+          </div>
         </section>
 
         <section className="clip-card">
           <div className="clip-section-head">
             <div>
               <h2>截取范围</h2>
-              <p>拖一块选区，或拖动两端圆点；滚轮滑时间，Ctrl + 滚轮缩放，Shift / Alt + 滚轮微调起点 / 终点。</p>
+              <p>点一下时间轴看该位置；拖出一段或拖两端圆点定范围，也可以把两次预览位置分别设为起点 / 终点。滚轮滑时间，Ctrl + 滚轮缩放。</p>
             </div>
             <strong>{selectedSeconds.toFixed(1)} 秒</strong>
           </div>
@@ -559,7 +683,7 @@ export default function ClipEditor() {
             <input type="range" min={1} max={30} step={0.5} value={zoom} onChange={(event) => {
               const next = Number(event.target.value);
               setZoom(next);
-              setViewStart(clamp((dragMs ?? position) - duration / next / 2, 0, Math.max(0, duration - duration / next)));
+              setViewStart(clamp(previewMs - duration / next / 2, 0, Math.max(0, duration - duration / next)));
             }} />
             <button type="button" className="clip-mini" onClick={() => setZoom((value) => Math.min(30, value * 1.5))}>＋</button>
             <span className="clip-zoom-label">{zoom.toFixed(1)}×</span>
@@ -601,16 +725,16 @@ export default function ClipEditor() {
             <label>
               <span>起点</span>
               <input value={startText} onChange={(event) => setStartText(event.target.value)} onBlur={applyStartText} onKeyDown={(event) => { if (event.key === 'Enter') applyStartText(); }} />
-              <button type="button" className="clip-mini" onClick={setStartFromPlayhead}>设为当前</button>
+              <button type="button" className="clip-mini" onClick={setStartFromPlayhead}>设为起点</button>
             </label>
             <label>
               <span>终点</span>
               <input value={endText} onChange={(event) => setEndText(event.target.value)} onBlur={applyEndText} onKeyDown={(event) => { if (event.key === 'Enter') applyEndText(); }} />
-              <button type="button" className="clip-mini" onClick={setEndFromPlayhead}>设为当前</button>
+              <button type="button" className="clip-mini" onClick={setEndFromPlayhead}>设为终点</button>
             </label>
             <label>
-              <span>当前</span>
-              <b className="clip-time-value">{fmt(playhead)}</b>
+              <span>预览</span>
+              <b className="clip-time-value">{fmt(previewMs)}</b>
             </label>
           </div>
 
@@ -620,7 +744,7 @@ export default function ClipEditor() {
           <div className="clip-section-head">
             <div>
               <h2>输出设置</h2>
-              <p>压缩算法和压缩程度会直接影响体积；弹幕密度按百分比抽样。</p>
+              <p>裁剪先应用，再缩放 / 增强 / 加弹幕；「原始」输出裁剪后的原始像素。压缩算法和压缩程度会直接影响体积。</p>
             </div>
           </div>
 

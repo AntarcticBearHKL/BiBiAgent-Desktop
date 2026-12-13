@@ -72,6 +72,12 @@ pub struct ClipRequest {
     pub algorithm: u8,
     /// 0 high quality, 1 balanced, 2 small.
     pub quality: u8,
+    /// Normalized crop inside the source frame. x/y are the top-left corner,
+    /// w/h the size; all four are 0..1. Full frame is (0, 0, 1, 1).
+    pub crop_x: f32,
+    pub crop_y: f32,
+    pub crop_w: f32,
+    pub crop_h: f32,
     /// Pre-generated ASS text for the selected danmaku range.
     pub danmaku_ass: Option<String>,
 }
@@ -142,7 +148,7 @@ fn run(
     let first = pick_encoder_for(request.mode, request.algorithm);
     let fallback = software_encoder_for(request.mode, request.algorithm);
     crate::log::line(&format!(
-        "clip export mode={:?} start_ms={} end_ms={} encoder={} algorithm={} quality={} fps={} interp={} enhance={} danmaku={} source={}",
+        "clip export mode={:?} start_ms={} end_ms={} encoder={} algorithm={} quality={} fps={} interp={} enhance={} danmaku={} crop={:.3},{:.3} {:.3}x{:.3} source={}",
         request.mode,
         request.start_ms,
         request.end_ms,
@@ -153,6 +159,10 @@ fn run(
         request.interpolate,
         request.enhance,
         request.danmaku_ass.is_some(),
+        request.crop_x,
+        request.crop_y,
+        request.crop_w,
+        request.crop_h,
         if request.video_url.starts_with("http://127.0.0.1")
             || !request.video_url.starts_with("http")
         {
@@ -235,6 +245,19 @@ pub fn cleanup_temp(temp: &Path) {
     }
 }
 
+fn crop_filter(x: f32, y: f32, w: f32, h: f32) -> Option<String> {
+    let w = w.clamp(0.06, 1.0);
+    let h = h.clamp(0.06, 1.0);
+    let x = x.clamp(0.0, 1.0 - w);
+    let y = y.clamp(0.0, 1.0 - h);
+    if x <= 0.0005 && y <= 0.0005 && w >= 0.9995 && h >= 0.9995 {
+        return None;
+    }
+    Some(format!(
+        "crop=trunc(iw*{w:.6}/2)*2:trunc(ih*{h:.6}/2)*2:trunc(iw*{x:.6}/2)*2:trunc(ih*{y:.6}/2)*2"
+    ))
+}
+
 fn run_once(
     request: &ClipRequest,
     encoder: &'static str,
@@ -250,6 +273,16 @@ fn run_once(
 
     let even = |value: u32| (value.max(2) / 2 * 2).max(2);
     let mut filters: Vec<String> = Vec::new();
+    if let Some(filter) = crop_filter(
+        request.crop_x,
+        request.crop_y,
+        request.crop_w,
+        request.crop_h,
+    ) {
+        // Crop before scale/enhance so the rest of the graph sees only the
+        // chosen picture. Even dimensions keep yuv420p encoders happy.
+        filters.push(filter);
+    }
     if request.width >= 2 && request.height >= 2 {
         filters.push(format!(
             "scale={}:{}:flags=lanczos",
@@ -916,5 +949,28 @@ fn safe_name(value: &str) -> String {
         "片段".to_string()
     } else {
         out.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crop_filter;
+
+    #[test]
+    fn full_frame_skips_crop() {
+        assert!(crop_filter(0.0, 0.0, 1.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn crop_is_even_and_clamped_inside_the_frame() {
+        let filter = crop_filter(0.99, 0.99, 0.5, 0.5).expect("crop");
+        assert!(filter.starts_with("crop=trunc(iw*"));
+        assert_eq!(filter.matches("0.500000").count(), 4, "{filter}");
+        assert!(!filter.contains("0.990000"), "{filter}");
+        let centered = crop_filter(0.25, 0.25, 0.5, 0.5).expect("crop");
+        assert!(centered.contains("iw*0.500000/2)*2"), "{centered}");
+        assert!(centered.contains("ih*0.500000/2)*2"), "{centered}");
+        assert!(centered.contains("iw*0.250000/2)*2"), "{centered}");
+        assert!(centered.contains("ih*0.250000/2)*2"), "{centered}");
     }
 }
