@@ -9,26 +9,50 @@ use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
-    DeleteObject, EndPaint, FillRect, HBRUSH, HBITMAP, HDC, HGDIOBJ, InvalidateRect,
-    SelectObject, SetStretchBltMode, StretchDIBits, UpdateWindow, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HALFTONE, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush,
+    DeleteDC, DeleteObject, EndPaint, FillRect, GetMonitorInfoW, LineTo, MonitorFromWindow,
+    MoveToEx, SelectObject, SetStretchBltMode, StretchDIBits, UpdateWindow, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HALFTONE, HBRUSH, HBITMAP, HDC,
+    HGDIOBJ, InvalidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, PS_SOLID,
+    SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongPtrW,
-    ShowWindow, TranslateMessage, CS_DBLCLKS, GWLP_USERDATA, IDC_ARROW, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_TIMER,
-    WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage,
+    CS_DBLCLKS, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::overlay::MediaImageData;
 
 const WM_APP_IMAGE_READY: u32 = 0x8000 + 1;
+
+fn dpi_scale(hwnd: HWND) -> f32 {
+    unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 }
+}
+
+/// Floating close button in the top-right corner. The viewer is a borderless
+/// preview window, so this is its only permanent chrome.
+fn close_rect(width: i32, height: i32, scale: f32) -> RECT {
+    let size = (44.0 * scale).round() as i32;
+    let margin = (18.0 * scale).round() as i32;
+    let right = (width - margin).max(0);
+    let bottom = (margin + size).min(height.max(0));
+    RECT {
+        left: (right - size).max(0),
+        top: margin.min(height.max(0)),
+        right,
+        bottom,
+    }
+}
 
 struct ViewerState {
     image: Option<MediaImageData>,
@@ -41,6 +65,9 @@ struct ViewerState {
     bgra: Vec<u8>,
     bgra_frame: usize,
     brush: HBRUSH,
+    close_bg: HBRUSH,
+    close_bg_hover: HBRUSH,
+    close_hover: bool,
     /// One client-sized back buffer. Painting goes through it so the old
     /// picture is never replaced piecemeal while a drag is in flight.
     buffer_dc: HDC,
@@ -62,6 +89,9 @@ impl ViewerState {
             bgra: Vec::new(),
             bgra_frame: usize::MAX,
             brush: unsafe { CreateSolidBrush(COLORREF(0x00141618)) },
+            close_bg: unsafe { CreateSolidBrush(COLORREF(0x00222222)) },
+            close_bg_hover: unsafe { CreateSolidBrush(COLORREF(0x00383838)) },
+            close_hover: false,
             buffer_dc: HDC::default(),
             buffer_bitmap: HBITMAP::default(),
             buffer_old: HGDIOBJ::default(),
@@ -228,20 +258,38 @@ unsafe fn run(
         }
         let _ = REGISTERED.set(());
     }
-    let width = 980;
-    let height = 760;
-    let screen_w = GetSystemMetrics(SM_CXSCREEN).max(width);
-    let screen_h = GetSystemMetrics(SM_CYSCREEN).max(height);
-    let title_wide: Vec<u16> = format!("{title} 路 婊氳疆缂╂斁 / 鎷栧姩 / Esc 鍏抽棴\0")
-        .encode_utf16()
-        .collect();
+    // A borderless preview window, not a full-screen takeover. It opens on the
+    // monitor that owns the player, uses most of the work area but leaves the
+    // desktop visible around it, and centers itself. The floating × is the
+    // only permanent chrome.
+    let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+    let mut monitor_info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let work = if GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
+        monitor_info.rcWork
+    } else {
+        RECT {
+            left: 0,
+            top: 0,
+            right: GetSystemMetrics(SM_CXSCREEN).max(1),
+            bottom: GetSystemMetrics(SM_CYSCREEN).max(1),
+        }
+    };
+    let work_w = (work.right - work.left).max(1);
+    let work_h = (work.bottom - work.top).max(1);
+    let width = (work_w - 200).clamp(720, 1180).min(work_w);
+    let height = (work_h - 180).clamp(460, 800).min(work_h);
+    let x = work.left + (work_w - width) / 2;
+    let y = work.top + (work_h - height) / 2;
     let hwnd = CreateWindowExW(
-        WS_EX_APPWINDOW,
+        WS_EX_APPWINDOW | WS_EX_TOPMOST,
         class,
-        PCWSTR(title_wide.as_ptr()),
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-        (screen_w - width) / 2,
-        (screen_h - height) / 2,
+        PCWSTR::null(),
+        WS_POPUP | WS_VISIBLE,
+        x,
+        y,
         width,
         height,
         None,
@@ -249,6 +297,7 @@ unsafe fn run(
         Some(instance.into()),
         None,
     )?;
+    let _ = title;
     if hwnd.0.is_null() {
         anyhow::bail!("CreateWindowExW returned null");
     }
@@ -270,6 +319,22 @@ unsafe fn run(
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = UpdateWindow(hwnd);
     crate::window::activate_new_window(hwnd);
+    // Reassert the topmost band after activation. Windows can otherwise leave
+    // the fresh popup under the Electron shell even though the ex-style says
+    // TOPMOST, which reads as "clicking a comment image did nothing".
+    let _ = SetWindowPos(
+        hwnd,
+        Some(HWND_TOPMOST),
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+    );
+    crate::log::line(&format!(
+        "comment image page shown hwnd={:?} size={width}x{height}",
+        hwnd.0
+    ));
 
     // Fetch the original beside the visible thumbnail. Posting the result
     // keeps all state mutation on the window thread.
@@ -347,13 +412,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
             };
             let buffered = state.ensure_buffer(width, height);
             let target = if buffered { state.buffer_dc } else { hdc };
+            let ui_scale = dpi_scale(hwnd);
             let _ = FillRect(target, &rect, state.brush);
             if let Some(image) = state.image.as_ref() {
                 if !state.bgra.is_empty() {
                     let image_w = image.width.max(1);
                     let image_h = image.height.max(1);
-                    let fit = ((width as f32 - 32.0) / image_w as f32)
-                        .min((height as f32 - 72.0) / image_h as f32)
+                    let margin = 24.0 * ui_scale;
+                    let fit = ((width as f32 - margin * 2.0) / image_w as f32)
+                        .min((height as f32 - margin * 2.0) / image_h as f32)
                         .max(0.01);
                     let scale = fit * state.zoom.clamp(0.4, 8.0);
                     let draw_w = image_w as f32 * scale;
@@ -394,6 +461,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
                     );
                 }
             }
+            let close = close_rect(width, height, ui_scale);
+            let _ = FillRect(
+                target,
+                &close,
+                if state.close_hover {
+                    state.close_bg_hover
+                } else {
+                    state.close_bg
+                },
+            );
+            let pen = CreatePen(
+                PS_SOLID,
+                (2.0 * ui_scale).round().max(1.0) as i32,
+                COLORREF(0x00e8e8e8),
+            );
+            if !pen.is_invalid() {
+                let old = SelectObject(target, HGDIOBJ(pen.0));
+                let inset = (13.0 * ui_scale).round() as i32;
+                let _ = MoveToEx(target, close.left + inset, close.top + inset, None);
+                let _ = LineTo(target, close.right - inset, close.bottom - inset);
+                let _ = MoveToEx(target, close.right - inset, close.top + inset, None);
+                let _ = LineTo(target, close.left + inset, close.bottom - inset);
+                SelectObject(target, old);
+                let _ = DeleteObject(HGDIOBJ(pen.0));
+            }
             if buffered {
                 let _ = BitBlt(hdc, 0, 0, width, height, Some(target), 0, 0, SRCCOPY);
             }
@@ -427,11 +519,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
         WM_LBUTTONDOWN => {
             if !pointer.is_null() {
                 let state = &mut *pointer;
-                state.dragging = true;
-                state.last = (
-                    (lparam.0 & 0xffff) as i16 as f32,
-                    ((lparam.0 >> 16) & 0xffff) as i16 as f32,
+                let x = (lparam.0 & 0xffff) as i16 as f32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                let close = close_rect(
+                    client.right.max(1),
+                    client.bottom.max(1),
+                    dpi_scale(hwnd),
                 );
+                if x >= close.left as f32
+                    && x <= close.right as f32
+                    && y >= close.top as f32
+                    && y <= close.bottom as f32
+                {
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+                state.dragging = true;
+                state.close_hover = false;
+                state.last = (x, y);
                 let _ = SetCapture(hwnd);
             }
             LRESULT(0)
@@ -439,16 +546,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
         WM_MOUSEMOVE => {
             if !pointer.is_null() {
                 let state = &mut *pointer;
+                let x = (lparam.0 & 0xffff) as i16 as f32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
                 if state.dragging {
-                    let x = (lparam.0 & 0xffff) as i16 as f32;
-                    let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
                     state.offset.0 += x - state.last.0;
                     state.offset.1 += y - state.last.1;
                     state.last = (x, y);
                     let _ = InvalidateRect(Some(hwnd), None, false);
+                } else {
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let close = close_rect(
+                        client.right.max(1),
+                        client.bottom.max(1),
+                        dpi_scale(hwnd),
+                    );
+                    let hover = x >= close.left as f32
+                        && x <= close.right as f32
+                        && y >= close.top as f32
+                        && y <= close.bottom as f32;
+                    if hover != state.close_hover {
+                        state.close_hover = hover;
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
                 }
             }
             LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if !pointer.is_null() {
+                let state = &*pointer;
+                if state.close_hover {
+                    if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                        let _ = SetCursor(Some(cursor));
+                        return LRESULT(1);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
         }
         WM_LBUTTONUP => {
             if !pointer.is_null() {
@@ -484,6 +619,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
                 let mut state = Box::from_raw(pointer);
                 state.drop_buffer();
                 let _ = DeleteObject(HGDIOBJ(state.brush.0));
+                let _ = DeleteObject(HGDIOBJ(state.close_bg.0));
+                let _ = DeleteObject(HGDIOBJ(state.close_bg_hover.0));
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
