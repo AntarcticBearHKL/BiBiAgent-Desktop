@@ -93,6 +93,12 @@ export default function ClipEditor() {
   const [snapshot, setSnapshot] = useState<PlayerSnapshot>({});
   const [info, setInfo] = useState<NativePlayer | null>(null);
   const [settings, setSettings] = useState<Settings>({});
+
+  // Tell the main process the page actually painted, so its startup watchdog
+  // does not reload a healthy window on a slow machine.
+  useEffect(() => {
+    void (window as any).o11a1?.clip?.ready?.();
+  }, []);
   const [startMs, setStartMs] = useState(0);
   const [endMs, setEndMs] = useState(15_000);
   const [startFrame, setStartFrame] = useState('');

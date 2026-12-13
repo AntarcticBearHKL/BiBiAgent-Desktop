@@ -41,6 +41,9 @@ contextBridge.exposeInMainWorld('o11a1', {
   share: {
     open: (text) => ipcRenderer.invoke('share:open', text),
   },
+  clip: {
+    ready: () => ipcRenderer.invoke('clip:ready'),
+  },
   player: {
     launch: (options, newWindow) => ipcRenderer.invoke('player:launch', options, !!newWindow),
     options: () => ipcRenderer.invoke('player:options'),

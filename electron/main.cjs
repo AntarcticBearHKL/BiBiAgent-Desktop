@@ -54,6 +54,8 @@ let playerSeq = 0;
 const playerWindows = new Map();
 /** 赛博松树 editor windows, one per native player. */
 const clipWindows = new Map();
+/** playerId -> the renderer has mounted the editor at least once. */
+const clipReady = new Set();
 /** Native Rust player windows. They have no BrowserWindow entry. */
 const nativePlayers = new Map();
 let engineProcess = null;
@@ -864,12 +866,31 @@ function loadRenderer(win, hash) {
 /// 赛博松树 editor: a separate window beside the native video. The video
 /// window owns decoding, danmaku and the encoder; this window only draws the
 /// timeline and sends commands / export options to that playerId.
+function presentClipWindow(win) {
+  if (win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  // The native video is a separate HWND and can be fullscreen or 置顶. A
+  // normal window cannot rise above it, so the editor would open behind the
+  // picture and look like it never appeared. Float while focused, then drop
+  // back to normal z-order when the user returns to the video.
+  win.setAlwaysOnTop(true, 'floating');
+  win.show();
+  win.focus();
+  // Raise within the topmost band too: if the video was activated later, it
+  // can still sit above an equally-topmost editor until this call.
+  win.moveTop();
+}
+
 function openClipWindow(playerId) {
   const existing = clipWindows.get(playerId);
   if (existing && !existing.isDestroyed()) {
-    if (existing.isMinimized()) existing.restore();
-    existing.show();
-    existing.focus();
+    presentClipWindow(existing);
+    // A hidden/occluded first launch used to leave a blank beige window. If the
+    // editor never reported ready and is not in the middle of a load, reload it
+    // instead of focusing a dead page forever.
+    if (!clipReady.has(playerId) && !existing.webContents.isLoading()) {
+      existing.webContents.reload();
+    }
     return existing;
   }
   const work = screen.getPrimaryDisplay().workArea;
@@ -883,6 +904,9 @@ function openClipWindow(playerId) {
     x: Math.max(work.x + 20, work.x + work.width - width - 36),
     y: work.y + 36,
     frame: false,
+    // Shown by presentClipWindow right after creation. Waiting for
+    // ready-to-show could leave the window hidden forever when the renderer
+    // is occluded; the beige background is a usable loading surface.
     show: false,
     backgroundColor: '#f6f1e7',
     icon: fs.existsSync(ICON) ? ICON : undefined,
@@ -892,16 +916,44 @@ function openClipWindow(playerId) {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      backgroundThrottling: false,
     },
   });
   clipWindows.set(playerId, win);
+  clipReady.delete(playerId);
+  win.on('focus', () => {
+    if (!win.isDestroyed()) win.setAlwaysOnTop(true, 'floating');
+  });
+  win.on('blur', () => {
+    if (!win.isDestroyed()) win.setAlwaysOnTop(false);
+  });
+  presentClipWindow(win);
   // The editor shows still frames, not playback. Pause the video window so the
   // moving playhead cannot pull the timeline away from the user's selection.
   engineCall('player.command', { playerId, cmd: 'pause' }).catch(() => {});
+  let retried = false;
+  const retryOnce = (reason) => {
+    if (retried || win.isDestroyed()) return;
+    retried = true;
+    console.error(`clip window reload: ${reason}`);
+    win.webContents.reload();
+  };
+  const watchdog = setTimeout(() => {
+    if (!clipReady.has(playerId)) retryOnce('renderer did not report ready');
+  }, 15_000);
   win.on('closed', () => {
+    clearTimeout(watchdog);
     clipWindows.delete(playerId);
+    clipReady.delete(playerId);
   });
-  win.once('ready-to-show', () => win.show());
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return;
+    retryOnce(`renderer gone: ${details.reason || 'unknown'}`);
+  });
+  win.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+    if (!isMainFrame || code === -3) return;
+    retryOnce(`load failed: ${code} ${description}`);
+  });
   loadRenderer(win, `clip?playerId=${encodeURIComponent(playerId)}`);
   return win;
 }
@@ -1715,9 +1767,25 @@ ipcMain.handle('player:command', async (event, cmd, value) => {
   if (!entry) throw new Error('播放器窗口未创建');
   return engineCall('player.command', { playerId: entry.playerId, cmd, value });
 });
+ipcMain.handle('clip:ready', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  for (const [playerId, clip] of clipWindows) {
+    if (clip === win) {
+      clipReady.add(playerId);
+      return true;
+    }
+  }
+  return false;
+});
 ipcMain.handle('player:command-for', async (_event, playerId, cmd, value) => {
   const id = String(playerId || '');
   if (!id) throw new Error('播放器未打开');
+  // 显示视频窗口 from the clip editor must actually bring the video forward,
+  // even when the editor is currently floating above a topmost player.
+  if (cmd === 'focus') {
+    const clip = clipWindows.get(id);
+    if (clip && !clip.isDestroyed()) clip.setAlwaysOnTop(false);
+  }
   return engineCall('player.command', { playerId: id, cmd, value });
 });
 ipcMain.handle('player:status', async (event) => {
