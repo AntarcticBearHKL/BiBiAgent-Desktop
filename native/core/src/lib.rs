@@ -9,8 +9,8 @@
 //! ## 养鱼 (fish) engine
 //!
 //! [`fish::FishEngine`] is the SQLite-backed watch engine; [`fishwatch`] is the
-//! per-video step plan (metadata / subtitle / outline / comments / ASR /
-//! frames); [`models_dl`] downloads the Whisper models. The engine is opened
+//! per-video step plan (metadata / subtitle / outline / comments / frames).
+//! The engine is opened
 //! once with [`fish::FishEngine::open`] (or `open_at` for an explicit path),
 //! fed with [`fish::FishEngine::enqueue`], started with
 //! [`fish::FishEngine::start`] and parked with [`fish::FishEngine::pause`].
@@ -30,7 +30,6 @@ pub mod feed_stats;
 pub mod fish;
 pub mod fishwatch;
 pub mod knowledge;
-pub mod models_dl;
 pub mod paths;
 pub mod settings;
 pub mod theme;
@@ -38,8 +37,8 @@ pub mod wbi;
 pub mod workspace;
 
 // ---- 养鱼 (fish) -----------------------------------------------------------
-// The watch plan (metadata / subtitle / outline / comments / ASR / frames),
-// the Whisper model downloader and the SQLite-backed engine. None of these
+// The watch plan (metadata / subtitle / outline / comments / frames) and the
+// SQLite-backed engine. None of these
 // touch Slint; the only UI-adjacent call is `player::tag_here` /
 // `player::note_fish_step`, which the shim below turns into no-ops.
 

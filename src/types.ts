@@ -86,15 +86,7 @@ export interface Settings {
   fish_step_subtitle: boolean;
   fish_step_outline: boolean;
   fish_step_comments: boolean;
-  fish_step_asr: boolean;
   fish_step_frames: boolean;
-  fish_asr_enabled: boolean;
-  fish_asr_engine: string;
-  fish_asr_device: string;
-  fish_asr_model: string;
-  fish_asr_threads: number;
-  fish_asr_model_dir: string;
-  fish_model_mirror: string;
   fish_vision_detail: string;
   fish_frame_interval_s: number;
   pgc_sorts: Record<string, string>;

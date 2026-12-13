@@ -1382,7 +1382,7 @@ ipcMain.handle('engine:call', async (event, method, params) => {
     const scoped = entry && params && typeof params === 'object'
       ? { ...params, playerId: entry.playerId }
       : params;
-    // The tool tester may legitimately run ASR for half an hour; every other
+    // The tool tester may legitimately run vision on a long video; every other
     // call keeps the short default.
     const timeout = method === 'fish.tool.run' ? 2_000_000 : 120000;
     return { ok: true, data: await engineCall(method, scoped, timeout) };

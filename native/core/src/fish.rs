@@ -2,8 +2,8 @@
 //!
 //! The engine walks the home feed and runs an auditable **watch plan** per
 //! video (see `fishwatch`): metadata, official subtitle/outline, top comments
-//! and danmaku peaks, optional local Whisper transcription, optional sampled
-//! frames observed by DeepSeek vision. It then asks DeepSeek for a verdict and
+//! and danmaku peaks, optional sampled frames observed by DeepSeek vision. It
+//! then asks DeepSeek for a verdict and
 //! stores both the verdict and its evidence in an embedded SQLite database
 //! (`fish.db`, next to `settings.json`).
 //!
@@ -13,10 +13,6 @@
 //!   `skipped(reason)` and the evidence line says so; it never silently
 //!   disappears. Tiers (T0–T4) are presets of steps; the owner may edit each
 //!   switch, which becomes 自定义.
-//! * **A conversation with the player.** ASR polls an atomic playback flag and
-//!   waits while any player is playing or buffering (`fish asr paused
-//!   reason=playback` → `fish asr resumed waited_ms=…`). Audio for the fish has
-//!   its own cache (`cache/fishaudio`, 2 GB LRU), separate from playback.
 //! * **Never invent numbers.** Token counts come from DeepSeek's `usage`
 //!   block (vision batches included); coverage is *timed seconds covered*, not
 //!   characters.
@@ -63,8 +59,8 @@ use crate::fishwatch::poster;
 use crate::fishwatch::steps::StepId;
 use crate::fishwatch::transcript::ConclusionGate;
 use crate::fishwatch::{
-    AsrOptions, DeepseekOptions, Gathered, Meta, ProgressHook, StepProgress, StepSelection,
-    VisionOptions, WatchConfig, WatchCtx, WatchRun,
+    DeepseekOptions, Gathered, Meta, ProgressHook, StepProgress, StepSelection, VisionOptions,
+    WatchConfig, WatchCtx, WatchRun,
 };
 use crate::settings::{self, Settings};
 
@@ -737,7 +733,7 @@ fn apply_favorite_change(
 
 
 
-/// One live step row (metadata / subtitle / outline / comments / ASR / frames).
+/// One live step row (metadata / subtitle / outline / comments / frames).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct FishStepView {
     pub id: String,
@@ -763,7 +759,7 @@ pub struct FishProgressView {
     pub total: usize,
     /// `running` | `done` | `cancelled` | `error`.
     pub state: String,
-    /// One line for the running step (`ASR 3/8 段`) or the final summary.
+    /// One line for the running step (`画面 3/8 张`) or the final summary.
     pub note: String,
     pub steps: Vec<FishStepView>,
     /// Index into `steps` while one step is in flight.
@@ -969,7 +965,7 @@ impl Default for FishStats {
 pub type SnapshotHook = Arc<dyn Fn(FishSnapshot) + Send + Sync>;
 
 /// Push-style per-step callback (metadata / subtitle / outline / comments /
-/// ASR / frames). Fired on the engine worker thread; the snapshot's `progress`
+/// frames). Fired on the engine worker thread; the snapshot's `progress`
 /// field carries the same data for polling UIs.
 pub type StepHook = Arc<dyn Fn(FishProgressView) + Send + Sync>;
 
@@ -999,7 +995,7 @@ struct EngineConfig {
     /// feeds it the next random unwatched video.
     autofill: bool,
     endpoint: String,
-    /// 看片力度 + ASR/视觉参数，passed to `fishwatch` unchanged.
+    /// 看片力度 + 视觉参数，passed to `fishwatch` unchanged.
     watch: WatchConfig,
 }
 
@@ -1054,28 +1050,15 @@ fn watch_config_from_settings(
             subtitle: settings.fish_step_subtitle,
             outline: settings.fish_step_outline,
             comments: settings.fish_step_comments,
-            asr: settings.fish_step_asr,
             frames: settings.fish_step_frames,
         }
     };
     if selection.is_empty() {
         selection = StepSelection::for_tier(1);
     }
-    let model_dir = if settings.fish_asr_model_dir.trim().is_empty() {
-        crate::paths::root().join("models/whisper")
-    } else {
-        PathBuf::from(settings.fish_asr_model_dir.trim())
-    };
     WatchConfig {
         selection,
         online: false,
-        asr: AsrOptions {
-            enabled: settings.fish_asr_enabled,
-            engine: settings::normalise_fish_asr_engine(&settings.fish_asr_engine),
-            device: settings::normalise_fish_asr_device(&settings.fish_asr_device),
-            model: settings::normalise_fish_asr_model(&settings.fish_asr_model),
-            threads: settings::normalise_fish_asr_threads(settings.fish_asr_threads),
-        },
         vision: VisionOptions {
             detail: settings::normalise_fish_vision_detail(&settings.fish_vision_detail),
             interval_s: settings::normalise_fish_frame_interval(settings.fish_frame_interval_s)
@@ -1087,8 +1070,6 @@ fn watch_config_from_settings(
             model: model.to_string(),
             endpoint: endpoint.to_string(),
         },
-        model_dir,
-        audio_dir: crate::paths::root().join("cache/fishaudio"),
         work_dir: std::env::temp_dir().join("o11a1-fishwatch"),
         ffmpeg: {
             let candidate = crate::paths::ffmpeg_dir().join(if cfg!(windows) {
@@ -1245,7 +1226,7 @@ fn tool_preview(id: StepId, gathered: &Gathered) -> String {
             },
             clip(&gathered.meta.desc, 900)
         ),
-        StepId::Subtitle | StepId::Asr => {
+        StepId::Subtitle => {
             let source = if gathered.transcript_source.trim().is_empty() {
                 "未知来源"
             } else {
@@ -1662,7 +1643,7 @@ pub struct FishEngine {
     /// Set by [`FishEngine::pause`]: finish the current video, take no new one.
     /// [`FishEngine::pause_now`] additionally sets `cancel_current`.
     stop_requested: AtomicBool,
-    /// Cooperative cancellation for the current run (ASR child, vision batch,
+    /// Cooperative cancellation for the current run (vision batch,
     /// DeepSeek request, between watch steps). Shared with `WatchCtx`.
     cancel_current: Arc<AtomicBool>,
     /// Desired worker generation. Bumped by `start`/`stop`; a worker whose
@@ -2736,7 +2717,7 @@ impl FishEngine {
     }
 
     /// Pause **now**: the current watch run is cancelled at the next step /
-    /// ASR chunk / vision batch / DeepSeek poll, its queue row goes back to
+    /// vision batch / DeepSeek poll, its queue row goes back to
     /// `pending`, and the worker waits for `start`. Safe when no worker exists.
     pub fn pause_now(&self) {
         self.cancel_current.store(true, Ordering::SeqCst);
@@ -6011,14 +5992,7 @@ impl FishEngine {
         let signals = self.signals.lock().ok().and_then(|slot| slot.clone());
         let (materials, mut evidence) = match signals {
             Some(Signals::Live(session)) => {
-                let mut watch = config.watch_config(true);
-                // A video without official subtitles must still get a transcript:
-                // the ASR step runs after subtitles and skips itself when the
-                // subtitle step already filled `gathered.transcript`.
-                if base.transcript.trim().is_empty() {
-                    watch.selection.asr = true;
-                    watch.asr.enabled = true;
-                }
+                let watch = config.watch_config(true);
                 let mut ctx = WatchCtx::new(watch, meta_of(&base))
                     .with_session(session)
                     .with_gate(self.conclusion_gate.clone())
@@ -7133,17 +7107,12 @@ impl FishEngine {
                     .collect()
             })
             .unwrap_or_default();
-        let force_asr = args
-            .get("asr")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
         let value = runtime().block_on(self.video_keywords(
             session.clone(),
             &bvid,
             interval_s,
             include_text,
             focus,
-            force_asr,
         ))?;
         let segments = value
             .get("segments")
@@ -10297,59 +10266,20 @@ impl FishEngine {
         Ok(facts)
     }
 
-    /// Transcribe a video with the local ASR engine when it has no official
-    /// subtitles. The tiny faster-whisper model is downloaded once if needed.
-    async fn asr_transcript(
+    /// Read the video as pictures: sample frames into contact sheets and ask
+    /// DeepSeek vision for timestamped facts. This is the only fallback when a
+    /// video has no official subtitles; audio is never transcribed.
+    async fn vision_transcript(
         &self,
         session: &Arc<Session>,
         opened: &OpenedVideo,
+        interval_s: u64,
     ) -> Result<(Vec<crate::fishwatch::transcript::Segment>, String)> {
         let settings = settings::load();
         let config = self.config()?;
         let mut watch =
             watch_config_from_settings(&settings, &config.key, &config.model, &config.endpoint);
         watch.online = true;
-        watch.selection = StepSelection::only(StepId::Asr);
-        watch.asr.enabled = true;
-        // A video's transcript does not change between calls; keep it beside
-        // the cached audio so changing focus does not re-run the model.
-        let cache = watch.audio_dir.join(format!(
-            "{}-{}.asr-{}.json",
-            opened.bvid, opened.cid, watch.asr.model
-        ));
-        if let Ok(text) = std::fs::read_to_string(&cache) {
-            if let Ok(segments) =
-                serde_json::from_str::<Vec<crate::fishwatch::transcript::Segment>>(&text)
-            {
-                if !segments.is_empty() {
-                    return Ok((segments, String::new()));
-                }
-            }
-        }
-        if !crate::fishwatch::asr::model_ready(&watch) {
-            let Some(spec) = crate::fishwatch::asr::spec_for(&watch) else {
-                return Ok((Vec::new(), "ASR 模型档位不可用".to_string()));
-            };
-            let root = watch.model_dir.clone();
-            crate::debug_log(&format!("asr model download start model={}", spec.id));
-            let downloaded = tokio::task::spawn_blocking(move || {
-                let mut progress = |_progress| {};
-                crate::fishwatch::asr::models::download(&root, spec, &mut progress)
-            })
-            .await;
-            match downloaded {
-                Ok(Ok(())) => crate::debug_log("asr model download ok"),
-                Ok(Err(error)) => {
-                    return Ok((Vec::new(), format!("ASR 模型下载失败：{error:#}")));
-                }
-                Err(error) => {
-                    return Ok((Vec::new(), format!("ASR 模型下载任务失败：{error}")));
-                }
-            }
-        }
-        if !crate::fishwatch::asr::model_ready(&watch) {
-            return Ok((Vec::new(), "ASR 模型未就绪".to_string()));
-        }
         let meta = Meta {
             bvid: opened.bvid.clone(),
             cid: opened.cid,
@@ -10364,40 +10294,88 @@ impl FishEngine {
             tname: opened.tname.clone(),
             desc: opened.desc.clone(),
         };
-        let ctx = WatchCtx::new(watch, meta).with_session(session.clone());
-        let outcome = WatchRun::new(ctx).execute().await;
-        let note = outcome
-            .evidence
-            .steps
-            .iter()
-            .find(|step| step.id == "asr")
-            .map(|step| {
-                let reason = step.reason.trim();
-                let reason = reason.strip_prefix("asr_failed:").unwrap_or(reason).trim();
-                if step.state == "ok" && reason.is_empty() {
-                    String::new()
-                } else if reason.is_empty() {
-                    step.state.clone()
-                } else if step.state == "skipped" {
-                    reason.to_string()
-                } else {
-                    format!("{}：{}", step.state, reason)
+        let cancel = Arc::new(AtomicBool::new(false));
+        let built = match lab::build_with_meta(
+            &watch,
+            session,
+            meta,
+            interval_s,
+            None,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(built) => built,
+            Err(error) => return Ok((Vec::new(), format!("{error:#}"))),
+        };
+        let observed = lab::observe_standalone(
+            &watch,
+            &built,
+            "画面内容、屏幕文字、人物、动作、场景、图表和关键信息",
+            None,
+            cancel,
+        )
+        .await;
+        let observed = match observed {
+            Ok(observed) => observed,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&built.dir);
+                return Ok((Vec::new(), format!("{error:#}")));
+            }
+        };
+        let mut segments = Vec::new();
+        for sheet in &observed.sheets {
+            for (index, tile) in sheet.observation.tiles.iter().enumerate() {
+                let at = sheet.times.get(index).copied().unwrap_or(sheet.from_s);
+                let mut text = String::new();
+                for part in [
+                    tile.scene.trim(),
+                    tile.action.trim(),
+                    tile.details.trim(),
+                ] {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(part);
                 }
-            })
-            .unwrap_or_default();
-        let segments = outcome.gathered.transcript_segments;
-        if !segments.is_empty() {
-            if let Ok(json) = serde_json::to_vec(&segments) {
-                let _ = std::fs::write(&cache, json);
+                if !tile.onscreen_text.is_empty() {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&tile.onscreen_text.join(" "));
+                }
+                if !text.is_empty() {
+                    segments.push(crate::fishwatch::transcript::Segment {
+                        start_s: at as f64,
+                        end_s: (at + built.interval_s) as f64,
+                        text,
+                    });
+                }
+            }
+            if sheet.observation.tiles.is_empty() && !sheet.observation.summary.trim().is_empty() {
+                segments.push(crate::fishwatch::transcript::Segment {
+                    start_s: sheet.from_s as f64,
+                    end_s: sheet.to_s as f64,
+                    text: sheet.observation.summary.trim().to_string(),
+                });
             }
         }
+        let note = format!(
+            "画面观察：{} 张拼图 / {} 帧 / {:.1}s",
+            built.sheets.len(),
+            built.frame_count,
+            observed.elapsed_ms as f64 / 1_000.0
+        );
+        let _ = std::fs::remove_dir_all(&built.dir);
         Ok((segments, note))
     }
 
     /// Extract keywords for every fixed interval of a video. Official
-    /// subtitles are preferred; when there are none the local ASR engine
-    /// transcribes the audio, and only a genuinely silent/failed video returns
-    /// `source: "none"`.
+    /// subtitles are preferred; when there are none the video is watched as
+    /// sampled frames and read by DeepSeek vision.
     pub async fn video_keywords(
         &self,
         session: Arc<Session>,
@@ -10405,7 +10383,6 @@ impl FishEngine {
         interval_s: u64,
         include_text: bool,
         focus: Vec<String>,
-        force_asr: bool,
     ) -> Result<serde_json::Value> {
         let bvid = bvid.trim();
         if bvid.is_empty() {
@@ -10429,19 +10406,14 @@ impl FishEngine {
         let mut cues = opened.cues.clone();
         let mut source = "official";
         let mut note = String::new();
-        if force_asr || cues.is_empty() {
-            let (segments, asr_note) = self.asr_transcript(&session, &opened).await?;
+        if cues.is_empty() {
+            let (segments, vision_note) =
+                self.vision_transcript(&session, &opened, interval).await?;
             if segments.is_empty() {
-                let note = if asr_note.trim().is_empty() {
-                    if opened.cues.is_empty() {
-                        "没有官方字幕，ASR 也没有生成转写。".to_string()
-                    } else {
-                        "ASR 没有生成转写。".to_string()
-                    }
-                } else if opened.cues.is_empty() {
-                    format!("没有官方字幕；ASR 未生成转写：{asr_note}")
+                let note = if vision_note.trim().is_empty() {
+                    "没有官方字幕，画面观察也没有生成可用文本。".to_string()
                 } else {
-                    format!("ASR 未生成转写：{asr_note}")
+                    format!("没有官方字幕；画面观察失败：{vision_note}")
                 };
                 return Ok(serde_json::json!({
                     "bvid": opened.bvid,
@@ -10455,8 +10427,8 @@ impl FishEngine {
                 }));
             }
             cues = segments;
-            source = "asr";
-            note = asr_note;
+            source = "vision";
+            note = vision_note;
         }
         let windows = crate::fishwatch::keywords::build_windows(&cues, opened.duration_s, interval);
         if windows.is_empty() {
@@ -10761,7 +10733,7 @@ impl FishEngine {
 
     /// Merge one watch-step event into the checklist. The snapshot and the
     /// step hook both see the same value; `publish` is throttled because a long
-    /// ASR run emits a note per chunk.
+    /// vision run emits a note per sheet.
     fn apply_watch_progress(&self, event: StepProgress) {
         // A stopping worker can still deliver one last step event; it must not
         // turn the cancelled checklist back into "running".
@@ -11385,7 +11357,7 @@ fn stub_evidence() -> Evidence {
 
 /// True while any player window is playing or buffering. Updated on the UI
 /// thread by a small timer in `main.rs` (the player state is `Rc<RefCell<…>>`,
-/// not shareable), and polled by the ASR step, which waits instead of competing
+/// not shareable), and polled by the frames step, which waits instead of competing
 /// for the GPU with playback.
 static PLAYBACK_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -11777,11 +11749,7 @@ fn build_prompt(materials: &Materials, instruction: &str) -> (String, String) {
     }
 
     if !materials.transcript.trim().is_empty() {
-        if materials.transcript_source == "asr" {
-            out.push_str("\n## 语音转写（ASR，可能有专名错误）\n");
-        } else {
-            out.push_str("\n## AI 字幕\n");
-        }
+        out.push_str("\n## AI 字幕\n");
         out.push_str(&clip_transcript(&materials.transcript));
         out.push('\n');
     }
@@ -12252,7 +12220,7 @@ fn format_video_report(
     if units.is_empty() {
         if !has_time_anchor {
             out.push_str("没有官方字幕、弹幕高能片段或带时间点的评论，无法按讲解逻辑可靠分段。\n");
-            out.push_str("下面只有基于标题、简介和评论的整体判断；要真正分段需要语音转写或画面分析。\n");
+            out.push_str("下面只有基于标题、简介和评论的整体判断；要真正分段需要画面分析。\n");
         } else {
             out.push_str("模型没有给出可用的分段。\n");
         }
@@ -14233,7 +14201,7 @@ mod tests {
                 "INSERT INTO verdicts (bvid, at, model, prompt_hash, score, verdict, one_line, \
                  channels, coverage, steps_json) \
                  VALUES ('BV1SAME', ?1, 'deepseek-flash', 'h2', 9, '看', '升级后的结论', \
-                 'meta,subtitle,asr', 0.9, '[]')",
+                 'meta,subtitle', 0.9, '[]')",
                 params![at],
             )
             .expect("second verdict");
@@ -15034,9 +15002,9 @@ mod tests {
     /// One real tier run through the whole engine (watch plan → DeepSeek →
     /// `fish.db`), with the evidence row read back.
     ///
-    /// `BILI_FISH_BVID`, `BILI_FISH_TIER` (0–4), `BILI_FISH_ASR=1`,
-    /// `BILI_FISH_FRAMES=1`; the key comes from `DEEPSEEK_API_KEY` or
-    /// `settings.json` (read only, never written).
+    /// `BILI_FISH_BVID`, `BILI_FISH_TIER` (0–4), `BILI_FISH_FRAMES=1`;
+    /// the key comes from `DEEPSEEK_API_KEY` or `settings.json` (read only,
+    /// never written).
     #[test]
     #[ignore = "hits Bilibili + DeepSeek; needs a login token and a key"]
     fn live_watch_tier() {
@@ -15057,12 +15025,9 @@ mod tests {
         let mut watch = watch_config_from_settings(&prefs, &key, "deepseek-v4.1-flash", OPENCODE_GO_URL);
         watch.online = true;
         watch.selection = StepSelection::for_tier(tier);
-        watch.asr.enabled = std::env::var("BILI_FISH_ASR").as_deref() == Ok("1");
         if std::env::var("BILI_FISH_FRAMES").as_deref() == Ok("1") {
             watch.selection.frames = true;
         }
-        watch.model_dir = crate::paths::root().join("models/whisper");
-        watch.audio_dir = crate::paths::root().join("cache/fishaudio");
         let selected = watch
             .selection
             .ids()
@@ -15070,8 +15035,8 @@ mod tests {
             .map(|id| id.as_str())
             .collect::<Vec<_>>();
         eprintln!(
-            "tier={tier} selected={selected:?} asr_enabled={} frames={} bvid={bvid}",
-            watch.asr.enabled, watch.selection.frames
+            "tier={tier} selected={selected:?} frames={} bvid={bvid}",
+            watch.selection.frames
         );
 
         let path = if std::env::var("BILI_FISH_DB").as_deref() == Ok("real") {

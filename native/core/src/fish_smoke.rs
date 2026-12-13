@@ -66,7 +66,7 @@ fn engine_opens_writes_and_reads_without_slint_or_network() {
     assert_eq!(engine.snapshot().queued, 0);
     assert!(engine.cleared_at() > 0);
 
-    // The Settings -> WatchConfig hand-off the UI needs for the ASR panel.
+    // The Settings -> WatchConfig hand-off the UI needs for the watch panel.
     let watch = crate::fish::watch_config(&crate::settings::load());
     assert!(watch.selection.meta);
 

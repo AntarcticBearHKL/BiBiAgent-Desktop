@@ -14,7 +14,6 @@
 
 pub mod agent;
 pub mod agent_tools;
-pub mod asr;
 pub mod comments;
 // The tool surface lives beside the steps it describes: the UI catalog can
 // never drift from the engine's actual step list.
@@ -58,7 +57,6 @@ pub struct StepSelection {
     pub subtitle: bool,
     pub outline: bool,
     pub comments: bool,
-    pub asr: bool,
     pub frames: bool,
 }
 
@@ -93,13 +91,11 @@ impl StepSelection {
             3 => StepSelection {
                 meta: true,
                 comments: true,
-                asr: true,
                 ..StepSelection::none()
             },
             4 => StepSelection {
                 meta: true,
                 comments: true,
-                asr: true,
                 frames: true,
                 ..StepSelection::none()
             },
@@ -113,7 +109,6 @@ impl StepSelection {
             subtitle: false,
             outline: false,
             comments: false,
-            asr: false,
             frames: false,
         }
     }
@@ -127,7 +122,6 @@ impl StepSelection {
             StepId::Subtitle => selection.subtitle = true,
             StepId::Outline => selection.outline = true,
             StepId::Comments => selection.comments = true,
-            StepId::Asr => selection.asr = true,
             StepId::Frames => selection.frames = true,
         }
         selection
@@ -145,7 +139,6 @@ impl StepSelection {
             StepId::Subtitle => self.subtitle,
             StepId::Outline => self.outline,
             StepId::Comments => self.comments,
-            StepId::Asr => self.asr,
             StepId::Frames => self.frames,
         }
     }
@@ -157,14 +150,12 @@ impl StepSelection {
             StepId::Subtitle => self.subtitle = on,
             StepId::Outline => self.outline = on,
             StepId::Comments => self.comments = on,
-            StepId::Asr => self.asr = on,
             StepId::Frames => self.frames = on,
         }
     }
 
     /// Step ids in execution order. Meta first because every other step reads
-    /// `aid`/`cid` from it; ASR last in the text tiers because it is the slow
-    /// one; frames after that.
+    /// `aid`/`cid` from it; frames last because it is the slow one.
     pub fn ids(&self) -> Vec<StepId> {
         StepId::ALL.into_iter().filter(|id| self.get(*id)).collect()
     }
@@ -179,30 +170,6 @@ impl StepSelection {
 // ---------------------------------------------------------------------------
 // Configuration (built by fish.rs from settings.json)
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AsrOptions {
-    pub enabled: bool,
-    /// `auto` | `faster-whisper` | `whisper.cpp`.
-    pub engine: String,
-    /// `gpu` | `cpu`.
-    pub device: String,
-    /// `small` | `turbo` | `medium`.
-    pub model: String,
-    pub threads: u32,
-}
-
-impl Default for AsrOptions {
-    fn default() -> Self {
-        AsrOptions {
-            enabled: false,
-            engine: "auto".to_string(),
-            device: "gpu".to_string(),
-            model: "small".to_string(),
-            threads: 4,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VisionOptions {
@@ -249,11 +216,8 @@ impl Default for DeepseekOptions {
 pub struct WatchConfig {
     pub selection: StepSelection,
     pub online: bool,
-    pub asr: AsrOptions,
     pub vision: VisionOptions,
     pub deepseek: DeepseekOptions,
-    pub model_dir: PathBuf,
-    pub audio_dir: PathBuf,
     pub work_dir: PathBuf,
     pub ffmpeg: String,
 }
@@ -263,11 +227,8 @@ impl Default for WatchConfig {
         WatchConfig {
             selection: StepSelection::default(),
             online: false,
-            asr: AsrOptions::default(),
             vision: VisionOptions::default(),
             deepseek: DeepseekOptions::default(),
-            model_dir: crate::paths::root().join("models/whisper"),
-            audio_dir: crate::paths::root().join("cache/fishaudio"),
             work_dir: std::env::temp_dir().join("o11a1-fishwatch"),
             ffmpeg: "ffmpeg".to_string(),
         }
@@ -335,14 +296,15 @@ pub struct WatchCtx {
     pub session: Option<Arc<Session>>,
     pub http: reqwest::Client,
     pub conclusion_gate: Arc<ConclusionGate>,
-    /// True while any player is playing/buffering. ASR polls this and waits.
+    /// True while any player is playing/buffering. Vision waits before using
+    /// the GPU, so watching a video does not stutter.
     pub playback_gate: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Live step updates for the UI. `None` for tests and headless runs.
     pub progress: Option<ProgressHook>,
     /// Set while one step is running, so `note()` can label its updates.
     pub current: Option<(StepId, usize, usize)>,
     /// Cooperative cancellation from the engine. Checked before each step and
-    /// between ASR chunks / vision batches; a cancelled run keeps its queue row.
+    /// between vision batches; a cancelled run keeps its queue row.
     pub cancel: Option<Arc<AtomicBool>>,
     pub gathered: Gathered,
 }
@@ -402,7 +364,7 @@ impl WatchCtx {
             .unwrap_or(false)
     }
 
-    /// Live detail for the currently running step (`ASR 3/8 段`). No-op when
+    /// Live detail for the currently running step (`画面 3/8 张`). No-op when
     /// there is no progress hook, so headless runs pay nothing.
     pub fn note(&self, detail: impl Into<String>) {
         let (Some(hook), Some((step, index, total))) = (&self.progress, self.current) else {
@@ -456,8 +418,7 @@ impl WatchPlan {
     }
 
     /// Ceiling for the whole run: every step's own timeout plus a small margin
-    /// for persistence. ASR and frames make this much larger than the old
-    /// fixed 75 s, which is the point.
+    /// for persistence. Frames make this much larger than the old fixed 75 s, which is the point.
     pub fn timeout(&self) -> Duration {
         let total: u64 = self.steps.iter().map(|step| step.timeout().as_secs()).sum();
         Duration::from_secs(total.saturating_add(30))
@@ -482,7 +443,6 @@ fn make_step(id: StepId, config: &WatchConfig) -> Box<dyn Step> {
         StepId::Subtitle => Box::new(transcript::SubtitleStep),
         StepId::Outline => Box::new(transcript::OutlineStep),
         StepId::Comments => Box::new(comments::CommentsStep),
-        StepId::Asr => Box::new(asr::AsrStep::new(config)),
         StepId::Frames => Box::new(frames::FramesStep::new(config)),
     }
 }
@@ -691,13 +651,6 @@ fn step_arguments(id: StepId, meta: &Meta, config: &WatchConfig) -> String {
             "cid": meta.cid,
             "sort": "likes",
         }),
-        StepId::Asr => serde_json::json!({
-            "tool": "asr",
-            "bvid": meta.bvid,
-            "cid": meta.cid,
-            "model": config.asr.model,
-            "device": config.asr.device,
-        }),
         StepId::Frames => serde_json::json!({
             "tool": "frames",
             "bvid": meta.bvid,
@@ -739,7 +692,7 @@ fn step_output(id: StepId, gathered: &Gathered, report: &StepReport) -> String {
             "tname": meta.tname,
             "desc": clip_text(&meta.desc, 500),
         }),
-        StepId::Subtitle | StepId::Asr => serde_json::json!({
+        StepId::Subtitle => serde_json::json!({
             "source": if gathered.transcript_source.is_empty() {
                 "unknown"
             } else {
@@ -868,7 +821,7 @@ impl WatchRun {
         let mut index = 0usize;
 
         // Pre-flight skips are part of the run's story: the panel must show
-        // "ASR 未下载", not a shorter list of six steps.
+        // "画面未取到", not a shorter list of five steps.
         for report in self.plan.pre_skips.clone() {
             index += 1;
             reports.push(report.clone());
@@ -1058,10 +1011,6 @@ mod tests {
             parsed.get("comment_count").and_then(|value| value.as_u64()),
             Some(0)
         );
-
-        let skipped = StepReport::skipped(StepId::Asr, "未下载模型");
-        let output = step_output(StepId::Asr, &gathered, &skipped);
-        assert!(output.contains("未下载模型"));
     }
 
     #[test]
@@ -1074,17 +1023,17 @@ mod tests {
     #[test]
     fn tiers_match_the_design_table() {
         let t0 = StepSelection::for_tier(0);
-        assert!(t0.meta && !t0.subtitle && !t0.outline && !t0.comments && !t0.asr && !t0.frames);
+        assert!(t0.meta && !t0.subtitle && !t0.outline && !t0.comments && !t0.frames);
         let t1 = StepSelection::for_tier(1);
         assert!(t1.meta && t1.subtitle && t1.comments);
-        assert!(!t1.outline && !t1.asr && !t1.frames);
+        assert!(!t1.outline && !t1.frames);
         let t2 = StepSelection::for_tier(2);
-        assert!(t2.outline && t2.subtitle && t2.comments && !t2.asr && !t2.frames);
+        assert!(t2.outline && t2.subtitle && t2.comments && !t2.frames);
         let t3 = StepSelection::for_tier(3);
-        assert!(t3.meta && t3.comments && t3.asr);
+        assert!(t3.meta && t3.comments);
         assert!(!t3.subtitle && !t3.outline && !t3.frames);
         let t4 = StepSelection::for_tier(4);
-        assert!(t4.asr && t4.frames && t4.comments && !t4.subtitle);
+        assert!(t4.frames && t4.comments && !t4.subtitle);
         for tier in 0..=4 {
             assert_eq!(StepSelection::for_tier(tier).tier(), Some(tier));
         }
@@ -1093,18 +1042,18 @@ mod tests {
     #[test]
     fn a_hand_edited_selection_reports_custom() {
         let mut selection = StepSelection::for_tier(1);
-        selection.asr = true;
-        assert_eq!(selection.tier(), None, "T1 + ASR is not a preset");
+        selection.frames = true;
+        assert_eq!(selection.tier(), None, "T1 + frames is not a preset");
         assert_eq!(
             selection.ids(),
             vec![
                 StepId::Meta,
                 StepId::Subtitle,
                 StepId::Comments,
-                StepId::Asr
+                StepId::Frames
             ]
         );
-        selection.set(StepId::Asr, false);
+        selection.set(StepId::Frames, false);
         assert_eq!(selection.tier(), Some(1));
     }
 
@@ -1125,9 +1074,9 @@ mod tests {
             ..WatchConfig::default()
         };
         let plan = WatchPlan::build(&config);
-        // meta still runs offline; comments/asr/frames are skipped with reasons.
+        // meta still runs offline; comments/frames are skipped with reasons.
         assert_eq!(plan.step_count(), 1);
-        assert_eq!(plan.skipped_count(), 3, "未登录 / asr / frames");
+        assert_eq!(plan.skipped_count(), 2, "未登录 / comments / frames");
         assert!(plan.timeout() >= Duration::from_secs(30));
     }
 
@@ -1193,11 +1142,10 @@ mod tests {
             .expect("runtime");
         let outcome = runtime.block_on(WatchRun::new(ctx).execute());
         let events = seen.lock().expect("progress lock").clone();
-        assert_eq!(events.len(), 4, "3 pre-skips + the cancelled meta step");
+        assert_eq!(events.len(), 3, "2 pre-skips + the cancelled meta step");
         assert!(events.iter().all(|event| event.state == "skipped"));
         assert!(events.iter().all(|event| event.detail.contains("已取消")
             || event.detail.contains("未登录")
-            || event.detail.contains("ASR")
             || event.detail.contains("视觉")));
         assert!(outcome.evidence.channels.is_empty());
     }

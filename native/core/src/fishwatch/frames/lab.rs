@@ -1327,7 +1327,7 @@ async fn ask_sheet(
         rows = sheet.rows,
     );
     let body = json!({
-        "model": VISION_MODEL,
+        "model": config.deepseek.model,
         "messages": [
             { "role": "system", "content": SYSTEM_OBSERVER },
             { "role": "user", "content": [
@@ -1344,8 +1344,9 @@ async fn ask_sheet(
         "stream": false,
     });
     let response = http
-        .post(VISION_URL)
+        .post(&config.deepseek.endpoint)
         .bearer_auth(config.deepseek.key.trim())
+        .header("x-opencode-session", "o11a1-vision")
         .json(&body)
         .send()
         .await
@@ -1392,8 +1393,6 @@ async fn ask_sheet(
     Ok((observation, tokens))
 }
 
-const VISION_URL: &str = "https://api.deepseek.com/chat/completions";
-const VISION_MODEL: &str = "deepseek-flash";
 const SYSTEM_OBSERVER: &str = "你是视频画面审片员。只描述截图拼图中能确认的事实，尽量读清屏幕上的文字和数字；不编造、不推断剧情、不评价好坏。严格输出 JSON 对象。";
 
 fn parse_observation(raw: &str, times: &[u64]) -> SheetObservation {

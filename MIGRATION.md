@@ -38,7 +38,7 @@
 | `native_player/overlay.rs` | 原生播放器窗口 | 视频全屏、悬浮工具条/侧栏、无顶栏、整窗拖动 |
 | `native_player/engine.rs` | `engine/player` | 解码/音频/插帧/增强/上屏 |
 | `core/src/danmaku.rs` | `engine/danmaku` | 解析/发送 |
-| `core/src/fishwatch` | `engine/fish` | ASR/步骤/模型 |
+| `core/src/fishwatch` | `engine/fish` | 步骤/画面 |
 
 ## 3. 阶段计划
 
@@ -67,7 +67,7 @@
 ### Phase 3 — 收口
 
 - 下载页 + ffmpeg 合流 + 托盘气泡。
-- 养鱼四页 + 模型下载/ASR/队列。
+- 养鱼四页 + 队列/画面。
 - 更新/安装器/签名/FFmpeg 许可。
 - 已知限制修复：DPI、IME、airspace、全屏控件。
 

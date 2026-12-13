@@ -25,17 +25,15 @@ pub enum StepId {
     Subtitle,
     Outline,
     Comments,
-    Asr,
     Frames,
 }
 
 impl StepId {
-    pub const ALL: [StepId; 6] = [
+    pub const ALL: [StepId; 5] = [
         StepId::Meta,
         StepId::Subtitle,
         StepId::Outline,
         StepId::Comments,
-        StepId::Asr,
         StepId::Frames,
     ];
 
@@ -45,7 +43,6 @@ impl StepId {
             StepId::Subtitle => "subtitle",
             StepId::Outline => "outline",
             StepId::Comments => "comments",
-            StepId::Asr => "asr",
             StepId::Frames => "frames",
         }
     }
@@ -56,7 +53,6 @@ impl StepId {
             StepId::Subtitle => "官方字幕",
             StepId::Outline => "AI 提纲",
             StepId::Comments => "热门评论",
-            StepId::Asr => "语音转写",
             StepId::Frames => "抽样画面",
         }
     }
@@ -94,7 +90,7 @@ pub struct StepOutput {
     pub bytes: u64,
     /// Model tokens the step spent (0 for every Bilibili-side step).
     pub tokens: u64,
-    /// Optional note that belongs in `coverage_note` (e.g. "ASR 专名需回查").
+    /// Optional note that belongs in `coverage_note` (e.g. "字幕只覆盖前半段").
     pub note: String,
     /// A step that ran but decided it could not produce material (missing
     /// engine/model, failed with a named reason). It is recorded as

@@ -1187,10 +1187,6 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .get("include_text")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let force_asr = params
-                .get("asr")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let focus: Vec<String> = match params.get("focus") {
                 Some(Value::String(text)) => vec![text.clone()],
                 Some(Value::Array(items)) => items
@@ -1207,7 +1203,6 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     interval_s,
                     include_text,
                     focus,
-                    force_asr,
                 )
                 .await
                 .map_err(e)?;
@@ -1738,11 +1733,6 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     "fish_autofill_source": settings.fish_autofill_source,
                     "fish_autofill_folder": settings.fish_autofill_folder,
                     "fish_tier": settings.fish_tier,
-                    "fish_asr_enabled": settings.fish_asr_enabled,
-                    "fish_asr_engine": settings.fish_asr_engine,
-                    "fish_asr_model": settings.fish_asr_model,
-                    "fish_asr_threads": settings.fish_asr_threads,
-                    "fish_model_mirror": settings.fish_model_mirror,
                     "fish_vision_detail": settings.fish_vision_detail,
                     "fish_frame_interval_s": settings.fish_frame_interval_s,
                     "deepseek_set": !settings.deepseek_key.trim().is_empty(),
@@ -1750,7 +1740,6 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     "step_subtitle": settings.fish_step_subtitle,
                     "step_outline": settings.fish_step_outline,
                     "step_comments": settings.fish_step_comments,
-                    "step_asr": settings.fish_step_asr,
                     "step_frames": settings.fish_step_frames,
                 }
             }))
@@ -2492,43 +2481,6 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let engine = fish_engine(app).await?;
             let count = engine.retry_errors().map_err(e)?;
             Ok(json!(count))
-        }
-        "fish.asr.status" => {
-            let settings = app.settings_snapshot().await;
-            let config = o11a1::fish::watch_config(&settings);
-            let text =
-                tokio::task::spawn_blocking(move || o11a1::fishwatch::asr::status_text(&config))
-                    .await
-                    .map_err(e)?;
-            Ok(json!(text))
-        }
-        "fish.models" => {
-            let settings = app.settings_snapshot().await;
-            let root = o11a1::models_dl::root_dir(&settings.fish_asr_model_dir);
-            let items = o11a1::models_dl::list(&root);
-            Ok(json!({
-                "root": root,
-                "items": items,
-                "running": o11a1::models_dl::running(),
-            }))
-        }
-        "fish.models.download" => {
-            let settings = app.settings_snapshot().await;
-            let name = text(&params, "name");
-            let root = o11a1::models_dl::root_dir(&settings.fish_asr_model_dir);
-            let mirror = o11a1::models_dl::Mirror::from_setting(&settings.fish_model_mirror);
-            std::thread::spawn(move || {
-                let cancel = Arc::new(AtomicBool::new(false));
-                let _ = o11a1::models_dl::download(&root, &name, mirror, cancel, &mut |_| {});
-            });
-            Ok(json!(null))
-        }
-        "fish.models.cancel" => Ok(json!(o11a1::models_dl::cancel())),
-        "fish.models.delete" => {
-            let settings = app.settings_snapshot().await;
-            let root = o11a1::models_dl::root_dir(&settings.fish_asr_model_dir);
-            let freed = o11a1::models_dl::delete(&root, &text(&params, "name")).map_err(e)?;
-            Ok(json!(freed))
         }
 
         // ---- player --------------------------------------------------------

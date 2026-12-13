@@ -1,7 +1,6 @@
 //! The read-only evidence bundle handed to the UI and stored in `verdicts`.
 //!
-//! This is the ONLY thing the UI needs to render "字幕 87% · 评论 20 条 · 未跑
-//! ASR · 4.2s · 3.1k tok" and its per-step detail. It is `Serialize` so the
+//! This is the ONLY thing the UI needs to render "字幕 87% · 评论 20 条 · 画面 40 张 · 4.2s · 3.1k tok" and its per-step detail. It is `Serialize` so the
 //! database keeps the same shape the panel reads.
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,7 @@ use crate::fishwatch::steps::StepReport;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct StepRecord {
-    /// `meta` / `subtitle` / `outline` / `comments` / `asr` / `frames` /
+    /// `meta` / `subtitle` / `outline` / `comments` / `frames` /
     /// `verdict` (the last one is appended by `fish.rs`, not a watch step).
     pub id: String,
     pub label: String,
@@ -97,21 +96,16 @@ impl Evidence {
     pub fn line(&self) -> String {
         if self.steps.is_empty() {
             // A verdict written before phase 1 has no evidence at all; the card
-            // says "未记录" instead of inventing "未跑 ASR".
+            // says "未记录" instead of inventing a channel.
             return String::new();
         }
         let mut parts: Vec<String> = Vec::new();
-        let asr_ok = self.step("asr").map_or(false, |step| step.state == "ok");
         let subtitle_ok = self
             .step("subtitle")
             .map_or(false, |step| step.state == "ok");
         if self.coverage > 0.0 {
-            if asr_ok && !subtitle_ok {
-                parts.push(format!("ASR {}%", self.coverage_percent()));
-            } else {
-                parts.push(format!("字幕 {}%", self.coverage_percent()));
-            }
-        } else if subtitle_ok || asr_ok {
+            parts.push(format!("字幕 {}%", self.coverage_percent()));
+        } else if subtitle_ok {
             parts.push("口播 0%".to_string());
         } else {
             parts.push("无口播".to_string());
@@ -120,9 +114,6 @@ impl Evidence {
             if comments.state == "ok" {
                 parts.push(format!("评论 {} 条", leading_number(&comments.detail)));
             }
-        }
-        if !asr_ok {
-            parts.push("未跑 ASR".to_string());
         }
         if let Some(frames) = self.step("frames") {
             if frames.state == "ok" {
@@ -242,33 +233,24 @@ mod tests {
                 step("meta", "元数据", "ok", "cid=1"),
                 step("subtitle", "官方字幕", "ok", "120 句 / 2148 字"),
                 step("comments", "热门评论", "ok", "20 条 · 弹幕峰值 3"),
-                StepRecord {
-                    id: "asr".to_string(),
-                    label: "语音转写".to_string(),
-                    state: "skipped".to_string(),
-                    reason: "ASR 未开启".to_string(),
-                    ..StepRecord::default()
-                },
             ],
         };
         assert_eq!(
             evidence.line(),
-            "字幕 87% · 评论 20 条 · 未跑 ASR · 4.2s · 3.1k tok"
+            "字幕 87% · 评论 20 条 · 4.2s · 3.1k tok"
         );
-        assert!(evidence
-            .detail()
-            .contains("语音转写 · skipped · ASR 未开启"));
+        assert!(evidence.detail().contains("官方字幕 · ok"));
     }
 
     #[test]
-    fn asr_and_frames_change_the_line_only_when_they_ran() {
+    fn frames_change_the_line_only_when_they_ran() {
         let mut evidence = Evidence {
-            channels: "meta,asr,frames,comments".to_string(),
+            channels: "meta,subtitle,frames,comments".to_string(),
             coverage: 0.93,
             cost_ms: 65_000,
             cost_tokens: 15_400,
             steps: vec![
-                step("asr", "语音转写", "ok", "640 句 / 12k 字"),
+                step("subtitle", "官方字幕", "ok", "640 句 / 12k 字"),
                 step("comments", "热门评论", "ok", "8 条 · 弹幕峰值 2"),
                 step("frames", "抽样画面", "ok", "40 张 · 5 批"),
             ],
@@ -276,7 +258,7 @@ mod tests {
         };
         assert_eq!(
             evidence.line(),
-            "ASR 93% · 评论 8 条 · 画面 40 帧 · 65.0s · 15.4k tok"
+            "字幕 93% · 评论 8 条 · 画面 40 帧 · 65.0s · 15.4k tok"
         );
         evidence.steps.retain(|step| step.id != "frames");
         assert!(!evidence.line().contains("画面"));

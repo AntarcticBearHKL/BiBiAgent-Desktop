@@ -3308,7 +3308,7 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .fish-recent-reasons span { position: relative; padding-left: 11px; font-size: 10.5px; line-height: 1.55; color: var(--text-faint); }
 .fish-recent-reasons span::before { content: ''; position: absolute; left: 1px; top: 0.65em; width: 3px; height: 3px; border-radius: 50%; background: var(--accent); opacity: 0.55; }
 .fish-settings { max-width: 860px; }
-.fish-asr { max-width: 900px; }
+
 
 /* ------------------------------------------------------------- fish lab */
 /* 试验台: a human-sized bench for the context tools, the fixed watch steps,

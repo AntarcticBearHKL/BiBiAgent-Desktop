@@ -407,31 +407,7 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub fish_step_comments: bool,
     #[serde(default)]
-    pub fish_step_asr: bool,
-    #[serde(default)]
     pub fish_step_frames: bool,
-    /// ASR 总开关。关闭时 T3/T4 的 asr 步骤记 `skipped(ASR 未开启)`，不下载音频。
-    #[serde(default)]
-    pub fish_asr_enabled: bool,
-    /// `auto` | `faster-whisper` | `whisper.cpp`。见 [`normalise_fish_asr_engine`]。
-    #[serde(default = "default_fish_asr_engine")]
-    pub fish_asr_engine: String,
-    /// `gpu` | `cpu`。见 [`normalise_fish_asr_device`]。
-    #[serde(default = "default_fish_asr_device")]
-    pub fish_asr_device: String,
-    /// 语音识别固定 tiny；旧值在加载时经 [`normalise_fish_asr_model`] 折回。
-    #[serde(default = "default_fish_asr_model")]
-    pub fish_asr_model: String,
-    /// whisper.cpp / faster-whisper 的线程数（`1..=FISH_ASR_THREADS_MAX`）。
-    #[serde(default = "default_fish_asr_threads")]
-    pub fish_asr_threads: u32,
-    /// 模型目录；空串 = 项目根下的 `models/whisper`。
-    #[serde(default)]
-    pub fish_asr_model_dir: String,
-    /// 模型下载源：`auto` | `official` | `mirror`。见 [`normalise_fish_model_mirror`]。
-    /// `auto` 先走官方，连续 3 次失败或 10 秒没有进度就切 hf-mirror。
-    #[serde(default = "default_fish_model_mirror")]
-    pub fish_model_mirror: String,
     /// DeepSeek 视觉的图片精度：`low`（先缩到 512×512，省 token）或 `original`。
     #[serde(default = "default_fish_vision_detail")]
     pub fish_vision_detail: String,
@@ -605,17 +581,6 @@ pub const FISH_SOURCES_ALL: u32 = FISH_SOURCE_HOME | FISH_SOURCE_FOLLOW | FISH_S
 pub const FISH_AUTOFILL_SOURCES: [&str; 2] = ["home", "favorites"];
 /// 看片力度里的「自定义」档位值；`0..=4` 是 T0–T4。
 pub const FISH_TIER_CUSTOM: u32 = 5;
-/// ASR 引擎的可选值。
-pub const FISH_ASR_ENGINES: [&str; 3] = ["auto", "faster-whisper", "whisper.cpp"];
-/// ASR 设备。
-pub const FISH_ASR_DEVICES: [&str; 2] = ["gpu", "cpu"];
-/// ASR 模型档位。tiny/base/small/medium 是 whisper.cpp 的 GGML 四档，
-/// turbo 只有 faster-whisper / GGML-large-v3-turbo 两套清单。
-pub const FISH_ASR_MODELS: [&str; 5] = ["tiny", "base", "small", "turbo", "medium"];
-/// 语音识别模型的下载源（`auto` = 先官方，不顺就切镜像）。
-pub const FISH_MODEL_MIRRORS: [&str; 3] = ["auto", "official", "mirror"];
-/// ASR 线程数上限（whisper.cpp 的 `-t`，faster-whisper 的 `cpu_threads`）。
-pub const FISH_ASR_THREADS_MAX: u32 = 16;
 /// DeepSeek 视觉的两种图片精度。
 pub const FISH_VISION_DETAILS: [&str; 2] = ["low", "original"];
 
@@ -1046,27 +1011,6 @@ pub fn default_fish_tier() -> u32 {
     1
 }
 
-pub fn default_fish_asr_engine() -> String {
-    "auto".to_string()
-}
-
-pub fn default_fish_asr_device() -> String {
-    "gpu".to_string()
-}
-
-pub fn default_fish_asr_model() -> String {
-    "tiny".to_string()
-}
-
-pub fn default_fish_asr_threads() -> u32 {
-    4
-}
-
-/// 模型下载源：`auto`（官方优先，失败切镜像）。
-pub fn default_fish_model_mirror() -> String {
-    "auto".to_string()
-}
-
 pub fn default_fish_vision_detail() -> String {
     "low".to_string()
 }
@@ -1095,57 +1039,12 @@ pub fn normalise_fish_tier(value: u32) -> u32 {
     }
 }
 
-pub fn normalise_fish_asr_engine(value: &str) -> String {
-    let trimmed = value.trim();
-    if FISH_ASR_ENGINES.contains(&trimmed) {
-        trimmed.to_string()
-    } else {
-        default_fish_asr_engine()
-    }
-}
-
-pub fn normalise_fish_asr_device(value: &str) -> String {
-    let trimmed = value.trim();
-    if FISH_ASR_DEVICES.contains(&trimmed) {
-        trimmed.to_string()
-    } else {
-        default_fish_asr_device()
-    }
-}
-
-/// 语音识别固定使用 tiny 模型：磁盘里旧的 `small` / `medium` 等值在加载时
-/// 统一折回 tiny，设置页也只提供 tiny 的模型下载。
-pub fn normalise_fish_asr_model(_value: &str) -> String {
-    default_fish_asr_model()
-}
-
-/// Threads: 0 means "unset" and falls back to the default; anything else is
-/// clamped into `1..=FISH_ASR_THREADS_MAX`.
-pub fn normalise_fish_asr_threads(value: u32) -> u32 {
-    if value == 0 {
-        default_fish_asr_threads()
-    } else {
-        value.clamp(1, FISH_ASR_THREADS_MAX)
-    }
-}
-
 pub fn normalise_fish_vision_detail(value: &str) -> String {
     let trimmed = value.trim();
     if FISH_VISION_DETAILS.contains(&trimmed) {
         trimmed.to_string()
     } else {
         default_fish_vision_detail()
-    }
-}
-
-/// 模型下载源：`auto` / `official` / `mirror`，其它值回落 `auto`（先官方，
-/// 不顺再切镜像），这样手改坏了也不会让下载直接失败。
-pub fn normalise_fish_model_mirror(value: &str) -> String {
-    let trimmed = value.trim();
-    if FISH_MODEL_MIRRORS.contains(&trimmed) {
-        trimmed.to_string()
-    } else {
-        default_fish_model_mirror()
     }
 }
 
@@ -1619,15 +1518,7 @@ impl Default for Settings {
             fish_step_subtitle: true,
             fish_step_outline: false,
             fish_step_comments: true,
-            fish_step_asr: false,
             fish_step_frames: false,
-            fish_asr_enabled: false,
-            fish_asr_engine: default_fish_asr_engine(),
-            fish_asr_device: default_fish_asr_device(),
-            fish_asr_model: default_fish_asr_model(),
-            fish_asr_threads: default_fish_asr_threads(),
-            fish_asr_model_dir: String::new(),
-            fish_model_mirror: default_fish_model_mirror(),
             fish_vision_detail: default_fish_vision_detail(),
             fish_frame_interval_s: default_fish_frame_interval(),
             pgc_sorts: BTreeMap::new(),
@@ -1777,15 +1668,7 @@ pub fn load() -> Settings {
         fish_step_subtitle: settings.fish_step_subtitle,
         fish_step_outline: settings.fish_step_outline,
         fish_step_comments: settings.fish_step_comments,
-        fish_step_asr: settings.fish_step_asr,
         fish_step_frames: settings.fish_step_frames,
-        fish_asr_enabled: settings.fish_asr_enabled,
-        fish_asr_engine: normalise_fish_asr_engine(&settings.fish_asr_engine),
-        fish_asr_device: normalise_fish_asr_device(&settings.fish_asr_device),
-        fish_asr_model: normalise_fish_asr_model(&settings.fish_asr_model),
-        fish_asr_threads: normalise_fish_asr_threads(settings.fish_asr_threads),
-        fish_asr_model_dir: settings.fish_asr_model_dir.trim().to_string(),
-        fish_model_mirror: normalise_fish_model_mirror(&settings.fish_model_mirror),
         fish_vision_detail: normalise_fish_vision_detail(&settings.fish_vision_detail),
         fish_frame_interval_s: normalise_fish_frame_interval(settings.fish_frame_interval_s),
         pgc_sorts: normalise_pgc_sorts(settings.pgc_sorts),
@@ -2968,7 +2851,6 @@ mod tests {
         assert!(defaults.fish_step_subtitle);
         assert!(defaults.fish_step_comments);
         assert!(!defaults.fish_step_outline);
-        assert!(!defaults.fish_step_asr);
         assert!(!defaults.fish_step_frames);
         for tier in 0..=FISH_TIER_CUSTOM {
             assert_eq!(normalise_fish_tier(tier), tier);
@@ -2998,75 +2880,16 @@ mod tests {
         assert_eq!(legacy.fish_autofill_folder, 0);
     }
 
-    #[test]
-    fn asr_settings_default_to_tiny_gpu_and_normalise() {
-        let defaults = Settings::default();
-        assert!(!defaults.fish_asr_enabled);
-        assert_eq!(defaults.fish_asr_engine, "auto");
-        assert_eq!(defaults.fish_asr_device, "gpu");
-        assert_eq!(defaults.fish_asr_model, "tiny");
-        assert_eq!(defaults.fish_asr_threads, 4);
-        assert_eq!(defaults.fish_vision_detail, "low");
-        assert_eq!(defaults.fish_frame_interval_s, 0);
-        assert_eq!(normalise_fish_frame_interval(0), 0);
-        assert_eq!(normalise_fish_frame_interval(1), 2);
-        assert_eq!(normalise_fish_frame_interval(30), 30);
-        assert_eq!(normalise_fish_frame_interval(9_999), 3_600);
-        for engine in FISH_ASR_ENGINES {
-            assert_eq!(normalise_fish_asr_engine(engine), engine);
-        }
-        for device in FISH_ASR_DEVICES {
-            assert_eq!(normalise_fish_asr_device(device), device);
-        }
-        // Only tiny is allowed: every other stored model folds back to it.
-        for model in FISH_ASR_MODELS {
-            assert_eq!(normalise_fish_asr_model(model), "tiny");
-        }
-        for detail in FISH_VISION_DETAILS {
-            assert_eq!(normalise_fish_vision_detail(detail), detail);
-        }
-        assert_eq!(normalise_fish_asr_engine("nope"), "auto");
-        assert_eq!(normalise_fish_asr_device("tpu"), "gpu");
-        assert_eq!(normalise_fish_asr_model("large"), "tiny");
-        assert_eq!(normalise_fish_vision_detail("high"), "low");
-        assert_eq!(normalise_fish_asr_threads(0), 4);
-        assert_eq!(normalise_fish_asr_threads(99), FISH_ASR_THREADS_MAX);
-    }
 
     #[test]
-    fn model_mirror_defaults_to_auto_and_normalises() {
-        assert_eq!(Settings::default().fish_model_mirror, "auto");
-        for value in FISH_MODEL_MIRRORS {
-            assert_eq!(normalise_fish_model_mirror(value), value);
-        }
-        for bad in ["", "huggingface", " auto ", "mirror ", "OFFICIAL"] {
-            let expected = if bad.trim() == "mirror" {
-                "mirror".to_string()
-            } else {
-                "auto".to_string()
-            };
-            assert_eq!(normalise_fish_model_mirror(bad), expected);
-        }
-        let legacy =
-            serde_json::from_str::<Settings>(r#"{ "page_size": 36 }"#).expect("legacy settings");
-        assert_eq!(legacy.fish_model_mirror, "auto");
-    }
-
-    #[test]
-    fn watch_and_asr_settings_survive_a_json_round_trip() -> Result<()> {
+    fn watch_settings_survive_a_json_round_trip() -> Result<()> {
         let settings = Settings {
             fish_tier: FISH_TIER_CUSTOM,
             fish_step_meta: true,
             fish_step_subtitle: false,
             fish_step_outline: true,
             fish_step_comments: true,
-            fish_step_asr: true,
             fish_step_frames: false,
-            fish_asr_enabled: true,
-            fish_asr_engine: "faster-whisper".to_string(),
-            fish_asr_device: "cpu".to_string(),
-            fish_asr_model: "tiny".to_string(),
-            fish_asr_threads: 8,
             fish_vision_detail: "original".to_string(),
             fish_frame_interval_s: 45,
             ..Settings::default()
@@ -3074,12 +2897,7 @@ mod tests {
         let encoded = serde_json::to_string(&settings)?;
         let decoded = serde_json::from_str::<Settings>(&encoded)?;
         assert_eq!(decoded.fish_tier, FISH_TIER_CUSTOM);
-        assert!(decoded.fish_step_asr);
         assert!(!decoded.fish_step_subtitle);
-        assert_eq!(decoded.fish_asr_engine, "faster-whisper");
-        assert_eq!(decoded.fish_asr_device, "cpu");
-        assert_eq!(decoded.fish_asr_model, "tiny");
-        assert_eq!(decoded.fish_asr_threads, 8);
         assert_eq!(decoded.fish_vision_detail, "original");
         assert_eq!(decoded.fish_frame_interval_s, 45);
         Ok(())

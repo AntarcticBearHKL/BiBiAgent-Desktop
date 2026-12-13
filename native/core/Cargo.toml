@@ -6,7 +6,7 @@ description = "O11A1 network/session core without Slint"
 
 [dependencies]
 anyhow = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "gzip", "brotli", "http2", "rustls-tls", "stream", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "gzip", "brotli", "http2", "rustls-tls", "stream"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 serde = { version = "1", features = ["derive"] }
@@ -18,9 +18,9 @@ flate2 = "1"
 regex = "1"
 hex = "0.4"
 percent-encoding = "2"
-# 养鱼 engine (`src/fish.rs`): embedded SQLite, streaming downloads for the
-# Whisper models and the sampled-frame image payloads. Versions mirror the root
-# Cargo.toml so the workspace resolves one copy of each.
+# 养鱼 engine (`src/fish.rs`): embedded SQLite and the sampled-frame image
+# payloads. Versions mirror the root Cargo.toml so the workspace resolves one
+# copy of each.
 rusqlite = { version = "0.32", features = ["bundled"] }
 futures = "0.3"
 base64 = "0.22"

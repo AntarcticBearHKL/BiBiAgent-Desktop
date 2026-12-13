@@ -36,7 +36,7 @@ pub fn tool_catalog() -> Vec<ToolSpec> {
             description: description(id),
             timeout_s: make_step(id, &config).timeout().as_secs(),
             kind: kind(id),
-            heavy: matches!(id, StepId::Asr | StepId::Frames),
+            heavy: matches!(id, StepId::Frames),
             needs_key: matches!(id, StepId::Frames),
         })
         .collect()
@@ -45,7 +45,6 @@ pub fn tool_catalog() -> Vec<ToolSpec> {
 fn kind(id: StepId) -> &'static str {
     match id {
         StepId::Meta | StepId::Subtitle | StepId::Outline | StepId::Comments => "bilibili",
-        StepId::Asr => "local",
         StepId::Frames => "deepseek-vision",
     }
 }
@@ -56,7 +55,6 @@ fn description(id: StepId) -> &'static str {
         StepId::Subtitle => "拉取 B 站官方 AI 字幕 / CC 字幕，返回文本、来源和覆盖率。",
         StepId::Outline => "调用 conclusion/get 生成 AI 提纲；只走 B 站接口，不消耗 DeepSeek tokens。",
         StepId::Comments => "取热门评论和弹幕峰值，作为观众反馈证据。",
-        StepId::Asr => "下载音频并用本地 Whisper 转写；耗时最长，不消耗 DeepSeek tokens。",
         StepId::Frames => "按间隔抽取画面并调用 DeepSeek vision 观察；消耗 vision tokens。",
     }
 }
@@ -71,13 +69,13 @@ mod tests {
         let ids: Vec<&str> = catalog.iter().map(|tool| tool.id).collect();
         assert_eq!(
             ids,
-            vec!["meta", "subtitle", "outline", "comments", "asr", "frames"]
+            vec!["meta", "subtitle", "outline", "comments", "frames"]
         );
         assert!(catalog.iter().all(|tool| tool.timeout_s >= 20));
         assert!(catalog
             .iter()
             .all(|tool| !tool.description.trim().is_empty()));
-        assert_eq!(catalog.iter().filter(|tool| tool.heavy).count(), 2);
+        assert_eq!(catalog.iter().filter(|tool| tool.heavy).count(), 1);
         assert_eq!(catalog.iter().filter(|tool| tool.needs_key).count(), 1);
     }
 }

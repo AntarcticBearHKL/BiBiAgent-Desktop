@@ -68,7 +68,6 @@ pub fn compute(gathered: &Gathered, steps: &[StepReport]) -> Coverage {
     } else {
         0.0
     };
-    let source = gathered.transcript_source.trim();
     let ok = |id: StepId| steps.iter().any(|step| step.id == id && step.is_ok());
     let selected = |id: StepId| steps.iter().any(|step| step.id == id);
 
@@ -81,23 +80,13 @@ pub fn compute(gathered: &Gathered, steps: &[StepReport]) -> Coverage {
 
     let mut notes: Vec<String> = Vec::new();
     if speech > 0.0 {
-        let label = if source == "asr" {
-            "ASR 转写"
-        } else {
-            "官方字幕"
-        };
         notes.push(format!(
-            "{label}覆盖 {:.0}% 的时长（{} 段逐句）",
+            "官方字幕覆盖 {:.0}% 的时长（{} 段逐句）",
             speech * 100.0,
             gathered.transcript_segments.len()
         ));
-        if source == "asr" {
-            notes.push("ASR 专名需回查".to_string());
-        }
     } else if ok(StepId::Subtitle) {
         notes.push("官方接口没有给出字幕".to_string());
-    } else if selected(StepId::Asr) {
-        notes.push("没有取到口播（ASR 未完成）".to_string());
     } else {
         notes.push("未取到口播，只按标题与评论判断".to_string());
     }

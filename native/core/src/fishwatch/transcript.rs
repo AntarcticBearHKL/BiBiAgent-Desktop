@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::bilibili::{Conclusion, Session};
 use crate::fishwatch::steps::{SkipReason, Step, StepFuture, StepId, StepOutput};
-use crate::fishwatch::{Gathered, WatchConfig, WatchCtx};
+use crate::fishwatch::{WatchConfig, WatchCtx};
 
-/// One timestamped piece of speech, from either the official transcript or ASR.
+/// One timestamped piece of speech from the official transcript.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Segment {
@@ -262,13 +262,3 @@ impl Step for OutlineStep {
     }
 }
 
-/// Attach a transcript produced by ASR. Kept here so official and ASR
-/// transcripts share one representation and one coverage calculation.
-pub fn attach_asr(gathered: &mut Gathered, segments: Vec<Segment>, source: &str) -> (usize, usize) {
-    let chars = Segment::chars_of(&segments);
-    let count = segments.len();
-    gathered.transcript_source = source.to_string();
-    gathered.transcript = Segment::text_of(&segments);
-    gathered.transcript_segments = segments;
-    (count, chars)
-}

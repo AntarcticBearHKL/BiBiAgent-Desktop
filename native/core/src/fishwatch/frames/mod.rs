@@ -159,7 +159,7 @@ impl Step for FramesStep {
             Ok(StepOutput {
                 detail: format!(
                     "{frames} 帧 · {sheets} 张拼图 · {} · {tokens} tok",
-                    crate::fishwatch::asr::models::human_bytes(image_bytes)
+                    crate::fishwatch::frames::human_bytes(image_bytes)
                 ),
                 bytes: video_bytes + image_bytes,
                 tokens,
@@ -171,5 +171,16 @@ impl Step for FramesStep {
                 ..StepOutput::default()
             })
         })
+    }
+}
+
+/// `483 MB` / `1.2 GB`, used only for the frame image payload size.
+fn human_bytes(bytes: u64) -> String {
+    if bytes >= 1_073_741_824 {
+        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.0} MB", bytes as f64 / 1_048_576.0)
+    } else {
+        format!("{:.0} KB", bytes as f64 / 1_024.0)
     }
 }

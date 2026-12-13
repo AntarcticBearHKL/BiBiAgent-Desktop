@@ -1,14 +1,13 @@
 //! How every child process is created.
 //!
-//! The fish engine shells out to `python`, `ffmpeg`, `nvidia-smi` and possibly
-//! `whisper-cli`. On Windows each of those is a console program, so a plain
+//! The fish engine shells out to `ffmpeg` and `nvidia-smi`. On Windows each of
+//! those is a console program, so a plain
 //! `Command::new` opens a black window on top of the app — at startup that
 //! looked like "the app only shows a python console". Every spawn in
 //! `fishwatch` therefore goes through [`hidden`], which sets
 //! `CREATE_NO_WINDOW` (the same flag `player.rs` uses for ffmpeg/ffplay).
 //!
-//! Stdio is left to the caller: probes ask for `.output()`/`.status()`, the
-//! transcribers pipe stdin/stdout themselves.
+//! Stdio is left to the caller: probes ask for `.output()`/`.status()`.
 
 use std::ffi::OsStr;
 use std::process::Command;
