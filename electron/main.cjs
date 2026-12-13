@@ -981,9 +981,8 @@ function openClipWindow(playerId) {
   clipWindows.set(playerId, win);
   clipReady.delete(playerId);
   presentClipWindow(win);
-  // The editor shows still frames, not playback. Pause the video window so the
-  // moving playhead cannot pull the timeline away from the user's selection.
-  engineCall('player.command', { playerId, cmd: 'pause' }).catch(() => {});
+  // The editor owns a separate still-frame timeline. Never pause or seek the
+  // player here: the video keeps playing while the clip range is chosen.
   let retried = false;
   const retryOnce = (reason) => {
     if (retried || win.isDestroyed()) return;

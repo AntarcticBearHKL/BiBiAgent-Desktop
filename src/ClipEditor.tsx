@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { call } from './api';
+import { call, formatTime } from './api';
 
 type PlayerSnapshot = {
   id?: string;
@@ -122,7 +122,6 @@ export default function ClipEditor() {
   const previewStageRef = useRef<HTMLDivElement>(null);
   const cropDragRef = useRef<{ mode: CropMode; startX: number; startY: number; crop: CropRect } | null>(null);
   const dragRef = useRef<{ mode: 'start' | 'end' | 'select'; anchor: number; moved: boolean } | null>(null);
-  const seekTimer = useRef<number | null>(null);
 
   const duration = Math.max(1, Number(snapshot.duration || 0));
 
@@ -256,24 +255,6 @@ export default function ClipEditor() {
     return () => observer.disconnect();
   }, []);
 
-  const seekSoon = (value: number) => {
-    setPreviewMs(value);
-    if (seekTimer.current) window.clearTimeout(seekTimer.current);
-    seekTimer.current = window.setTimeout(() => {
-      seekTimer.current = null;
-      void cmd('seek', value).catch(() => {});
-    }, 180);
-  };
-
-  const seekNow = (value: number) => {
-    if (seekTimer.current) {
-      window.clearTimeout(seekTimer.current);
-      seekTimer.current = null;
-    }
-    setPreviewMs(value);
-    void cmd('seek', value).catch(() => {});
-  };
-
   const requestExport = async () => {
     if (!playerId) return;
     setError('');
@@ -323,7 +304,7 @@ export default function ClipEditor() {
       setPreviewMs(endMs);
     } else {
       dragRef.current = { mode: 'select', anchor: ms, moved: false };
-      seekSoon(ms);
+      setPreviewMs(ms);
     }
   };
 
@@ -368,21 +349,18 @@ export default function ClipEditor() {
       const next = clamp(ms, 0, Math.max(0, endMs - 500));
       setStartMs(next);
       setPreviewMs(next);
-      seekNow(next);
     } else if (drag.mode === 'end') {
       const next = clamp(ms, startMs + 500, duration);
       setEndMs(next);
       setPreviewMs(next);
-      seekNow(next);
     } else if (drag.moved) {
       const a = clamp(Math.min(drag.anchor, ms), 0, Math.max(0, duration - 500));
       const b = clamp(Math.max(drag.anchor, ms), a + 500, duration);
       setStartMs(a);
       setEndMs(b);
       setPreviewMs(a);
-      seekNow(a);
     } else {
-      seekNow(ms);
+      setPreviewMs(ms);
     }
   };
 
@@ -418,7 +396,7 @@ export default function ClipEditor() {
   const endX = (endMs / duration) * 100;
   const selectionLeft = Math.max(0, Math.min(100, startX));
   const selectionWidth = Math.max(0, Math.min(100, endX) - selectionLeft);
-  const selectedSeconds = Math.max(0, (endMs - startMs) / 1000);
+  const selectionRight = selectionLeft + selectionWidth;
   const exportFailed = Boolean(error) || /失败|取消|错误/.test(exportStatus);
   const exportStep = saved
     ? 5
@@ -547,7 +525,7 @@ export default function ClipEditor() {
         <section className="clip-card">
           <div className="clip-section-head">
             <h2>截取范围</h2>
-            <strong>{selectedSeconds.toFixed(1)} 秒</strong>
+            <strong>{formatTime(startMs)} — {formatTime(endMs)}</strong>
           </div>
 
           <div
@@ -557,10 +535,28 @@ export default function ClipEditor() {
             onPointerMove={onTimelinePointerMove}
             onPointerUp={onTimelinePointerUp}
           >
+            <span
+              className="clip-handle-label start"
+              style={{
+                left: `${selectionLeft}%`,
+                transform: selectionLeft < 8 ? 'translateX(0)' : 'translateX(-100%)',
+              }}
+            >
+              {formatTime(startMs)}
+            </span>
+            <span
+              className="clip-handle-label end"
+              style={{
+                left: `${selectionRight}%`,
+                transform: selectionRight > 92 ? 'translateX(-100%)' : 'translateX(0)',
+              }}
+            >
+              {formatTime(endMs)}
+            </span>
             <div className="clip-track">
               <div className="clip-selection" style={{ left: `${selectionLeft}%`, width: `${selectionWidth}%` }} />
               <div className="clip-handle start" style={{ left: `${selectionLeft}%` }} />
-              <div className="clip-handle end" style={{ left: `${selectionLeft + selectionWidth}%` }} />
+              <div className="clip-handle end" style={{ left: `${selectionRight}%` }} />
               <div className="clip-playhead" style={{ left: `${playX}%` }} />
             </div>
           </div>
