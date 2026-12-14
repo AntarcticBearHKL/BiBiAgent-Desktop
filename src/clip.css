@@ -202,10 +202,11 @@ body,
 .clip-preview-note { color: var(--text-faint); font-size: 10px; line-height: 1.5; }
 .clip-preview-note.error { color: var(--danger); }
 
-.clip-timeline { position: relative; height: 74px; margin-top: 10px; cursor: crosshair; touch-action: none; }
+.clip-timeline { position: relative; height: 96px; margin-top: 10px; cursor: crosshair; touch-action: none; }
 .clip-play-toggle {
   position: absolute;
-  top: 42px;
+  top: 38px;
+  left: 50%;
   z-index: 4;
   display: grid;
   place-items: center;
@@ -248,7 +249,7 @@ body,
   position: absolute;
   left: 0;
   right: 0;
-  top: 30px;
+  top: 60px;
   height: 24px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--text) 8%, transparent);
@@ -266,6 +267,7 @@ body,
   top: -5px;
   width: 14px;
   height: 34px;
+  /* The track starts at 60px; handles straddle it. */
   margin-left: -7px;
   border-radius: 7px;
   background: var(--card-solid);

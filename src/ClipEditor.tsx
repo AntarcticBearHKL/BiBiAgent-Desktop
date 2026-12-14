@@ -688,7 +688,6 @@ export default function ClipEditor() {
             <button
               type="button"
               className={`clip-play-toggle${previewPlaying ? ' on' : ''}`}
-              style={{ left: `${selectionLeft + selectionWidth / 2}%` }}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => {
                 event.stopPropagation();
@@ -710,7 +709,7 @@ export default function ClipEditor() {
             ) : previewPlaying ? (
               <span className="clip-preview-note">正在播放选中范围 · 再点一次停止</span>
             ) : (
-              <span className="clip-preview-note">点时间轴中间的 ▶ 从起点预览选中范围</span>
+              <span className="clip-preview-note">点时间轴上方的 ▶ 从起点预览选中范围</span>
             )}
           </div>
         </section>
