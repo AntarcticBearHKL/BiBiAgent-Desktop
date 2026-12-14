@@ -48,8 +48,8 @@ use crate::overlay::{
     StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
-    TB_CLIP, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_SERIES,
-    TB_SETTINGS, TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
+    TB_CLIP, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_RELATED,
+    TB_SERIES, TB_SETTINGS, TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
     clip_page_layout, ClipPageLayout, CLIP_FPS_OPTIONS, CLIP_RESOLUTIONS,
 };
 use crate::source::{MediaSource, TrackRequest};
@@ -8895,6 +8895,7 @@ impl Engine {
                 log::line(&format!("danmaku popup={}", u8::from(self.danmaku_popup)));
             }
             TB_INFO => self.open_sidebar_tab(SidebarTab::Info),
+            TB_RELATED => self.open_sidebar_tab(SidebarTab::Related),
             TB_COMMENTS => self.open_sidebar_tab(SidebarTab::Comments),
             TB_SERIES => self.open_sidebar_tab(SidebarTab::Episodes),
             TB_PERF => self.open_sidebar_tab(SidebarTab::Performance),

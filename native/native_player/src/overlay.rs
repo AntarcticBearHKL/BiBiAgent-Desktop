@@ -737,7 +737,7 @@ pub struct Layout {
     /// 22px seek band inside the pill.
     pub track: Rect,
     pub loop_btn: Rect,
-    pub toolbar_buttons: [Rect; 10],
+    pub toolbar_buttons: [Rect; 11],
     pub divider1: Rect,
     pub divider2: Rect,
     /// Danmaku / video-info separator, with the same side padding as the two
@@ -814,10 +814,12 @@ pub const TB_MUTE: usize = 2;
 pub const TB_DANMAKU: usize = 3;
 pub const TB_CLIP: usize = 4;
 pub const TB_INFO: usize = 5;
-pub const TB_COMMENTS: usize = 6;
-pub const TB_SERIES: usize = 7;
-pub const TB_PERF: usize = 8;
-pub const TB_SETTINGS: usize = 9;
+/// Related-video shortcut, placed between 视频信息 and 评论.
+pub const TB_RELATED: usize = 6;
+pub const TB_COMMENTS: usize = 7;
+pub const TB_SERIES: usize = 8;
+pub const TB_PERF: usize = 9;
+pub const TB_SETTINGS: usize = 10;
 
 impl Layout {
     pub fn new(
@@ -864,7 +866,7 @@ impl Layout {
         // Compact row: loop, precision, speed | mute, danmaku | info, comments,
         // series | perf, settings, 赛博松树. No play cell (spacebar), no clock
         // column, no volume slider.
-        let bar_content_w = bar_cell * 11.0 + bar_gap * 7.0 + bar_sep * 3.0;
+        let bar_content_w = bar_cell * 12.0 + bar_gap * 8.0 + bar_sep * 3.0;
         let bar_w = (bar_pad_x * 2.0 + bar_content_w).min((ui_w - 8.0 * s).max(320.0 * s));
         let bar_h = bar_pad_y * 2.0 + bar_cell + bar_seek_h + bar_gap;
         let bar_top = (height - 112.0 * s).max(0.0);
@@ -887,7 +889,7 @@ impl Layout {
             right: toolbar.left + bar_pad_x + bar_cell,
             bottom: row_top + bar_cell,
         };
-        let mut toolbar_buttons = [Rect::default(); 10];
+        let mut toolbar_buttons = [Rect::default(); 11];
         let mut x = loop_btn.right + bar_gap;
         for (index, rect) in toolbar_buttons.iter_mut().enumerate() {
             *rect = Rect {
@@ -9404,6 +9406,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 TB_MUTE => model.muted,
                 TB_DANMAKU => model.danmaku_popup,
                 TB_INFO => model.sidebar_open && model.sidebar_tab == SidebarTab::Info,
+                TB_RELATED => model.sidebar_open && model.sidebar_tab == SidebarTab::Related,
                 TB_COMMENTS => model.sidebar_open && model.sidebar_tab == SidebarTab::Comments,
                 TB_SERIES => model.sidebar_open && model.sidebar_tab == SidebarTab::Episodes,
                 TB_PERF => model.sidebar_open && model.sidebar_tab == SidebarTab::Performance,
@@ -9433,6 +9436,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                     model.danmaku_visible,
                 ),
                 TB_INFO => self.icon_info(cx, cy, s, ink),
+                TB_RELATED => self.icon_related(cx, cy, s, ink),
                 TB_COMMENTS => self.icon_comments(cx, cy, s, ink),
                 TB_SERIES => self.icon_series(cx, cy, s, ink),
                 TB_PERF => self.icon_perf(cx, cy, s, ink),
@@ -9492,6 +9496,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                         format!("弹幕：{}", if model.danmaku_visible { "开" } else { "关" })
                     }
                     TB_INFO => "视频信息".to_string(),
+                    TB_RELATED => "相关视频".to_string(),
                     TB_COMMENTS => "评论".to_string(),
                     TB_SERIES => "选集".to_string(),
                     TB_PERF => "性能".to_string(),
@@ -10510,6 +10515,14 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         self.icon_path(
             "M 2.2 3.1 L 4.4 3.1 L 4.4 5.1 L 2.2 5.1 Z M 6.6 4.1 L 13.8 4.1 M 2.2 7 L 4.4 7 L 4.4 9 L 2.2 9 Z M 6.6 8 L 13.8 8 M 2.2 10.9 L 4.4 10.9 L 4.4 12.9 L 2.2 12.9 Z M 6.6 11.9 L 13.8 11.9",
             16.0, 16.0, cx, cy, s, b, 1.5 * s, false,
+        );
+    }
+
+    /// 相关视频: a compact 2×2 grid, distinct from the 选集 list icon.
+    unsafe fn icon_related(&self, cx: f32, cy: f32, s: f32, b: &ID2D1SolidColorBrush) {
+        self.icon_path(
+            "M 1.6 1.6 L 7.0 1.6 L 7.0 7.0 L 1.6 7.0 Z M 9.0 1.6 L 14.4 1.6 L 14.4 7.0 L 9.0 7.0 Z M 1.6 9.0 L 7.0 9.0 L 7.0 14.4 L 1.6 14.4 Z M 9.0 9.0 L 14.4 9.0 L 14.4 14.4 L 9.0 14.4 Z",
+            16.0, 16.0, cx, cy, s, b, 1.4 * s, false,
         );
     }
 
@@ -12742,7 +12755,7 @@ mod tests {
         assert!((windowed.sidebar.left - 1600.0).abs() < 0.01);
         assert!((windowed.sidebar.right - 1960.0).abs() < 0.01);
         assert!((windowed.uncovered_right(true) - 1600.0).abs() < 0.01);
-        assert!((windowed.panel.left - 530.5).abs() < 0.01);
+        assert!((windowed.panel.left - 508.5).abs() < 0.01);
 
         // Fullscreen: the lane covers the right edge, but the toolbar keeps
         // the same centred position instead of shifting left.
@@ -12751,7 +12764,7 @@ mod tests {
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
-        assert!((fullscreen.panel.left - 530.5).abs() < 0.01);
+        assert!((fullscreen.panel.left - 508.5).abs() < 0.01);
     }
 
     #[test]
@@ -12762,14 +12775,14 @@ mod tests {
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
         assert_eq!(layout.sidebar.top, 0.0);
         assert_eq!(layout.sidebar.bottom, 600.0);
-        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 539 wide at 100%.
+        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 583 wide at 100%.
         assert!((layout.panel.height() - 86.0).abs() < 0.01);
-        assert!((layout.panel.width() - 539.0).abs() < 0.01);
+        assert!((layout.panel.width() - 583.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
-        assert_eq!(layout.toolbar_buttons.len(), 10);
+        assert_eq!(layout.toolbar_buttons.len(), 11);
         // Cell order: precision, speed | mute, danmaku, 赛博松树
-        // | info, comments, series | performance, settings. Play and the
-        // clock column are gone.
+        // | info, related, comments, series | performance, settings. Play and
+        // the clock column are gone.
         for pair in layout.toolbar_buttons.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
