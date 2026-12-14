@@ -432,8 +432,6 @@ pub enum CommentAction {
     Like,
     /// Dislike / un-dislike `target`.
     Hate,
-    /// Copy a shareable text for this comment.
-    Share,
     /// Open the comment's 更多 menu.
     Menu,
 }
@@ -785,10 +783,11 @@ pub struct Layout {
     pub fav_create_input: Rect,
     pub fav_create_cancel: Rect,
     pub fav_create_submit: Rect,
-    /// Sticky comments header: title/count on the left, sort segments right.
+    /// Sticky comments header: title/count on the left, one sort toggle right.
     pub comments_header: Rect,
-    /// The two 28px sort segments (最热 / 最新).
-    pub comments_sort: [Rect; 2],
+    /// The single sort toggle (icon + 热门 / 最新), matching BiliPai's
+    /// Material 3 `CommentSortHeader`.
+    pub comments_sort: Rect,
     /// Composer pinned to the bottom of the comments tab.
     pub comments_compose: Rect,
     pub comments_input: Rect,
@@ -1199,31 +1198,23 @@ impl Layout {
             right: fav_create_card.right - 16.0 * s,
             bottom: create_btn_top + 42.0 * s,
         };
+        // BiliPai CommentSortHeader: 46dp min height, 16dp side padding,
+        // "热门评论 25" left and one icon+label sort toggle right.
         let comments_header = Rect {
             left: sidebar_content.left,
             top: sidebar_content.top,
             right: sidebar_content.right,
-            bottom: sidebar_content.top + 48.0 * s,
+            bottom: sidebar_content.top + 46.0 * s,
         };
-        let sort_top = comments_header.top + 10.0 * s;
-        let sort_w = 58.0 * s;
-        let sort_left = comments_header.right - sort_w * 2.0;
-        let comments_sort = [
-            Rect {
-                left: sort_left,
-                top: sort_top,
-                right: sort_left + sort_w,
-                bottom: sort_top + 28.0 * s,
-            },
-            Rect {
-                left: sort_left + sort_w,
-                top: sort_top,
-                right: comments_header.right,
-                bottom: sort_top + 28.0 * s,
-            },
-        ];
+        let comments_sort = Rect {
+            left: comments_header.right - 12.0 * s - 66.0 * s,
+            top: comments_header.top + 8.0 * s,
+            right: comments_header.right - 12.0 * s,
+            bottom: comments_header.top + 38.0 * s,
+        };
         // The composer owns a fixed strip at the bottom of the lane; the list
-        // scrolls above it and never paints underneath.
+        // scrolls above it and never paints underneath. BiliPai keeps 12dp
+        // side padding around its rounded comment field.
         let compose_h = 58.0 * s;
         let comments_compose = Rect {
             left: sidebar_content.left,
@@ -1232,21 +1223,21 @@ impl Layout {
             bottom: sidebar_content.bottom,
         };
         let comments_send = Rect {
-            left: comments_compose.right - 54.0 * s,
+            left: comments_compose.right - 12.0 * s - 44.0 * s,
             top: comments_compose.top + 10.0 * s,
-            right: comments_compose.right,
+            right: comments_compose.right - 12.0 * s,
             bottom: comments_compose.bottom - 10.0 * s,
         };
         let comments_attach = Rect {
-            left: comments_send.left - 40.0 * s,
+            left: comments_send.left - 36.0 * s,
             top: comments_send.top,
-            right: comments_send.left - 6.0 * s,
+            right: comments_send.left - 4.0 * s,
             bottom: comments_send.bottom,
         };
         let comments_input = Rect {
-            left: comments_compose.left,
+            left: comments_compose.left + 12.0 * s,
             top: comments_compose.top + 10.0 * s,
-            right: comments_attach.left - 6.0 * s,
+            right: comments_attach.left - 4.0 * s,
             bottom: comments_compose.bottom - 10.0 * s,
         };
         let error_h = 156.0 * s;
@@ -2344,6 +2335,8 @@ pub struct Overlay {
     tab_active_format: IDWriteTextFormat,
     /// Comment list typography: a larger body than the old 12.5px rows, with
     /// a dedicated author face and a smaller reply face.
+    /// BiliPai CommentSortHeader titleMedium ("热门评论").
+    comment_title_format: IDWriteTextFormat,
     comment_author_format: IDWriteTextFormat,
     comment_text_format: IDWriteTextFormat,
     reply_author_format: IDWriteTextFormat,
@@ -2587,11 +2580,13 @@ impl Overlay {
             tab_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let tab_active_format = text_format(&dwrite, 12.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             tab_active_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let comment_title_format =
+                text_format(&dwrite, 16.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let comment_author_format =
-                text_format(&dwrite, 13.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+                text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let comment_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let reply_author_format = text_format(&dwrite, 12.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let reply_text_format = text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let reply_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let wrap_body = text_format(&dwrite, 12.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             wrap_body.SetWordWrapping(
                 windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_WRAP,
@@ -2707,10 +2702,11 @@ impl Overlay {
                 // entry it fell through to DirectWrite and silently picked the
                 // system UI face, which read as the wrong font.
                 (&tab_active_format, 12.5 * s, 600),
-                (&comment_author_format, 13.5 * s, 600),
+                (&comment_title_format, 16.0 * s, 600),
+                (&comment_author_format, 14.0 * s, 600),
                 (&comment_text_format, 14.0 * s, 400),
                 (&reply_author_format, 12.0 * s, 600),
-                (&reply_text_format, 13.0 * s, 400),
+                (&reply_text_format, 14.0 * s, 400),
                 (&wrap_body, 12.0 * s, 400),
                 (&wrap_small, 11.0 * s, 400),
             ] {
@@ -2767,6 +2763,7 @@ impl Overlay {
                 hint_format,
                 tab_format,
                 tab_active_format,
+                comment_title_format,
                 comment_author_format,
                 comment_text_format,
                 reply_author_format,
@@ -5155,21 +5152,25 @@ impl Overlay {
             return;
         }
 
-        let text_left = 44.0 * s;
-        let text_width = (content.width() - text_left - 2.0 * s).max(80.0);
+        // BiliPai ReplyItemView: 12dp row padding, 36dp avatar, 8dp gap,
+        // 36dp header, 6dp gap, 14sp body, 32dp action row, then the
+        // gray sub-reply preview.
+        let row_pad = 12.0 * s;
+        let avatar = 36.0 * s;
+        let avatar_gap = 8.0 * s;
+        let text_left = row_pad + avatar + avatar_gap;
+        let text_width = (content.width() - text_left - row_pad).max(80.0);
         let pad_top = 10.0 * s;
-        let name_h = 18.0 * s;
-        let meta_h = 16.0 * s;
-        let header_h = name_h + meta_h;
+        let header_h = 36.0 * s;
         let header_gap = 6.0 * s;
         let body_line = 21.0 * s;
-        let action_h = 30.0 * s;
+        let action_h = 32.0 * s;
         let action_gap = 2.0 * s;
-        let divider_pad = 8.0 * s;
+        let divider_pad = 2.0 * s;
         let sub_gap = 4.0 * s;
-        let sub_line = 19.0 * s;
+        let sub_line = 22.0 * s;
         let sub_pad = 6.0 * s;
-        let sub_summary_h = 26.0 * s;
+        let sub_summary_h = 28.0 * s;
 
         let mut rows = Vec::with_capacity(model.comments.len());
         let mut y = 0.0f32;
@@ -5228,9 +5229,9 @@ impl Overlay {
             let mut subreplies_top = 0.0;
             if total_replies > 0 {
                 subreplies_top = cursor + sub_gap;
-                let wrap_width = (text_width - 16.0 * s - 40.0 * s).max(60.0);
+                let wrap_width = (text_width - 16.0 * s).max(60.0);
                 for (index, reply) in comment.replies.iter().take(preview_len).enumerate() {
-                    let full = format!("{}：{}", reply.user, reply.message);
+                    let full = format!("{}: {}", reply.user, reply.message);
                     let (mut lines, _) = self.layout_message_with(
                         &full,
                         &reply.emotes,
@@ -5288,18 +5289,28 @@ impl Overlay {
                     target,
                 });
             };
-            // Top-right 更多 button.
+            // BiliPai opens the reply composer when the author/body area is
+            // tapped; the precise links below sit on top of this broad hit.
             push_hit(
-                content.width() - 34.0 * s,
+                text_left,
+                pad_top,
+                text_width,
+                header_h + header_gap + body_height,
+                CommentAction::Reply,
+                comment.rpid,
+            );
+            // Top-right 更多 button: BiliPai's 40dp icon button at 12dp end.
+            push_hit(
+                content.width() - 12.0 * s - 40.0 * s,
                 2.0 * s,
-                30.0 * s,
-                30.0 * s,
+                40.0 * s,
+                40.0 * s,
                 CommentAction::Menu,
                 comment.rpid,
             );
-            // Footer follows the Android order: like, dislike, share, reply.
+            // BiliPai footer: 回复 text on the left, like + dislike on the
+            // right. The share action lives in the 更多 sheet, not this row.
             let footer_icon = 16.0 * s;
-            let footer_gap = 16.0 * s;
             let like_label = if comment.likes > 0 {
                 compact_number(comment.likes)
             } else {
@@ -5310,45 +5321,36 @@ impl Overlay {
             } else {
                 self.text_width(&like_label, &self.small_format)
             };
-            let like_left = text_left;
-            let hate_left = like_left
-                + footer_icon
-                + if like_label_w > 0.0 {
+            let hate_right = content.width() - 12.0 * s;
+            let hate_left = hate_right - footer_icon;
+            let like_right = hate_left - 10.0 * s;
+            let like_left = like_right
+                - footer_icon
+                - if like_label_w > 0.0 {
                     4.0 * s + like_label_w
                 } else {
                     0.0
-                }
-                + footer_gap;
-            let share_left = hate_left + footer_icon + footer_gap;
-            let reply_left = share_left + footer_icon + footer_gap;
+                };
             push_hit(
-                like_left - 2.0 * s,
+                like_left - 4.0 * s,
                 actions_top,
-                footer_icon + like_label_w + 8.0 * s,
+                (like_right - like_left) + 8.0 * s,
                 action_h,
                 CommentAction::Like,
                 comment.rpid,
             );
             push_hit(
-                hate_left - 2.0 * s,
+                hate_left - 4.0 * s,
                 actions_top,
-                footer_icon + 4.0 * s,
+                footer_icon + 8.0 * s,
                 action_h,
                 CommentAction::Hate,
                 comment.rpid,
             );
             push_hit(
-                share_left - 2.0 * s,
+                text_left,
                 actions_top,
-                footer_icon + 4.0 * s,
-                action_h,
-                CommentAction::Share,
-                comment.rpid,
-            );
-            push_hit(
-                reply_left - 2.0 * s,
-                actions_top,
-                footer_icon + 4.0 * s,
+                44.0 * s,
                 action_h,
                 CommentAction::Reply,
                 comment.rpid,
@@ -5381,7 +5383,9 @@ impl Overlay {
                 }
                 let mut row_y = subreplies_top + sub_pad;
                 for sub in &subreplies {
-                    let reply = &comment.replies[sub.reply_index];
+                    // BiliPai preview likes are an optional inline suffix; the
+                    // native preview stays text-only, so the whole row opens
+                    // the thread.
                     push_hit(
                         text_left + 8.0 * s,
                         row_y,
@@ -5389,14 +5393,6 @@ impl Overlay {
                         sub.height,
                         CommentAction::Toggle,
                         comment.rpid,
-                    );
-                    push_hit(
-                        text_left + text_width - 52.0 * s,
-                        row_y + sub.height - 24.0 * s,
-                        48.0 * s,
-                        22.0 * s,
-                        CommentAction::Like,
-                        reply.rpid,
                     );
                     row_y += sub.height;
                 }
@@ -5575,47 +5571,25 @@ impl Overlay {
         }
     }
 
-    unsafe fn draw_share_icon(
+    /// Material `sort` glyph: an up arrow and a down arrow sharing a baseline.
+    unsafe fn draw_sort_icon(
         &self,
-        rect: Rect,
-        brush: &ID2D1SolidColorBrush,
+        cx: f32,
+        cy: f32,
         s: f32,
+        brush: &ID2D1SolidColorBrush,
     ) {
-        let l = rect.left;
-        let t = rect.top;
-        let r = rect.right;
-        let b = rect.bottom;
-        let dot = 2.0 * s;
-        for (cx, cy) in [
-            (l + 3.0 * s, (t + b) * 0.5),
-            (r - 3.0 * s, t + 4.0 * s),
-            (r - 3.0 * s, b - 4.0 * s),
-        ] {
-            self.d2d.FillEllipse(
-                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                    point: Vector2::new(cx, cy),
-                    radiusX: dot,
-                    radiusY: dot,
-                },
-                brush,
-            );
+        let stroke = (1.25 * s).max(1.0);
+        for (x, up) in [(-3.0, false), (3.0, true)] {
+            let x = cx + x * s;
+            let top = if up { cy - 4.5 * s } else { cy - 3.5 * s };
+            let bottom = if up { cy + 3.5 * s } else { cy + 4.5 * s };
+            self.line(x, top, x, bottom, stroke, brush);
+            let tip_y = if up { top } else { bottom };
+            let tail_y = if up { top + 2.2 * s } else { bottom - 2.2 * s };
+            self.line(x, tip_y, x - 2.0 * s, tail_y, stroke, brush);
+            self.line(x, tip_y, x + 2.0 * s, tail_y, stroke, brush);
         }
-        self.line(
-            l + 5.0 * s,
-            (t + b) * 0.5 - 1.0 * s,
-            r - 5.0 * s,
-            t + 5.0 * s,
-            1.2 * s,
-            brush,
-        );
-        self.line(
-            l + 5.0 * s,
-            (t + b) * 0.5 + 1.0 * s,
-            r - 5.0 * s,
-            b - 5.0 * s,
-            1.2 * s,
-            brush,
-        );
     }
 
     unsafe fn draw_more_icon(
@@ -5784,33 +5758,6 @@ impl Overlay {
     }
 
 
-    /// Comment header reply counter: a small speech bubble + number, placed
-    /// immediately left of the like count.
-    unsafe fn draw_reply_icon(&self, rect: Rect, brush: &ID2D1SolidColorBrush, s: f32) {
-        let bubble = D2D1_ROUNDED_RECT {
-            rect: to_d2d(rect),
-            radiusX: 3.0 * s,
-            radiusY: 3.0 * s,
-        };
-        self.d2d.DrawRoundedRectangle(&bubble, brush, 1.0 * s, None);
-        self.line(
-            rect.left + 3.0 * s,
-            rect.bottom - 0.5 * s,
-            rect.left + 2.0 * s,
-            rect.bottom + 2.5 * s,
-            1.0 * s,
-            brush,
-        );
-        self.line(
-            rect.left + 2.0 * s,
-            rect.bottom + 2.5 * s,
-            rect.left + 6.0 * s,
-            rect.bottom - 0.5 * s,
-            1.0 * s,
-            brush,
-        );
-    }
-
     unsafe fn draw_comment_menu(&self, model: &UiModel, layout: &Layout) {
         let Some(menu) = model.comment_menu else {
             return;
@@ -5861,57 +5808,46 @@ impl Overlay {
     unsafe fn draw_comments_header(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let header = layout.comments_header;
-        let sort0 = layout.comments_sort[0];
-        let sort1 = layout.comments_sort[1];
+        let sort = layout.comments_sort;
         let hot = model.comments_sort_mix < 0.5;
         let title = if hot { "热门评论" } else { "最新评论" };
-        self.text_box(
+        let left = header.left + 12.0 * s;
+        let title_top = header.top + 13.0 * s;
+        self.text(
             title,
-            Rect {
-                left: header.left,
-                right: sort0.left - 8.0 * s,
-                ..header
-            },
-            &self.comment_author_format,
+            left,
+            title_top + 1.0 * s,
+            120.0 * s,
+            &self.comment_title_format,
             &self.sidebar_text,
-            0,
         );
-        let title_w = self.text_width(title, &self.comment_author_format);
+        let title_w = self.text_width(title, &self.comment_title_format);
         self.text_box(
             &compact_number(model.comments_total.max(0) as u64),
             Rect {
-                left: header.left + title_w + 6.0 * s,
-                right: sort0.left - 8.0 * s,
-                ..header
+                left: left + title_w + 6.0 * s,
+                top: header.top + 8.0 * s,
+                right: sort.left - 8.0 * s,
+                bottom: header.bottom - 8.0 * s,
             },
-            &self.small_format,
-            &self.sidebar_text_faint,
+            &self.body_format,
+            &self.sidebar_text_dim,
             0,
         );
-        for (index, label) in ["最热", "最新"].iter().enumerate() {
-            let active = (index == 0) == hot;
-            self.text_centered(
-                label,
-                if index == 0 { sort0 } else { sort1 },
-                if active {
-                    &self.tab_active_format
-                } else {
-                    &self.tab_format
-                },
-                if active {
-                    &self.sidebar_text
-                } else {
-                    &self.sidebar_text_faint
-                },
-            );
-        }
-        self.line(
-            header.left,
-            header.bottom - 1.0 * s,
-            header.right,
-            header.bottom - 1.0 * s,
-            1.0 * s,
-            &self.sidebar_line,
+        // Material 3 text button: 18dp sort glyph + current sort name.
+        let brush = &self.accent_blue;
+        self.draw_sort_icon(sort.left + 8.0 * s, (sort.top + sort.bottom) * 0.5, s, brush);
+        self.text_box(
+            if hot { "热门" } else { "最新" },
+            Rect {
+                left: sort.left + 19.0 * s,
+                top: sort.top,
+                right: sort.right,
+                bottom: sort.bottom,
+            },
+            &self.body_format,
+            brush,
+            0,
         );
     }
 
@@ -5928,6 +5864,16 @@ impl Overlay {
         let scroll = model
             .sidebar_scroll
             .clamp(0.0, (self.comment_list_height - viewport).max(0.0));
+        // BiliPai's comment sheet is an opaque surface, not the wallpaper.
+        self.fill(
+            Rect {
+                left: content.left,
+                top: layout.comments_header.top,
+                right: content.right,
+                bottom: content.bottom,
+            },
+            &self.sidebar_panel_bg,
+        );
         self.draw_comments_header(model, layout);
 
         if model.comments.is_empty() {
@@ -5986,14 +5932,17 @@ impl Overlay {
             unsafe { self.d2d.PushLayer(&params, layer) };
         }
 
+        let row_pad = 12.0 * s;
         let avatar = 36.0 * s;
-        let text_left = content.left + 44.0 * s;
-        let text_width = (content.right - text_left - 2.0 * s).max(60.0);
+        let text_left = content.left + row_pad + avatar + 8.0 * s;
+        let text_width = (content.right - text_left - row_pad).max(60.0);
         let name_top_offset = 10.0 * s;
         let name_h = 18.0 * s;
-        let meta_h = 16.0 * s;
+        let meta_h = 14.0 * s;
         let body_line = 21.0 * s;
-        let action_h = 30.0 * s;
+        let action_h = 32.0 * s;
+        let right_limit = content.right - row_pad;
+        let menu_limit = right_limit - 40.0 * s;
         let rows = std::mem::take(&mut self.comment_rows);
         for (row, comment) in rows.iter().zip(model.comments.iter()) {
             let row_top = list_top + row.top - scroll + offset;
@@ -6006,9 +5955,9 @@ impl Overlay {
             }
 
             let avatar_rect = Rect {
-                left: content.left,
+                left: content.left + row_pad,
                 top: row_top + name_top_offset,
-                right: content.left + avatar,
+                right: content.left + row_pad + avatar,
                 bottom: row_top + name_top_offset + avatar,
             };
             let avatar_drawn = comment
@@ -6038,21 +5987,23 @@ impl Overlay {
             }
 
             let name_top = row_top + name_top_offset;
+            // BiliPai ReplyItemView: author names are the theme accent, while
+            // 大会员 keeps the app's pink VIP tint.
             let name = ellipsize(&comment.user, 18);
             let name_w = self
-                .text_width(&name, &self.comment_author_format)
-                .min(text_width * 0.58);
-            let name_brush = if comment.vip_status == 1 {
+                .text_width(&name, &self.comment_name_format)
+                .min((text_width - 48.0 * s).max(60.0));
+            let name_brush = if comment.vip_status > 0 {
                 &self.info_like
             } else {
-                &self.sidebar_text_dim
+                &self.accent_blue
             };
             self.text(
                 &name,
                 text_left,
                 name_top,
                 name_w + 2.0 * s,
-                &self.comment_author_format,
+                &self.comment_name_format,
                 name_brush,
             );
             let mut badge_x = text_left + name_w + 5.0 * s;
@@ -6063,15 +6014,15 @@ impl Overlay {
                 let rect = Rect {
                     left: badge_x,
                     top: badge_y,
-                    right: badge_x + 30.0 * s,
+                    right: badge_x + 28.0 * s,
                     bottom: badge_y + badge_h,
                 };
-                if rect.right < content.right - 32.0 * s {
+                if rect.right < menu_limit {
                     self.draw_pill(
                         rect,
-                        "置顶",
+                        "TOP",
+                        &self.sidebar_chip,
                         &self.accent_blue,
-                        &self.accent_fg,
                         badge_radius,
                     );
                     badge_x = rect.right + 4.0 * s;
@@ -6084,7 +6035,7 @@ impl Overlay {
                     right: badge_x + 14.0 * s,
                     bottom: badge_y + badge_h - 1.0 * s,
                 };
-                if rect.right < content.right - 32.0 * s {
+                if rect.right < menu_limit {
                     self.d2d.FillEllipse(
                         &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
                             point: Vector2::new(
@@ -6126,10 +6077,10 @@ impl Overlay {
                 let rect = Rect {
                     left: badge_x,
                     top: badge_y,
-                    right: badge_x + 26.0 * s,
+                    right: badge_x + 25.0 * s,
                     bottom: badge_y + badge_h,
                 };
-                if rect.right < content.right - 32.0 * s {
+                if rect.right < menu_limit {
                     self.draw_pill(rect, &label, bg, fg, badge_radius);
                     badge_x = rect.right + 4.0 * s;
                 }
@@ -6141,7 +6092,7 @@ impl Overlay {
                     right: badge_x + 20.0 * s,
                     bottom: badge_y + badge_h,
                 };
-                if rect.right < content.right - 32.0 * s {
+                if rect.right < menu_limit {
                     self.draw_pill(
                         rect,
                         "UP",
@@ -6166,7 +6117,7 @@ impl Overlay {
                     right: badge_x + width,
                     bottom: badge_y + badge_h,
                 };
-                if rect.right < content.right - 32.0 * s {
+                if rect.right < menu_limit {
                     self.draw_pill(
                         rect,
                         &medal,
@@ -6184,11 +6135,11 @@ impl Overlay {
                 Rect {
                     left: text_left,
                     top: meta_top,
-                    right: content.right - 34.0 * s,
+                    right: menu_limit,
                     bottom: meta_top + meta_h,
                 },
                 &self.small_format,
-                &self.sidebar_text_faint,
+                &self.sidebar_text_dim,
                 0,
             );
 
@@ -6198,6 +6149,7 @@ impl Overlay {
                 for span in &line.spans {
                     if let Some(index) = span.emote {
                         if let Some(emote) = comment.emotes.get(index) {
+                            let mut drawn = false;
                             if let Some(image) = &emote.image {
                                 if let Some(bitmap) = self.alpha_bitmap_for(image) {
                                     let size = 20.0 * s;
@@ -6211,7 +6163,20 @@ impl Overlay {
                                         },
                                         0.0,
                                     );
+                                    drawn = true;
                                 }
+                            }
+                            // A failed emote download must not leave a blank
+                            // hole in the comment; fall back to its token.
+                            if !drawn && !emote.token.is_empty() {
+                                self.text(
+                                    &emote.token,
+                                    x,
+                                    line_y,
+                                    span.width + 14.0 * s,
+                                    &self.comment_text_format,
+                                    &self.sidebar_text_dim,
+                                );
                             }
                         }
                     } else if !span.text.is_empty() {
@@ -6270,10 +6235,21 @@ impl Overlay {
                 }
             }
 
-            // Android footer order: like, dislike, share, reply.
+            // BiliPai footer: 回复 on the left, like + dislike on the right.
             let action_y = row_top + row.actions_top;
             let icon = 16.0 * s;
-            let footer_gap = 16.0 * s;
+            self.text_box(
+                "回复",
+                Rect {
+                    left: text_left,
+                    top: action_y,
+                    right: text_left + 44.0 * s,
+                    bottom: action_y + action_h,
+                },
+                &self.comment_meta_format,
+                &self.sidebar_text_dim,
+                0,
+            );
             let count = if comment.likes > 0 {
                 compact_number(comment.likes)
             } else {
@@ -6284,20 +6260,26 @@ impl Overlay {
             } else {
                 self.text_width(&count, &self.small_format)
             };
-            let like_left = text_left;
+            let hate_left = right_limit - icon;
+            let like_right = hate_left - 10.0 * s;
+            let like_left = like_right
+                - icon
+                - if count_w > 0.0 {
+                    4.0 * s + count_w
+                } else {
+                    0.0
+                };
             let like_brush = if comment.liked {
                 &self.accent_blue
-            } else if comment.hated {
-                &self.info_like
             } else {
                 &self.sidebar_text_dim
             };
             self.draw_thumb_icon(
                 Rect {
                     left: like_left,
-                    top: action_y + 7.0 * s,
+                    top: action_y + 8.0 * s,
                     right: like_left + icon,
-                    bottom: action_y + 23.0 * s,
+                    bottom: action_y + 24.0 * s,
                 },
                 false,
                 comment.liked,
@@ -6309,23 +6291,15 @@ impl Overlay {
                     &count,
                     Rect {
                         left: like_left + icon + 4.0 * s,
-                        top: action_y + 5.0 * s,
+                        top: action_y + 6.0 * s,
                         right: like_left + icon + 4.0 * s + count_w + 2.0 * s,
-                        bottom: action_y + 24.0 * s,
+                        bottom: action_y + 25.0 * s,
                     },
                     &self.small_format,
                     like_brush,
                     0,
                 );
             }
-            let hate_left = like_left
-                + icon
-                + if count_w > 0.0 {
-                    4.0 * s + count_w
-                } else {
-                    0.0
-                }
-                + footer_gap;
             let hate_brush = if comment.hated {
                 &self.info_like
             } else {
@@ -6334,43 +6308,22 @@ impl Overlay {
             self.draw_thumb_icon(
                 Rect {
                     left: hate_left,
-                    top: action_y + 7.0 * s,
+                    top: action_y + 8.0 * s,
                     right: hate_left + icon,
-                    bottom: action_y + 23.0 * s,
+                    bottom: action_y + 24.0 * s,
                 },
                 true,
                 comment.hated,
                 hate_brush,
                 s,
             );
-            let share_left = hate_left + icon + footer_gap;
-            self.draw_share_icon(
-                Rect {
-                    left: share_left,
-                    top: action_y + 7.0 * s,
-                    right: share_left + icon,
-                    bottom: action_y + 23.0 * s,
-                },
-                &self.sidebar_text_dim,
-                s,
-            );
-            let reply_left = share_left + icon + footer_gap;
-            self.draw_reply_icon(
-                Rect {
-                    left: reply_left,
-                    top: action_y + 7.0 * s,
-                    right: reply_left + icon,
-                    bottom: action_y + 23.0 * s,
-                },
-                &self.sidebar_text_dim,
-                s,
-            );
             if comment.up_liked {
+                let chip_left = text_left + 44.0 * s + 8.0 * s;
                 let chip = Rect {
-                    left: reply_left + icon + 10.0 * s,
+                    left: chip_left,
                     top: action_y + 6.0 * s,
-                    right: (reply_left + icon + 96.0 * s).min(content.right - 8.0 * s),
-                    bottom: action_y + 24.0 * s,
+                    right: (chip_left + 98.0 * s).min(like_left - 8.0 * s),
+                    bottom: action_y + 26.0 * s,
                 };
                 if chip.right > chip.left + 40.0 * s {
                     self.fill_rounded(chip, 4.0 * s, &self.sidebar_chip);
@@ -6384,10 +6337,10 @@ impl Overlay {
             }
 
             let more = Rect {
-                left: content.right - 30.0 * s,
-                top: row_top + 4.0 * s,
-                right: content.right - 4.0 * s,
-                bottom: row_top + 28.0 * s,
+                left: right_limit - 40.0 * s + 11.0 * s,
+                top: row_top + 2.0 * s + 11.0 * s,
+                right: right_limit - 11.0 * s,
+                bottom: row_top + 2.0 * s + 29.0 * s,
             };
             self.draw_more_icon(more, &self.sidebar_text_faint, s);
 
@@ -6397,11 +6350,11 @@ impl Overlay {
                 let box_bottom = box_top + 6.0 * s + row.subreplies_height;
                 let box_rect = Rect {
                     left: text_left,
-                    right: content.right - 2.0 * s,
+                    right: right_limit,
                     top: box_top,
                     bottom: box_bottom,
                 };
-                self.fill_rounded(box_rect, 7.0 * s, &self.sidebar_chip);
+                self.fill_rounded(box_rect, 10.0 * s, &self.sidebar_chip);
                 let inner_left = box_rect.left + 8.0 * s;
                 let inner_right = box_rect.right - 8.0 * s;
                 let mut line_y = box_top + 6.0 * s;
@@ -6410,11 +6363,12 @@ impl Overlay {
                         continue;
                     };
                     for (index, line) in sub.lines.iter().enumerate() {
-                        let current_y = line_y + index as f32 * 19.0 * s;
+                        let current_y = line_y + index as f32 * 22.0 * s;
                         let mut x = inner_left;
                         for span in &line.spans {
                             if let Some(emote_index) = span.emote {
                                 if let Some(emote) = reply.emotes.get(emote_index) {
+                                    let mut drawn = false;
                                     if let Some(image) = &emote.image {
                                         if let Some(bitmap) = self.alpha_bitmap_for(image) {
                                             let size = 16.0 * s;
@@ -6428,12 +6382,23 @@ impl Overlay {
                                                 },
                                                 0.0,
                                             );
+                                            drawn = true;
                                         }
+                                    }
+                                    if !drawn && !emote.token.is_empty() {
+                                        self.text(
+                                            &emote.token,
+                                            x,
+                                            current_y,
+                                            span.width + 12.0 * s,
+                                            &self.reply_text_format,
+                                            &self.sidebar_text_dim,
+                                        );
                                     }
                                 }
                             } else if !span.text.is_empty() {
                                 if index == 0 {
-                                    if let Some((name, rest)) = span.text.split_once('：') {
+                                    if let Some((name, rest)) = span.text.split_once(": ") {
                                         let name_w =
                                             self.text_width(name, &self.reply_text_format);
                                         self.text(
@@ -6445,11 +6410,11 @@ impl Overlay {
                                             &self.accent_blue,
                                         );
                                         let colon_w = self.text_width(
-                                            "：",
+                                            ": ",
                                             &self.reply_text_format,
                                         );
                                         self.text(
-                                            "：",
+                                            ": ",
                                             x + name_w,
                                             current_y,
                                             colon_w + 2.0 * s,
@@ -6489,49 +6454,14 @@ impl Overlay {
                             x += span.width;
                         }
                     }
-                    let last_line_y =
-                        line_y + sub.lines.len().saturating_sub(1) as f32 * 19.0 * s;
-                    let count = if reply.likes > 0 {
-                        compact_number(reply.likes)
-                    } else {
-                        String::new()
-                    };
-                    let count_w = if count.is_empty() {
-                        0.0
-                    } else {
-                        self.text_width(&count, &self.small_format)
-                    };
-                    let suffix_right = inner_right;
-                    let count_rect = Rect {
-                        left: suffix_right - count_w,
-                        top: last_line_y,
-                        right: suffix_right,
-                        bottom: last_line_y + 18.0 * s,
-                    };
-                    let like_icon = Rect {
-                        left: count_rect.left - 18.0 * s,
-                        top: last_line_y + 3.0 * s,
-                        right: count_rect.left - 4.0 * s,
-                        bottom: last_line_y + 17.0 * s,
-                    };
-                    let liked = reply.liked;
-                    let brush = if liked {
-                        &self.accent_blue
-                    } else {
-                        &self.sidebar_text_faint
-                    };
-                    self.draw_thumb_icon(like_icon, false, liked, brush, s);
-                    if !count.is_empty() {
-                        self.text_box(&count, count_rect, &self.small_format, brush, 2);
-                    }
                     line_y += sub.height;
                 }
                 let extra = if comment.expanded && !comment.replies_end {
-                    26.0 * s
+                    28.0 * s
                 } else {
                     0.0
                 };
-                let summary_top = box_bottom - 6.0 * s - 26.0 * s - extra;
+                let summary_top = box_bottom - 6.0 * s - 28.0 * s - extra;
                 let summary = if comment.expanded {
                     "收起回复".to_string()
                 } else if !comment.sub_reply_entry_text.trim().is_empty() {
@@ -6545,7 +6475,7 @@ impl Overlay {
                         left: inner_left,
                         top: summary_top,
                         right: inner_right,
-                        bottom: summary_top + 24.0 * s,
+                        bottom: summary_top + 28.0 * s,
                     },
                     &self.reply_text_format,
                     &self.accent_blue,
@@ -6560,9 +6490,9 @@ impl Overlay {
                         },
                         Rect {
                             left: inner_left,
-                            top: summary_top + 26.0 * s,
+                            top: summary_top + 28.0 * s,
                             right: inner_right,
-                            bottom: summary_top + 50.0 * s,
+                            bottom: summary_top + 56.0 * s,
                         },
                         &self.reply_text_format,
                         &self.accent_blue,
@@ -6573,10 +6503,10 @@ impl Overlay {
 
             self.line(
                 text_left,
-                row_bottom - 3.0 * s,
-                content.right,
-                row_bottom - 3.0 * s,
-                0.6 * s,
+                row_bottom - 2.0 * s,
+                right_limit,
+                row_bottom - 2.0 * s,
+                0.5 * s,
                 &self.sidebar_line,
             );
         }
@@ -6612,16 +6542,14 @@ impl Overlay {
             radiusX: 19.0 * s,
             radiusY: 19.0 * s,
         };
-        self.d2d.DrawRoundedRectangle(
-            &input_round,
-            if model.comment_input_focus {
-                &self.accent_blue
-            } else {
-                &self.sidebar_panel_line
-            },
-            1.0 * s,
-            None,
-        );
+        if model.comment_input_focus {
+            self.d2d.DrawRoundedRectangle(
+                &input_round,
+                &self.accent_blue,
+                1.0 * s,
+                None,
+            );
+        }
 
         let attach = layout.comments_attach;
         let attach_rect = Rect {
@@ -6675,7 +6603,7 @@ impl Overlay {
             "正在发送评论…".to_string()
         } else if model.comment_input.is_empty() {
             if model.comment_reply_name.trim().is_empty() {
-                "发一条友善的评论".to_string()
+                "说点什么，直接评论 UP 主和大家".to_string()
             } else {
                 format!("回复 @{}", ellipsize(model.comment_reply_name.trim(), 14))
             }
@@ -6697,7 +6625,7 @@ impl Overlay {
             },
             &self.comment_meta_format,
             if model.comment_input.is_empty() {
-                &self.sidebar_text_faint
+                &self.sidebar_text_dim
             } else {
                 &self.sidebar_text
             },

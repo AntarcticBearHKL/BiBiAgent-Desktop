@@ -4762,9 +4762,6 @@ impl Engine {
             crate::overlay::CommentAction::Hate => {
                 self.react_comment(hit.target, CommentReactKind::Hate);
             }
-            crate::overlay::CommentAction::Share => {
-                self.copy_comment_text(hit.target, true);
-            }
             crate::overlay::CommentAction::Menu => {
                 let mid = self.comment_mid(hit.target).unwrap_or(0);
                 let own = mid > 0
@@ -9337,12 +9334,8 @@ impl Engine {
                 self.comment_reply_parent = 0;
                 self.comment_reply_name.clear();
                 let sort_y = y + self.sidebar_scroll;
-                if layout.comments_sort[0].contains(x, sort_y) {
-                    self.set_comments_sort(true);
-                    return true;
-                }
-                if layout.comments_sort[1].contains(x, sort_y) {
-                    self.set_comments_sort(false);
+                if layout.comments_sort.contains(x, sort_y) {
+                    self.set_comments_sort(self.comments_sort_mix >= 0.5);
                     return true;
                 }
                 if let Some(hit) = self.comment_hit_active(x, y, self.sidebar_scroll) {
