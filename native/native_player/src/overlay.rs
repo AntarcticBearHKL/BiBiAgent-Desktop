@@ -283,9 +283,10 @@ pub struct RelatedVideoUi {
     pub title: String,
     pub owner: String,
     pub views: u64,
+    /// Unix seconds; rendered as a relative age (`3小时前`, `2个月前`).
+    pub pub_ts: i64,
     /// Duration in seconds.
     pub duration: u64,
-    pub cover: Option<ImageData>,
 }
 
 /// One row's progress after merging the stored ledger with the live clock.
@@ -1450,11 +1451,11 @@ impl Layout {
         }
     }
 
-    /// Row `index` of the 相关推荐 list. The section header owns the same
-    /// 52px slot the episodes use, so the first thumbnail starts below it.
+    /// Row `index` of the 相关推荐 list. Three text lines: title, UP name,
+    /// views / relative publish time.
     pub fn related_row(&self, index: usize, scroll: f32) -> Rect {
         let s = self.scale;
-        let h = 92.0 * s;
+        let h = 76.0 * s;
         let top = self.sidebar_content.top + 52.0 * s + index as f32 * h - scroll;
         Rect {
             left: self.sidebar_content.left,
@@ -1466,7 +1467,7 @@ impl Layout {
 
     /// Full height of the related header + rows, for the engine's scroll clamp.
     pub fn related_content_height(&self, count: usize) -> f32 {
-        (52.0 + 92.0 * count as f32) * self.scale
+        (52.0 + 76.0 * count as f32) * self.scale
     }
 
     /// Row `index` of the 设置 list. When `expanded_row` is open, the inline
@@ -4837,84 +4838,69 @@ impl Overlay {
             if rect.bottom < content.top || rect.top > content.bottom {
                 continue;
             }
-            let hot = model
-                .pointer
-                .map(|(x, y)| rect.contains(x, y))
-                .unwrap_or(false);
-            if hot {
-                let rounded = D2D1_ROUNDED_RECT {
-                    rect: to_d2d(rect),
-                    radiusX: 12.0 * s,
-                    radiusY: 12.0 * s,
-                };
-                self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_hover);
-            }
-            let cover = Rect {
-                left: rect.left + 4.0 * s,
-                top: rect.top + 4.0 * s,
-                right: rect.left + 132.0 * s,
-                bottom: rect.top + 76.0 * s,
-            };
-            let drawn = item
-                .cover
-                .as_ref()
-                .map(|image| self.draw_image_rounded(image, cover, 8.0 * s))
-                .unwrap_or(false);
-            if !drawn {
-                self.cover_placeholder(cover);
-            }
-            if item.duration > 0 {
-                let label = format_time(item.duration.saturating_mul(1000));
-                let badge_w = (label.chars().count() as f32 * 6.0 + 10.0) * s;
-                let badge = Rect {
-                    left: cover.right - badge_w - 4.0 * s,
-                    top: cover.bottom - 20.0 * s,
-                    right: cover.right - 4.0 * s,
-                    bottom: cover.bottom - 4.0 * s,
-                };
-                let rounded = D2D1_ROUNDED_RECT {
-                    rect: to_d2d(badge),
-                    radiusX: 3.0 * s,
-                    radiusY: 3.0 * s,
-                };
-                self.d2d.FillRoundedRectangle(&rounded, &self.window_bg);
-                self.text_box(
-                    &label,
-                    badge,
-                    &self.comment_meta_format,
-                    &self.sidebar_wallpaper,
-                    1,
-                );
-            }
-            let body_left = cover.right + 10.0 * s;
-            let body_right = (rect.right - 4.0 * s).max(body_left + 40.0 * s);
-            let title = ellipsize(item.title.trim(), 30);
-            self.text_wrapped(
-                &title,
-                body_left,
-                cover.top,
-                body_right - body_left,
-                42.0 * s,
+            let left = content.left + 2.0 * s;
+            let right = content.right - 2.0 * s;
+            let title_top = rect.top + 6.0 * s;
+            // One line, measured conservatively for CJK at this font size.
+            let title_max = (((right - left) / (13.0 * s)).floor() as usize)
+                .saturating_sub(1)
+                .max(8);
+            self.text(
+                &ellipsize(item.title.trim(), title_max),
+                left,
+                title_top,
+                right - left,
                 &self.comment_body_format,
                 &self.sidebar_text,
             );
-            let meta = if item.owner.trim().is_empty() {
-                format!("{} 播放", compact_number(item.views))
-            } else {
-                format!("{} · {} 播放", item.owner.trim(), compact_number(item.views))
-            };
-            let meta_top = cover.bottom - 20.0 * s;
+            let up_top = title_top + 22.0 * s;
             self.text_box(
-                &ellipsize(&meta, 26),
+                &ellipsize(item.owner.trim(), 28),
                 Rect {
-                    left: body_left,
-                    top: meta_top,
-                    right: body_right,
-                    bottom: meta_top + 18.0 * s,
+                    left,
+                    top: up_top,
+                    right,
+                    bottom: up_top + 16.0 * s,
                 },
-                &self.comment_meta_format,
+                &self.small_format,
+                &self.sidebar_text_dim,
+                0,
+            );
+            let stats_top = rect.bottom - 20.0 * s;
+            self.text_box(
+                &format!("{} 播放", compact_number(item.views)),
+                Rect {
+                    left,
+                    top: stats_top,
+                    right: right - 86.0 * s,
+                    bottom: stats_top + 16.0 * s,
+                },
+                &self.small_format,
                 &self.sidebar_text_faint,
                 0,
+            );
+            let age = format_relative_age(item.pub_ts);
+            if !age.is_empty() {
+                self.text_box(
+                    &age,
+                    Rect {
+                        left: right - 86.0 * s,
+                        top: stats_top,
+                        right,
+                        bottom: stats_top + 16.0 * s,
+                    },
+                    &self.small_format,
+                    &self.sidebar_text_faint,
+                    2,
+                );
+            }
+            self.line(
+                left,
+                rect.bottom,
+                right,
+                rect.bottom,
+                1.0 * s,
+                &self.sidebar_line,
             );
         }
     }
@@ -12378,6 +12364,33 @@ fn format_comment_time(unix: i64) -> String {
         } else {
             format!("{year:04}-{month:02}-{day:02}")
         }
+    }
+}
+
+/// Relative publish age for 相关推荐: `3小时前`, `2天前`, `1个月前`.
+fn format_relative_age(unix: i64) -> String {
+    if unix <= 0 {
+        return String::new();
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(unix);
+    let delta = (now - unix).max(0);
+    if delta < 60 {
+        "刚刚".to_string()
+    } else if delta < 3_600 {
+        format!("{}分钟前", delta / 60)
+    } else if delta < 86_400 {
+        format!("{}小时前", delta / 3_600)
+    } else if delta < 172_800 {
+        "昨天".to_string()
+    } else if delta < 2_592_000 {
+        format!("{}天前", delta / 86_400)
+    } else if delta < 31_536_000 {
+        format!("{}个月前", delta / 2_592_000)
+    } else {
+        format!("{}年前", delta / 31_536_000)
     }
 }
 

@@ -1850,6 +1850,9 @@ impl Engine {
             engine.state.audio_index
         ));
         let _ = engine.detail_tx.send(DetailRequest::Info);
+        // Warm the related list immediately; the sidebar tab should already
+        // have data the first time it is opened.
+        engine.request_related();
         log::line("detail info requested");
         log::line(&format!(
             "danmaku visible={} layer=ready",
@@ -10288,6 +10291,9 @@ impl Engine {
         self.related_loading = false;
         self.related_loaded = false;
         self.related_error = None;
+        // Preload immediately after the source is attached; the tab should be
+        // ready before the user reaches it.
+        self.request_related();
         if self.sidebar_tab == SidebarTab::Related {
             self.sidebar_scroll = 0.0;
             self.sidebar_scroll_target = 0.0;

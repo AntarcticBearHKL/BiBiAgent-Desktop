@@ -810,41 +810,22 @@ fn load_related(
     let mut items = runtime
         .block_on(session.related(bvid))
         .map_err(|error| anyhow!("related: {error:#}"))?;
-    // The endpoint returns a bounded list; cap the cover downloads so a video
-    // with a long related list cannot pin dozens of images per open.
+    // The sidebar is text-only now. Do not download 24 covers on the preload
+    // path just to hide them; the list itself is ready after one API call.
     items.truncate(24);
-    let covers = runtime.block_on(async {
-        futures::future::join_all(items.iter().map(|item| async {
-            let url = item.pic.trim();
-            if url.is_empty() {
-                None
-            } else {
-                session.fetch_thumb(url).await.ok()
-            }
-        }))
-        .await
-    });
     let related = items
         .into_iter()
-        .zip(covers)
-        .map(|(item, cover)| RelatedVideoUi {
+        .map(|item| RelatedVideoUi {
             bvid: item.bvid,
             cid: item.cid,
             title: item.title,
             owner: item.owner,
             views: item.view,
+            pub_ts: item.pub_ts,
             duration: item.duration,
-            cover: cover.map(|data| {
-                let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
-                image(id, data)
-            }),
         })
         .collect::<Vec<_>>();
-    log::line(&format!(
-        "detail related bvid={bvid} n={} covers={}",
-        related.len(),
-        related.iter().filter(|item| item.cover.is_some()).count()
-    ));
+    log::line(&format!("detail related bvid={bvid} n={}", related.len()));
     Ok(related)
 }
 
