@@ -28,6 +28,14 @@ mod downloads;
 
 use downloads::Downloads;
 
+// One-shot engine warm-up. The boot screen polls `app.warmup` and only enters
+// after every flag is set, so the first player open and the first page visit
+// reuse this work instead of paying it again.
+static WARM_SHADERS: AtomicBool = AtomicBool::new(false);
+static WARM_FONTS: AtomicBool = AtomicBool::new(false);
+static WARM_HWDECODE: AtomicBool = AtomicBool::new(false);
+static WARM_GPU: AtomicBool = AtomicBool::new(false);
+
 type Rpc<T> = std::result::Result<T, String>;
 
 fn e(error: impl std::fmt::Display) -> String {
@@ -441,6 +449,51 @@ fn warm_session(session: Arc<Session>) {
     });
 }
 
+/// Run one boot warm-up job on its own thread and mark its flag when it
+/// finishes. A failed spawn marks the step done instead of holding boot forever.
+fn spawn_warm(
+    name: &'static str,
+    flag: &'static AtomicBool,
+    work: impl FnOnce() + Send + 'static,
+) {
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            work();
+            flag.store(true, Ordering::SeqCst);
+        });
+    if spawned.is_err() {
+        flag.store(true, Ordering::SeqCst);
+    }
+}
+
+fn warmup_json() -> Value {
+    let states = [
+        WARM_SHADERS.load(Ordering::SeqCst),
+        WARM_FONTS.load(Ordering::SeqCst),
+        WARM_HWDECODE.load(Ordering::SeqCst),
+        WARM_GPU.load(Ordering::SeqCst),
+    ];
+    let done = states.iter().filter(|value| **value).count();
+    let step = if done == states.len() {
+        "播放器预热完成"
+    } else if !states[1] {
+        "正在加载播放器字体…"
+    } else if !states[2] {
+        "正在检测硬件解码器…"
+    } else if !states[0] {
+        "正在编译视频着色器…"
+    } else {
+        "正在初始化图形设备…"
+    };
+    json!({
+        "ready": done == states.len(),
+        "done": done,
+        "total": states.len(),
+        "step": step,
+    })
+}
+
 fn player_json(id: &str, player: &Player) -> Value {
     let (owner_mid, owner_click_seq) = player.owner_click();
     json!({
@@ -491,20 +544,23 @@ async fn main() -> Result<()> {
     // D3DCompile for the video passes is the largest first-open cost. Compile
     // the bytecode beside startup so the first window paints immediately;
     // the cache in `enhance` is process-wide.
-    let _ = std::thread::Builder::new()
-        .name("shader-prewarm".into())
-        .spawn(|| native_player::prewarm_shaders());
-    // The codec-support probes are process-wide and final. Run them beside
-    // startup so the first player open does not pay them on its loading card.
-    let _ = std::thread::Builder::new()
-        .name("hwdecode-prewarm".into())
-        .spawn(|| {
-            std::thread::sleep(Duration::from_millis(1_500));
-            native_player::prewarm_hwdecode();
-        });
+    spawn_warm("shader-prewarm", &WARM_SHADERS, native_player::prewarm_shaders);
+    // The four bundled Alibaba PuHuiTi faces are 34 MB. Loading them here means
+    // `Overlay::new` only creates its D2D/DirectWrite wrappers on first open.
+    spawn_warm("font-prewarm", &WARM_FONTS, native_player::prewarm_fonts);
+    // The codec-support probes are process-wide and final. They used to wait
+    // 1.5 s so they would not compete with the first feed, but boot now waits
+    // for all of them anyway; starting immediately removes that fixed tail.
+    spawn_warm(
+        "hwdecode-prewarm",
+        &WARM_HWDECODE,
+        native_player::prewarm_hwdecode,
+    );
     // Warm the D3D11/DXGI device path now, so the first click is not the one
     // paying the driver initialization before the loading window appears.
-    native_player::prewarm_gpu();
+    if !native_player::prewarm_gpu(|| WARM_GPU.store(true, Ordering::SeqCst)) {
+        WARM_GPU.store(true, Ordering::SeqCst);
+    }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .context("bind control port")?;
@@ -743,6 +799,7 @@ async fn apply_enhance_settings(app: &Arc<App>, settings: &Settings) {
 async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
     match method {
         "app.ping" => Ok(json!("pong")),
+        "app.warmup" => Ok(warmup_json()),
         "app.bootstrap" => {
             let settings = app.public_settings().await;
             let account = app.account.lock().await.clone().map(public_account);

@@ -37,8 +37,6 @@ let cachedSearch: {
   hot: Array<{ keyword: string; show_name: string }>;
   history: string[];
 } | null = null;
-/// Non-home warming runs once per login. Reset when the account changes.
-let warmingAfterEnter = false;
 
 /// The home page consumes the gate's feed exactly once, so entering the shell
 /// never shows a skeleton or a second network round-trip. The cache is kept for
@@ -63,18 +61,23 @@ export function clearPreloadedData(): void {
   cachedFeed = null;
   cachedFeedFiltered = false;
   cachedSearch = null;
-  warmingAfterEnter = false;
   resetFreshFeedCache();
   clearPageCache();
 }
 
 /// After a QR login the gate reloads the recommendation once with the new
 /// session, so the first screen is already the signed-in feed rather than the
-/// anonymous one that was fetched while waiting for the scan.
-export async function refreshFeedAfterLogin(account?: Account | null): Promise<FeedVideo[]> {
+/// anonymous one that was fetched while waiting for the scan. The whole
+/// post-login warm-up runs before `onEnter`, so the shell never starts a page
+/// or player initialization the boot screen could have finished.
+export async function refreshFeedAfterLogin(
+  account?: Account | null,
+  report: (progress: PreloadProgress) => void = () => {},
+): Promise<FeedVideo[]> {
   // Always fetch a fresh signed-in feed; a page-cache entry from the anonymous
   // preload must not be served here.
   resetFreshFeedCache();
+  report({ value: 0.06, step: '正在加载登录后的首页推荐…' });
   const feed = await callRaw<FeedVideo[]>('feed.home', { fresh: 0, count: STARTUP_FEED_COUNT });
   if (feed[0]?.pic) {
     localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
@@ -83,9 +86,17 @@ export async function refreshFeedAfterLogin(account?: Account | null): Promise<F
     cachedFeed = feed;
     cachedFeedFiltered = false;
   }
-  const covers = feed.slice(0, 12).map((item) => cardCover(item.pic)).filter(Boolean);
+  report({ value: 0.32, step: '正在加载登录后的首页预览…' });
+  const covers = feed.slice(0, BOOT_COVER_COUNT).map((item) => cardCover(item.pic)).filter(Boolean);
   await Promise.all(covers.map(waitImage));
-  warmAfterEnter(account ?? null);
+  if (document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
+  report({ value: 0.55, step: '正在预载登录后的页面数据…' });
+  await warmBeforeEnter(account ?? null, report, 0.55, 0.36);
+  report({ value: 0.93, step: '正在预热播放器…' });
+  await waitEngineWarm(report, 0.93, 0.985);
+  report({ value: 1, step: '全部准备完成' });
   return feed;
 }
 
@@ -146,12 +157,20 @@ interface PreloadJob {
 }
 
 async function prefetchPage(job: PreloadJob): Promise<any | null> {
+  const request = callRaw<any>(job.method, job.params);
+  // A slow page must not hold boot forever, but its answer is still useful:
+  // keep the request alive and cache it if it arrives after this job's slot.
+  // Boot keeps warming other pages for several more seconds, so the entry
+  // hand-off usually finds even the timed-out rows in the cache.
+  request
+    .then((data) => {
+      if (data !== null && data !== undefined) {
+        putPageCache(job.method, job.params, data);
+      }
+    })
+    .catch(() => {});
   try {
-    const data = await withTimeout<any>(
-      callRaw<any>(job.method, job.params),
-      job.timeout ?? 5000,
-      null,
-    );
+    const data = await withTimeout<any>(request, job.timeout ?? 5000, null);
     if (data === null || data === undefined) return null;
     putPageCache(job.method, job.params, data);
     return data;
@@ -166,6 +185,7 @@ async function prefetchPage(job: PreloadJob): Promise<any | null> {
 export async function preloadPages(
   account: Account | null,
   onProgress?: (done: number, total: number) => void,
+  onCovers?: (done: number, total: number) => void,
 ): Promise<void> {
   const jobs: PreloadJob[] = [];
   if (account) {
@@ -196,8 +216,8 @@ export async function preloadPages(
   }
   let done = 0;
   const warmed: any[] = [];
-  // Page warming is background work. Three concurrent jobs keep it from
-  // saturating the same connection pool the home feed and its covers need.
+  // The boot screen owns the network once the home feed and its covers are
+  // done, so six page jobs can run at once without slowing the first paint.
   let jobCursor = 0;
   const jobWorker = async () => {
     while (true) {
@@ -211,19 +231,22 @@ export async function preloadPages(
     }
   };
   await Promise.all(
-    Array.from({ length: Math.min(3, jobs.length) }, () => jobWorker()),
+    Array.from({ length: Math.min(6, jobs.length) }, () => jobWorker()),
   );
 
   const urls: string[] = [];
   for (const data of warmed) collectCovers(data, urls, 6);
   const covers = [...new Set(urls)].slice(0, 32).map((url) => cardCover(url)).filter(Boolean);
   let coverCursor = 0;
+  let coverDone = 0;
   const coverWorker = async () => {
     while (true) {
       const index = coverCursor;
       coverCursor += 1;
       if (index >= covers.length) return;
       await waitImage(covers[index]);
+      coverDone += 1;
+      onCovers?.(coverDone, covers.length);
     }
   };
   await Promise.all(
@@ -231,13 +254,16 @@ export async function preloadPages(
   );
 }
 
-/// Warm everything that is not the home feed after the shell is already on
-/// screen. The home feed is the only startup request allowed to hold entry;
-/// search, page data and the refresh buffer must not compete with it.
-export function warmAfterEnter(account: Account | null): void {
-  if (warmingAfterEnter) return;
-  warmingAfterEnter = true;
-  Promise.all([
+/// Warm everything that is not the home feed while the boot screen is still
+/// visible. Search, page data and the refresh buffer start together; the first
+/// screen's covers are already done by the time this phase begins.
+async function warmBeforeEnter(
+  account: Account | null,
+  report: (progress: PreloadProgress) => void,
+  base: number,
+  span: number,
+): Promise<void> {
+  const search = Promise.all([
     withTimeout(call<Array<{ keyword: string; show_name: string }>>('search.hot').catch(() => []), 4000, []),
     withTimeout(call<string[]>('search.history.get').catch(() => []), 4000, []),
   ])
@@ -247,8 +273,61 @@ export function warmAfterEnter(account: Account | null): void {
       cachedSearch = { hot, history };
     })
     .catch(() => {});
-  preloadPages(account).catch(() => {});
-  warmFreshFeeds(2).catch(() => {});
+  // The refresh buffer is two full feed batches. Fetch it beside the page
+  // jobs instead of adding its two round-trips after them; both are cached
+  // before entry, so the first 换一换 is also a pure cache hit.
+  const fresh = warmFreshFeeds(2).catch(() => {});
+
+  await preloadPages(
+    account,
+    (done, total) => {
+      report({
+        value: base + span * 0.82 * (total ? done / total : 1),
+        step: `正在预载页面数据 ${done}/${total}…`,
+      });
+    },
+    (done, total) => {
+      report({
+        value: base + span * (0.82 + 0.18 * (total ? done / total : 1)),
+        step: `正在预载页面封面 ${done}/${total}…`,
+      });
+    },
+  );
+  await search;
+  await fresh;
+  report({ value: base + span, step: '正在准备首页刷新缓存…' });
+}
+
+/// The engine starts its shader/font/hwdecode/GPU warm-up in parallel with the
+/// feed. Wait for the real completion flag so entering the shell cannot race a
+/// half-warmed player. A dead warm-up thread must not hold boot forever.
+async function waitEngineWarm(
+  report: (progress: PreloadProgress) => void,
+  base: number,
+  end: number,
+): Promise<void> {
+  const started = performance.now();
+  for (;;) {
+    try {
+      const status = await callRaw<{ ready: boolean; done: number; total: number; step?: string }>('app.warmup');
+      if (status?.ready) {
+        report({ value: end, step: '播放器预热完成' });
+        return;
+      }
+      const fraction = status?.total ? Math.min(0.95, status.done / status.total) : 0;
+      report({
+        value: base + (end - base) * fraction,
+        step: status?.step || '正在预热播放器…',
+      });
+    } catch {
+      /* engine socket may be briefly unavailable; retry below */
+    }
+    if (performance.now() - started > 15_000) {
+      report({ value: end, step: '播放器预热超时，已继续启动' });
+      return;
+    }
+    await delay(120);
+  }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -268,11 +347,10 @@ function delay(ms: number): Promise<void> {
 /// timeout so one dead CDN edge cannot hold the shell forever.
 const COVER_TIMEOUT_MS = 3000;
 const COVER_CONCURRENCY = 10;
-/// The boot screen only waits for the cards that can be on the first screen.
-/// Loading every cover before entering was the largest fixed startup delay on
-/// a slow CDN: 35–56 images at 10 concurrent, each with a 3s timeout.
+/// The boot screen waits for every card that can be on the first screen. Each
+/// load is already bounded by `COVER_TIMEOUT_MS`, so no separate overall budget
+/// is needed; entering with half a row of empty boxes was the visible cost.
 const BOOT_COVER_COUNT = 12;
-const BOOT_COVER_BUDGET_MS = 1_500;
 
 function loadCoverImage(url: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -309,6 +387,8 @@ function loadCoverImage(url: string): Promise<boolean> {
 async function preloadFeedCovers(
   feed: FeedVideo[],
   report: (progress: PreloadProgress) => void,
+  base: number,
+  span: number,
 ): Promise<void> {
   const targets = feed
     .slice(0, BOOT_COVER_COUNT)
@@ -321,7 +401,6 @@ async function preloadFeedCovers(
   if (!total) return;
   let done = 0;
   let cursor = 0;
-  let closed = false;
   const worker = async () => {
     while (true) {
       const index = cursor;
@@ -333,24 +412,15 @@ async function preloadFeedCovers(
         ok = await loadCoverImage(target.full);
       }
       done += 1;
-      if (!closed) {
-        report({
-          value: 0.76 + 0.22 * (done / total),
-          step: `正在加载首页预览 ${done}/${total}…`,
-        });
-      }
+      report({
+        value: base + span * (done / total),
+        step: `正在加载首页预览 ${done}/${total}…`,
+      });
     }
   };
-  const work = Promise.all(
+  await Promise.all(
     Array.from({ length: Math.min(COVER_CONCURRENCY, total) }, () => worker()),
   );
-  // Never let one slow CDN edge hold the shell. The workers keep warming the
-  // remaining first-screen covers while the home page paints.
-  await Promise.race([
-    work,
-    new Promise<void>((resolve) => window.setTimeout(resolve, BOOT_COVER_BUDGET_MS)),
-  ]);
-  closed = true;
 }
 
 async function bootstrapWithRetry(report: (progress: PreloadProgress) => void): Promise<BootstrapData> {
@@ -361,7 +431,7 @@ async function bootstrapWithRetry(report: (progress: PreloadProgress) => void): 
     } catch (error: any) {
       lastError = error;
       report({
-        value: Math.min(0.18, 0.04 + attempt * 0.004),
+        value: Math.min(0.12, 0.04 + attempt * 0.004),
         step: '正在启动视频引擎…',
       });
       await delay(500);
@@ -370,9 +440,10 @@ async function bootstrapWithRetry(report: (progress: PreloadProgress) => void): 
   throw lastError || new Error('视频引擎启动超时');
 }
 
-/// Load the home page before the saved account enters. Only the home feed and
-/// one account check may block entry; every other page is warmed afterwards by
-/// `warmAfterEnter`.
+/// Load the home page and every default page view before the saved account
+/// enters. The boot screen is the only place allowed to pay first-start work:
+/// feed, covers, search, page caches, refresh buffer and the engine's player
+/// warm-up all finish here, so the shell only consumes cached results.
 export async function preloadAll(
   report: (progress: PreloadProgress) => void,
   onBootstrap?: (bootstrap: BootstrapData) => void,
@@ -385,9 +456,6 @@ export async function preloadAll(
     step: bootstrap.account ? `正在恢复 ${bootstrap.account.uname} 的账号…` : '正在准备登录…',
   });
 
-  // The home feed is the only page that may hold the boot screen. Search and
-  // the other tabs are warmed after the shell is visible, so a slow page can
-  // never delay the first screen again.
   let feed: FeedVideo[] = [];
   let feedError = '';
   // The account check is independent of the feed. Start it now and await it
@@ -397,7 +465,7 @@ export async function preloadAll(
         .then((nav) => ({ nav }))
         .catch(() => null)
     : Promise.resolve(null);
-  report({ value: 0.34, step: '正在加载首页推荐…' });
+  report({ value: 0.30, step: '正在加载首页推荐…' });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       feed = await callRaw<FeedVideo[]>('feed.home', {
@@ -416,7 +484,7 @@ export async function preloadAll(
   // explicit NotLoggedIn logs out.
   let sessionExpired = false;
   if (bootstrap.account) {
-    report({ value: 0.72, step: `正在确认 ${bootstrap.account.uname} 的账号…` });
+    report({ value: 0.50, step: `正在确认 ${bootstrap.account.uname} 的账号…` });
     const result = await navCheck;
     if (result?.nav?.NotLoggedIn) {
       await call('login.logout').catch(() => {});
@@ -433,7 +501,7 @@ export async function preloadAll(
     let watched = new Set<string>();
     let watchedReady = !bootstrap.settings.feed_filter_watched;
     if (bootstrap.settings.feed_filter_watched) {
-      report({ value: 0.74, step: '正在读取观看记录…' });
+      report({ value: 0.52, step: '正在读取观看记录…' });
       try {
         const list = await call<string[]>('watch.bvids');
         watched = new Set(Array.isArray(list) ? list : []);
@@ -453,23 +521,34 @@ export async function preloadAll(
     localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
   }
   if (feed.length) {
-    report({ value: 0.76, step: '正在加载首页预览…' });
-    await preloadFeedCovers(feed, report);
-    // The cards' names are part of the feed payload; waiting for the bundled
-    // font keeps the first paint from swapping from a fallback face.
-    if (document.fonts?.ready) {
-      await document.fonts.ready.catch(() => {});
-    }
-    report({ value: 0.99, step: '正在准备首页…' });
+    report({ value: 0.54, step: '正在加载首页预览…' });
+    await preloadFeedCovers(feed, report, 0.54, 0.16);
   }
+  // The cards' names are part of the feed payload; waiting for the bundled
+  // font keeps the first paint from swapping from a fallback face.
+  report({ value: 0.71, step: '正在准备字体…' });
+  if (document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
+  report({ value: 0.72, step: '正在预载其他页面…' });
+  await warmBeforeEnter(bootstrap.account, report, 0.72, 0.20);
+  report({ value: 0.93, step: '正在预热播放器…' });
+  await waitEngineWarm(report, 0.93, 0.985);
   cachedFeed = feed;
   report({
     value: 1,
     step: feed.length
-      ? '首页已就绪'
+      ? '全部准备完成'
       : feedError
         ? '首页加载失败，可重试或以游客进入'
         : '首页暂时没有内容',
   });
-  return { bootstrap, feed, hot: [], history: [], feedError, sessionExpired };
+  return {
+    bootstrap,
+    feed,
+    hot: cachedSearch?.hot ?? [],
+    history: cachedSearch?.history ?? [],
+    feedError,
+    sessionExpired,
+  };
 }

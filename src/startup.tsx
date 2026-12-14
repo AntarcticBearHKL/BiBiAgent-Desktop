@@ -4,7 +4,7 @@ import { call } from './api';
 import App from './App';
 import { WindowResizeGrip } from './components/WindowResizeGrip';
 import { LoginQrPlaceholder, LoginSurface, loginQrColors, readLastAccount } from './components/LoginSurface';
-import { preloadAll, refreshFeedAfterLogin, warmAfterEnter, type BootstrapData, type PreloadData, type PreloadProgress } from './preload';
+import { preloadAll, refreshFeedAfterLogin, type BootstrapData, type PreloadData, type PreloadProgress } from './preload';
 import { IconClose, IconMax, IconMin } from './components/Icons';
 import type { Account, Settings } from './types';
 
@@ -127,6 +127,7 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
   const [qrError, setQrError] = useState('');
   const [polling, setPolling] = useState(false);
   const [entering, setEntering] = useState(false);
+  const [enterProgress, setEnterProgress] = useState<PreloadProgress | null>(null);
   const [scanned, setScanned] = useState<Account | null>(null);
   const [last] = useState<Account | null>(() => readLastAccount());
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -194,10 +195,12 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
           if (result.account) {
             setScanned(result.account);
             onAccount(result.account);
-            await refreshFeedAfterLogin(result.account).catch(() => {});
+            setEnterProgress({ value: 0.05, step: '登录成功，正在恢复首页…' });
+            await refreshFeedAfterLogin(result.account, (next) => setEnterProgress(next)).catch(() => {});
             onEnter();
           } else {
             setEntering(false);
+            setEnterProgress(null);
             setQrError('登录成功但没有返回账号信息，点击重试');
           }
           return;
@@ -228,13 +231,12 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
 
   if (entering) {
     return (
-      <LoginScreen closeAction={closeAction}>
-        <LoginSurface
-          account={scanned}
-          progress={null}
-          status="登录成功，正在进入主页…"
-        />
-      </LoginScreen>
+      <LoginLoading
+        closeAction={closeAction}
+        progress={enterProgress?.value}
+        step={enterProgress?.step || '登录成功，正在进入主页…'}
+        account={scanned}
+      />
     );
   }
 
@@ -314,14 +316,9 @@ export default function Startup() {
         setAccount(result.bootstrap.account);
         applyTheme(result.bootstrap.settings);
         if (result.bootstrap.account) {
+          // `preloadAll` has already warmed search, every default page and the
+          // engine player. Entering is a pure hand-off to cached data.
           setEntered(true);
-          // Let the home screen paint first; page/search warming must never
-          // delay the first frame of the shell. A short delay lets the first
-          // screen's covers and the feed's next page use the connection pool
-          // before the twelve background page jobs start.
-          setTimeout(() => {
-            if (!cancelled) warmAfterEnter(result.bootstrap.account);
-          }, 1_800);
         }
       })
       .catch((reason: any) => {

@@ -12026,6 +12026,19 @@ fn loaded_font_files() -> &'static OnceLock<Vec<std::path::PathBuf>> {
     &LOADED_FONTS
 }
 
+/// Load the bundled faces before the first overlay is built. The result is
+/// process-wide, so `Overlay::new` sees the same `OnceLock` and only creates
+/// its D2D/DirectWrite objects.
+pub(crate) fn prewarm_fonts() {
+    let started = std::time::Instant::now();
+    let loaded = player_font_loaded();
+    crate::log::line(&format!(
+        "player fonts prewarm {} in {:.1}ms",
+        if loaded { "ready" } else { "missing" },
+        started.elapsed().as_secs_f32() * 1000.0
+    ));
+}
+
 fn player_font_loaded() -> bool {
     static LOADED: OnceLock<bool> = OnceLock::new();
     *LOADED.get_or_init(|| {

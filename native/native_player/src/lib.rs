@@ -50,6 +50,13 @@ pub fn unload_player_fonts() {
     overlay::unload_player_fonts();
 }
 
+/// Load the four bundled Alibaba PuHuiTi faces during engine startup. The
+/// player overlay owns the same process-wide `OnceLock`, so the first window
+/// reuses these faces instead of reading 34 MB from disk on its open path.
+pub fn prewarm_fonts() {
+    overlay::prewarm_fonts();
+}
+
 /// Probe the NVDEC decoders before the first video is opened. The first
 /// `source::resolve` otherwise runs up to four short ffmpeg jobs on its
 /// critical path just to learn which codecs this GPU accepts.
@@ -68,18 +75,25 @@ pub fn prewarm_shaders() {
 /// Create one D3D11 device at engine startup and keep it alive for the life of
 /// the process. The first player otherwise pays DXGI/driver initialization
 /// (~280 ms) before its window can be shown; later windows reuse the warmed
-/// driver path (~20 ms).
-pub fn prewarm_gpu() {
-    let _ = std::thread::Builder::new()
+/// driver path (~20 ms). `done` runs on the warm-up thread after the device
+/// path is ready (or after a failed attempt), so boot can report real progress.
+/// Returns false when the thread could not be started.
+pub fn prewarm_gpu(done: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new()
         .name("gpu-prewarm".into())
-        .spawn(|| match gpu::Gpu::new() {
+        .spawn(move || match gpu::Gpu::new() {
             Ok(device) => {
                 log::line("gpu prewarm ready");
+                done();
                 std::thread::sleep(std::time::Duration::from_secs(24 * 60 * 60));
                 drop(device);
             }
-            Err(error) => log::line(&format!("gpu prewarm failed: {error:#}")),
-        });
+            Err(error) => {
+                log::line(&format!("gpu prewarm failed: {error:#}"));
+                done();
+            }
+        })
+        .is_ok()
 }
 
 use std::sync::mpsc::{self, Receiver, Sender};
