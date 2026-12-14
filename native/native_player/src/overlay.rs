@@ -287,6 +287,8 @@ pub struct RelatedVideoUi {
     pub pub_ts: i64,
     /// Duration in seconds.
     pub duration: u64,
+    /// 480px thumbnail for the left preview.
+    pub cover: Option<ImageData>,
 }
 
 /// One row's progress after merging the stored ledger with the live clock.
@@ -1451,11 +1453,11 @@ impl Layout {
         }
     }
 
-    /// Row `index` of the 相关推荐 list. Three text lines: title, UP name,
-    /// views / relative publish time.
+    /// Row `index` of the 相关推荐 list. A left preview plus three text lines:
+    /// title, UP name, views / relative publish time.
     pub fn related_row(&self, index: usize, scroll: f32) -> Rect {
         let s = self.scale;
-        let h = 76.0 * s;
+        let h = 92.0 * s;
         let top = self.sidebar_content.top + 52.0 * s + index as f32 * h - scroll;
         Rect {
             left: self.sidebar_content.left,
@@ -1467,7 +1469,7 @@ impl Layout {
 
     /// Full height of the related header + rows, for the engine's scroll clamp.
     pub fn related_content_height(&self, count: usize) -> f32 {
-        (52.0 + 76.0 * count as f32) * self.scale
+        (52.0 + 92.0 * count as f32) * self.scale
     }
 
     /// Row `index` of the 设置 list. When `expanded_row` is open, the inline
@@ -2397,6 +2399,8 @@ pub struct Overlay {
     sidebar_text: ID2D1SolidColorBrush,
     sidebar_text_dim: ID2D1SolidColorBrush,
     sidebar_text_faint: ID2D1SolidColorBrush,
+    /// Scratch brush for the tiered play-count / publish-age labels.
+    related_stat: ID2D1SolidColorBrush,
     sidebar_panel_bg: ID2D1SolidColorBrush,
     sidebar_panel_line: ID2D1SolidColorBrush,
     sidebar_chip: ID2D1SolidColorBrush,
@@ -2634,6 +2638,7 @@ impl Overlay {
             let sidebar_text = solid(&render_target, color(242, 245, 250, 1.0))?;
             let sidebar_text_dim = solid(&render_target, color(205, 213, 226, 0.78))?;
             let sidebar_text_faint = solid(&render_target, color(214, 221, 232, 0.55))?;
+            let related_stat = solid(&render_target, color(205, 213, 226, 0.78))?;
             let sidebar_panel_bg = solid(&render_target, color(16, 17, 22, 0.95))?;
             let sidebar_panel_line = solid(&render_target, color(255, 255, 255, 0.08))?;
             let sidebar_chip = solid(&render_target, color(255, 255, 255, 0.08))?;
@@ -2804,6 +2809,7 @@ impl Overlay {
                 sidebar_text,
                 sidebar_text_dim,
                 sidebar_text_faint,
+                related_stat,
                 sidebar_panel_bg,
                 sidebar_panel_line,
                 sidebar_chip,
@@ -4838,59 +4844,111 @@ impl Overlay {
             if rect.bottom < content.top || rect.top > content.bottom {
                 continue;
             }
-            let left = content.left + 2.0 * s;
-            let right = content.right - 2.0 * s;
-            let title_top = rect.top + 6.0 * s;
+            let hot = model
+                .pointer
+                .map(|(x, y)| rect.contains(x, y))
+                .unwrap_or(false);
+            if hot {
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(rect),
+                    radiusX: 10.0 * s,
+                    radiusY: 10.0 * s,
+                };
+                self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_hover);
+            }
+            let left = content.left + 4.0 * s;
+            let right = content.right - 4.0 * s;
+            let cover = Rect {
+                left,
+                top: rect.top + 4.0 * s,
+                right: left + 132.0 * s,
+                bottom: rect.top + 80.0 * s,
+            };
+            let drawn = item
+                .cover
+                .as_ref()
+                .map(|image| self.draw_image_rounded(image, cover, 8.0 * s))
+                .unwrap_or(false);
+            if !drawn {
+                self.cover_placeholder(cover);
+            }
+            if item.duration > 0 {
+                let label = format_time(item.duration.saturating_mul(1000));
+                let badge_w = (label.chars().count() as f32 * 6.0 + 10.0) * s;
+                let badge = Rect {
+                    left: cover.right - badge_w - 4.0 * s,
+                    top: cover.bottom - 20.0 * s,
+                    right: cover.right - 4.0 * s,
+                    bottom: cover.bottom - 4.0 * s,
+                };
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(badge),
+                    radiusX: 3.0 * s,
+                    radiusY: 3.0 * s,
+                };
+                self.d2d.FillRoundedRectangle(&rounded, &self.window_bg);
+                self.text_box(
+                    &label,
+                    badge,
+                    &self.comment_meta_format,
+                    &self.sidebar_wallpaper,
+                    1,
+                );
+            }
+            let body_left = cover.right + 10.0 * s;
+            let body_right = right;
             // One line, measured conservatively for CJK at this font size.
-            let title_max = (((right - left) / (13.0 * s)).floor() as usize)
+            let title_max = (((body_right - body_left) / (13.0 * s)).floor() as usize)
                 .saturating_sub(1)
                 .max(8);
             self.text(
                 &ellipsize(item.title.trim(), title_max),
-                left,
-                title_top,
-                right - left,
+                body_left,
+                rect.top + 6.0 * s,
+                body_right - body_left,
                 &self.comment_body_format,
                 &self.sidebar_text,
             );
-            let up_top = title_top + 22.0 * s;
             self.text_box(
-                &ellipsize(item.owner.trim(), 28),
+                &ellipsize(item.owner.trim(), 22),
                 Rect {
-                    left,
-                    top: up_top,
-                    right,
-                    bottom: up_top + 16.0 * s,
+                    left: body_left,
+                    top: rect.top + 28.0 * s,
+                    right: body_right,
+                    bottom: rect.top + 44.0 * s,
                 },
                 &self.small_format,
                 &self.sidebar_text_dim,
                 0,
             );
-            let stats_top = rect.bottom - 20.0 * s;
+            let stats_top = rect.top + 58.0 * s;
+            self.related_stat
+                .SetColor(&play_tier_color(item.views, model.light_sidebar));
             self.text_box(
-                &format!("{} 播放", compact_number(item.views)),
+                &format!("{}播放", compact_number(item.views)),
                 Rect {
-                    left,
+                    left: body_left,
                     top: stats_top,
-                    right: right - 86.0 * s,
-                    bottom: stats_top + 16.0 * s,
+                    right: body_right - 80.0 * s,
+                    bottom: stats_top + 17.0 * s,
                 },
                 &self.small_format,
-                &self.sidebar_text_faint,
+                &self.related_stat,
                 0,
             );
             let age = format_relative_age(item.pub_ts);
             if !age.is_empty() {
+                self.related_stat.SetColor(&freshness_color(item.pub_ts));
                 self.text_box(
                     &age,
                     Rect {
-                        left: right - 86.0 * s,
+                        left: body_right - 80.0 * s,
                         top: stats_top,
-                        right,
-                        bottom: stats_top + 16.0 * s,
+                        right: body_right,
+                        bottom: stats_top + 17.0 * s,
                     },
                     &self.small_format,
-                    &self.sidebar_text_faint,
+                    &self.related_stat,
                     2,
                 );
             }
@@ -12380,7 +12438,8 @@ fn format_comment_time(unix: i64) -> String {
     }
 }
 
-/// Relative publish age for 相关推荐: `3小时前`, `2天前`, `1个月前`.
+/// Relative publish age for 相关推荐, using the same ladder as the home card:
+/// `刚刚 / N小时前 / N天前 / N周前 / N个月前 / N季度前 / N年前`.
 fn format_relative_age(unix: i64) -> String {
     if unix <= 0 {
         return String::new();
@@ -12390,20 +12449,65 @@ fn format_relative_age(unix: i64) -> String {
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(unix);
     let delta = (now - unix).max(0);
-    if delta < 60 {
+    let day = 86_400;
+    if delta < 3_600 {
         "刚刚".to_string()
-    } else if delta < 3_600 {
-        format!("{}分钟前", delta / 60)
-    } else if delta < 86_400 {
+    } else if delta < day {
         format!("{}小时前", delta / 3_600)
-    } else if delta < 172_800 {
-        "昨天".to_string()
-    } else if delta < 2_592_000 {
-        format!("{}天前", delta / 86_400)
-    } else if delta < 31_536_000 {
-        format!("{}个月前", delta / 2_592_000)
+    } else if delta < 7 * day {
+        format!("{}天前", delta / day)
+    } else if delta < 30 * day {
+        format!("{}周前", delta / (7 * day))
+    } else if delta < 90 * day {
+        format!("{}个月前", delta / (30 * day))
+    } else if delta < 365 * day {
+        format!("{}季度前", delta / (90 * day))
     } else {
-        format!("{}年前", delta / 31_536_000)
+        format!("{}年前", delta / (365 * day))
+    }
+}
+
+/// Bilibili's play-count colour ladder from `--play-*` (light / dark values).
+fn play_tier_color(views: u64, light: bool) -> D2D1_COLOR_F {
+    if views >= 10_000_000 {
+        if light { color(211, 69, 61, 1.0) } else { color(255, 133, 120, 1.0) }
+    } else if views >= 1_000_000 {
+        if light { color(199, 119, 0, 1.0) } else { color(255, 179, 92, 1.0) }
+    } else if views >= 100_000 {
+        if light { color(47, 124, 246, 1.0) } else { color(127, 182, 255, 1.0) }
+    } else if views >= 10_000 {
+        if light { color(47, 138, 90, 1.0) } else { color(106, 211, 162, 1.0) }
+    } else if light {
+        color(111, 108, 102, 1.0)
+    } else {
+        color(179, 175, 166, 1.0)
+    }
+}
+
+/// Home-card freshness tints: today coral, week amber, month teal, quarter
+/// blue, year violet, older slate.
+fn freshness_color(unix: i64) -> D2D1_COLOR_F {
+    if unix <= 0 {
+        return color(138, 144, 155, 1.0);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(unix);
+    let age = (now - unix).max(0);
+    let day = 86_400;
+    if age < day {
+        color(217, 120, 98, 1.0)
+    } else if age < 7 * day {
+        color(201, 152, 79, 1.0)
+    } else if age < 30 * day {
+        color(79, 154, 131, 1.0)
+    } else if age < 90 * day {
+        color(92, 132, 198, 1.0)
+    } else if age < 365 * day {
+        color(138, 120, 184, 1.0)
+    } else {
+        color(138, 144, 155, 1.0)
     }
 }
 

@@ -226,6 +226,28 @@ fn image(id: u64, (rgba, width, height): (Vec<u8>, u32, u32)) -> ImageData {
     }
 }
 
+/// The sidebar draws a 132×76 preview; request the same 480px CDN rendition
+/// the home cards use instead of pulling the full-resolution archive cover.
+fn related_thumb_url(url: &str) -> String {
+    let url = url.trim();
+    if url.is_empty()
+        || !url.contains("hdslb.com/bfs/")
+        || url.contains('@')
+        || url.to_ascii_lowercase().ends_with(".gif")
+    {
+        return url.to_string();
+    }
+    let (base, query) = match url.split_once('?') {
+        Some((base, query)) => (base, query),
+        None => (url, ""),
+    };
+    if query.is_empty() {
+        format!("{base}@480w_270h_1c.webp")
+    } else {
+        format!("{base}@480w_270h_1c.webp?{query}")
+    }
+}
+
 /// Spawn the worker. The returned request channel and event receiver are wired
 /// into the engine; dropping the sender ends the thread.
 pub fn spawn(
@@ -810,12 +832,24 @@ fn load_related(
     let mut items = runtime
         .block_on(session.related(bvid))
         .map_err(|error| anyhow!("related: {error:#}"))?;
-    // The sidebar is text-only now. Do not download 24 covers on the preload
-    // path just to hide them; the list itself is ready after one API call.
     items.truncate(24);
+    // Related is a background preload, so it can fetch the previews once and
+    // hand the sidebar fully painted rows when the tab is opened.
+    let covers = runtime.block_on(async {
+        futures::future::join_all(items.iter().map(|item| async {
+            let url = related_thumb_url(&item.pic);
+            if url.is_empty() {
+                None
+            } else {
+                session.fetch_thumb(&url).await.ok()
+            }
+        }))
+        .await
+    });
     let related = items
         .into_iter()
-        .map(|item| RelatedVideoUi {
+        .zip(covers)
+        .map(|(item, cover)| RelatedVideoUi {
             bvid: item.bvid,
             cid: item.cid,
             title: item.title,
@@ -823,9 +857,17 @@ fn load_related(
             views: item.view,
             pub_ts: item.pub_ts,
             duration: item.duration,
+            cover: cover.map(|data| {
+                let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+                image(id, data)
+            }),
         })
         .collect::<Vec<_>>();
-    log::line(&format!("detail related bvid={bvid} n={}", related.len()));
+    log::line(&format!(
+        "detail related bvid={bvid} n={} covers={}",
+        related.len(),
+        related.iter().filter(|item| item.cover.is_some()).count()
+    ));
     Ok(related)
 }
 
