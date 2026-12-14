@@ -6241,21 +6241,35 @@ impl Overlay {
         if text.is_empty() || width <= 1.0 {
             return text.to_string();
         }
-        if self.text_width(text, format) <= width {
-            return text.to_string();
-        }
-        let ellipsis = "…";
-        let ellipsis_w = self.text_width(ellipsis, format);
+        // The meta row redraws on every scroll/composition frame. Measuring
+        // each candidate prefix with DirectWrite here cost ~8 ms per row, so
+        // keep this path allocation-only: approximate advance widths with the
+        // same rasteriser rule the wrap fallback uses, and let D2D clip the
+        // tiny excess.
+        let size = self
+            .styles
+            .get(&(windows::core::Interface::as_raw(format) as usize))
+            .map(|style| style.size)
+            .unwrap_or(12.0 * self.layout.scale.max(0.75));
+        let budget = (width - size * 0.9).max(1.0);
+        let mut used = 0.0f32;
         let mut out = String::new();
         for ch in text.chars() {
-            let mut probe = out.clone();
-            probe.push(ch);
-            if self.text_width(&probe, format) + ellipsis_w > width {
-                break;
+            let advance = if ch.is_ascii_whitespace() {
+                size * 0.28
+            } else if ch.is_ascii() {
+                size * 0.52
+            } else {
+                size * 0.97
+            };
+            if used + advance > budget {
+                out.push('…');
+                return out;
             }
-            out = probe;
+            used += advance;
+            out.push(ch);
         }
-        out.push('…');
+        // Everything fits within the approximate budget.
         out
     }
 
