@@ -708,6 +708,10 @@ pub struct Layout {
     pub sidebar: Rect,
     pub sidebar_tabs: [Rect; 6],
     pub sidebar_content: Rect,
+    /// The comments tab paints edge-to-edge inside the lane. Unlike the other
+    /// tabs it has no 18px paper inset or 16px bottom gap: the list uses the
+    /// full width and height below the tab strip.
+    pub comments_area: Rect,
     /// 历史 tab: 实时弹幕 row and date rows start below it.
     pub history_live: Rect,
     /// Rust floating pill: seek band over a 36px control row.
@@ -952,6 +956,12 @@ impl Layout {
             right: sidebar.right - 18.0 * s,
             bottom: sidebar.bottom - 16.0 * s,
         };
+        let comments_area = Rect {
+            left: sidebar.left,
+            top: 56.0 * s,
+            right: sidebar.right,
+            bottom: sidebar.bottom,
+        };
         let history_live = Rect {
             left: sidebar_content.left,
             top: sidebar_content.top + 30.0 * s,
@@ -1174,10 +1184,10 @@ impl Layout {
         // 105×36 sort dock 14dp in from the right. The dock holds two 46×30
         // buttons (最新 5dp in, 最热 after a 3dp gap, 5dp trailing inset).
         let comments_header = Rect {
-            left: sidebar_content.left,
-            top: sidebar_content.top,
-            right: sidebar_content.right,
-            bottom: sidebar_content.top + 56.0 * s,
+            left: comments_area.left,
+            top: comments_area.top,
+            right: comments_area.right,
+            bottom: comments_area.top + 56.0 * s,
         };
         let dock_top = comments_header.top + 10.0 * s;
         let dock_right = comments_header.right - 14.0 * s;
@@ -1275,6 +1285,7 @@ impl Layout {
             sidebar,
             sidebar_tabs,
             sidebar_content,
+            comments_area,
             history_live,
             panel: toolbar,
             track,
@@ -2339,9 +2350,9 @@ pub struct Overlay {
     sidebar_chip: ID2D1SolidColorBrush,
     sidebar_hover: ID2D1SolidColorBrush,
     sidebar_avatar_bg: ID2D1SolidColorBrush,
-    /// O11A1 mobile comment palette: pure black/white paper, neutral grey
-    /// metadata, pink like hearts, blue reply bubbles and six age tints.
-    comments_bg: ID2D1SolidColorBrush,
+    /// O11A1 mobile comment palette: neutral grey metadata, pink like hearts,
+    /// blue reply bubbles and six age tints. The lane surface itself is the
+    /// comment background; there is no separate paper card.
     comments_fg: ID2D1SolidColorBrush,
     comments_secondary: ID2D1SolidColorBrush,
     comments_tertiary: ID2D1SolidColorBrush,
@@ -2621,7 +2632,6 @@ impl Overlay {
             let sidebar_chip = solid(&render_target, color(255, 255, 255, 0.08))?;
             let sidebar_hover = solid(&render_target, color(255, 255, 255, 0.12))?;
             let sidebar_avatar_bg = solid(&render_target, color(52, 58, 70, 1.0))?;
-            let comments_bg = solid(&render_target, color(0, 0, 0, 1.0))?;
             let comments_fg = solid(&render_target, color(255, 255, 255, 1.0))?;
             let comments_secondary = solid(&render_target, color(166, 166, 171, 1.0))?;
             let comments_tertiary = solid(&render_target, color(108, 108, 114, 1.0))?;
@@ -2843,7 +2853,6 @@ impl Overlay {
                 sidebar_chip,
                 sidebar_hover,
                 sidebar_avatar_bg,
-                comments_bg,
                 comments_fg,
                 comments_secondary,
                 comments_tertiary,
@@ -3051,11 +3060,6 @@ impl Overlay {
             let _ = self.sidebar_chip.SetColor(&colors[5]);
             let _ = self.sidebar_hover.SetColor(&colors[6]);
             let _ = self.sidebar_avatar_bg.SetColor(&colors[7]);
-            let comments_bg = if light {
-                color(255, 255, 255, 1.0)
-            } else {
-                color(0, 0, 0, 1.0)
-            };
             let comments_fg = if light {
                 color(0, 0, 0, 1.0)
             } else {
@@ -3102,7 +3106,6 @@ impl Overlay {
             } else {
                 color(255, 255, 255, 0.86)
             };
-            let _ = self.comments_bg.SetColor(&comments_bg);
             let _ = self.comments_fg.SetColor(&comments_fg);
             let _ = self.comments_secondary.SetColor(&comments_secondary);
             let _ = self.comments_tertiary.SetColor(&comments_tertiary);
@@ -5245,7 +5248,7 @@ impl Overlay {
     /// first-class entries, exactly like the mobile table's row array.
     fn ensure_comment_layout(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale.max(0.75);
-        let content = layout.sidebar_content;
+        let content = layout.comments_area;
         let key = (
             model.comments_generation,
             content.width().to_bits(),
@@ -5509,7 +5512,7 @@ impl Overlay {
     /// toggle; reply rows themselves are not clickable, matching the iPhone
     /// reference. More is limited to the outlined button.
     pub fn comment_hit(&self, x: f32, y: f32, scroll: f32) -> Option<CommentHit> {
-        let content = self.layout.sidebar_content;
+        let content = self.layout.comments_area;
         if !content.contains(x, y) {
             return None;
         }
@@ -5602,7 +5605,7 @@ impl Overlay {
     unsafe fn draw_comments(&mut self, model: &UiModel, layout: &Layout) {
         self.ensure_comment_layout(model, layout);
         let s = layout.scale;
-        let content = layout.sidebar_content;
+        let content = layout.comments_area;
         let list_top = layout.comments_header.bottom;
         let list_bottom = content.bottom;
         let viewport = (list_bottom - list_top).max(1.0);
@@ -5610,7 +5613,6 @@ impl Overlay {
             .sidebar_scroll
             .clamp(0.0, (self.comment_list_height - viewport).max(0.0));
 
-        self.fill(content, &self.comments_bg);
         self.draw_comments_header(model, layout);
 
         if model.comments.is_empty() {
@@ -5699,7 +5701,7 @@ impl Overlay {
         layout: &Layout,
     ) {
         let s = layout.scale;
-        let content = layout.sidebar_content;
+        let content = layout.comments_area;
         let title = Rect {
             left: content.left + 14.0 * s,
             top: row_top + row.title_top,
@@ -5846,7 +5848,7 @@ impl Overlay {
         layout: &Layout,
     ) {
         let s = layout.scale;
-        let content = layout.sidebar_content;
+        let content = layout.comments_area;
         let indent = content.width() * 0.1;
         let left = content.left + indent + 14.0 * s;
         let right = content.right - 14.0 * s;
@@ -12389,6 +12391,9 @@ mod tests {
         for (width, height, external) in [(1000.0, 700.0, true), (1200.0, 800.0, false)] {
             let layout = Layout::new(width, height, 1.0, true, false, external);
             assert!((layout.comments_header.height() - 56.0).abs() < 0.01);
+            assert!((layout.comments_header.left - layout.sidebar.left).abs() < 0.01);
+            assert!((layout.comments_header.right - layout.sidebar.right).abs() < 0.01);
+            assert!((layout.comments_area.bottom - layout.sidebar.bottom).abs() < 0.01);
             assert!(layout.comments_latest.left > layout.comments_header.left);
             assert!(layout.comments_hot.left > layout.comments_latest.right);
             assert!(layout.comments_hot.right <= layout.comments_header.right - 8.0);

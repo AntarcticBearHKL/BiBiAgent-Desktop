@@ -3017,7 +3017,7 @@ impl Engine {
             SidebarTab::Comments => {
                 let list_h = self.comments_list_height_active();
                 let list_viewport =
-                    (layout.sidebar_content.bottom - layout.comments_header.bottom).max(1.0);
+                    (layout.comments_area.bottom - layout.comments_header.bottom).max(1.0);
                 (list_h - list_viewport).max(0.0)
             }
             SidebarTab::Episodes => {
