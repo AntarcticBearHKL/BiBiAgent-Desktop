@@ -42,7 +42,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, HWND_TOPMOST,
+    HWND_NOTOPMOST,
     ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
     PM_REMOVE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
@@ -921,6 +922,10 @@ unsafe extern "system" fn wndproc(
             if let Some(events) = events {
                 events.push(InputEvent::Focus);
             }
+            // Alt-Tab / taskbar activation does not go through
+            // `raise_window_top`; re-attach the lane whenever the player gets
+            // focus so both windows stay in the same z-order band.
+            unsafe { sync_sidebar_follow(hwnd) };
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => {
@@ -1709,7 +1714,24 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     if y + height > work.bottom {
         y = (work.bottom - height).max(work.top);
     }
-    let after = HWND_TOP;
+    // Keep the lane in the player's z-order band instead of raising it to the
+    // top of every application window. `owner` inserts the lane immediately
+    // next to the player, so covering the video also covers the lane.
+    let owner_topmost = unsafe { is_topmost(owner) };
+    if !owner_topmost && unsafe { is_topmost(sidebar) } {
+        let _ = unsafe {
+            SetWindowPos(
+                sidebar,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        };
+    }
+    let after = if owner_topmost { HWND_TOPMOST } else { owner };
     let _ = unsafe {
         SetWindowPos(
             sidebar,
@@ -1936,6 +1958,51 @@ unsafe fn raise_window_top(hwnd: HWND) {
         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
     );
     let _ = BringWindowToTop(hwnd);
+    // The lane is a separate top-level window. Raising the player alone would
+    // leave the lane where it was (possibly still over a covering window), so
+    // pull it into the player's z-order band every time the player is raised.
+    sync_sidebar_follow(hwnd);
+}
+
+/// Keep the external sidebar adjacent to the player in the z-order. It must
+/// never sit in a higher band than the video; otherwise a player hidden behind
+/// another application leaves the comments lane floating on top.
+unsafe fn sync_sidebar_follow(owner: HWND) {
+    let Some(events) = (unsafe { events_for(owner) }) else {
+        return;
+    };
+    let Some(sidebar) = events.sidebar_hwnd() else {
+        return;
+    };
+    if !unsafe { IsWindowVisible(sidebar) }.as_bool() {
+        return;
+    }
+    let owner_topmost = unsafe { is_topmost(owner) };
+    if !owner_topmost && unsafe { is_topmost(sidebar) } {
+        let _ = unsafe {
+            SetWindowPos(
+                sidebar,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        };
+    }
+    let after = if owner_topmost { HWND_TOPMOST } else { owner };
+    let _ = unsafe {
+        SetWindowPos(
+            sidebar,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+    };
 }
 
 /// Activate a normal top-level window, restoring it first when minimized.
