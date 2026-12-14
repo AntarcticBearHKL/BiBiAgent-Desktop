@@ -30,20 +30,19 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus, TrackMouseEvent,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
     TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetParent,
     GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     IsZoomed, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, HWND_TOPMOST,
-    HWND_NOTOPMOST,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
     ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
     PM_REMOVE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
@@ -68,13 +67,6 @@ const WM_MOVE: u32 = 0x0003;
 /// soft shadow behind it.
 const SHADOW_PAD: f32 = 26.0;
 const SHADOW_RADIUS: f32 = 18.0;
-
-#[link(name = "user32")]
-extern "system" {
-    /// Undocumented but stable user32 fallback for a background process that
-    /// must reveal a window on a user click; never used for topmost state.
-    fn SwitchToThisWindow(hwnd: HWND, f_alt_tab: i32);
-}
 
 struct ShadowSlot {
     hwnd: isize,
@@ -922,19 +914,9 @@ unsafe extern "system" fn wndproc(
             if let Some(events) = events {
                 events.push(InputEvent::Focus);
             }
-            // Alt-Tab / taskbar activation does not go through
-            // `raise_window_top`; re-attach the lane whenever the player gets
-            // focus so both windows stay in the same z-order band.
-            unsafe { sync_sidebar_follow(hwnd) };
             LRESULT(0)
         }
-        WM_MOUSEACTIVATE => {
-            // A background sidecar window may receive the click while another
-            // app owns the foreground. Activate explicitly instead of leaving
-            // the click without focus.
-            activate_window(hwnd);
-            LRESULT(MA_ACTIVATE as isize)
-        }
+        WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if wparam.0 as u32 == VK_SHIFT.0 as u32 {
                 // Shift changes the resize rule; re-evaluate the drag rectangle
@@ -1714,33 +1696,17 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     if y + height > work.bottom {
         y = (work.bottom - height).max(work.top);
     }
-    // Keep the lane in the player's z-order band instead of raising it to the
-    // top of every application window. `owner` inserts the lane immediately
-    // next to the player, so covering the video also covers the lane.
-    let owner_topmost = unsafe { is_topmost(owner) };
-    if !owner_topmost && unsafe { is_topmost(sidebar) } {
-        let _ = unsafe {
-            SetWindowPos(
-                sidebar,
-                Some(HWND_NOTOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            )
-        };
-    }
-    let after = if owner_topmost { HWND_TOPMOST } else { owner };
+    // The lane is an owned window, so Windows already keeps it directly above
+    // the player. Moving it must not touch the z-order of either window.
     let _ = unsafe {
         SetWindowPos(
             sidebar,
-            Some(after),
+            None,
             x,
             y,
             lane,
             height,
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
     };
     // During a player resize the lane stays square and follows live; the
@@ -1902,6 +1868,21 @@ unsafe extern "system" fn sidebar_wndproc(
 pub fn show_player(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
+        activate_new_window(hwnd);
+        let _ = UpdateWindow(hwnd);
+        apply_player_region(hwnd);
+        update_shadow(hwnd);
+        // A newly mapped no-redirection window can become foreground without
+        // Windows moving its composition band. Raise it exactly once here.
+        raise_new_window(hwnd);
+    }
+}
+
+/// One-time raise for a window that is being created/revealed. This is not a
+/// topmost flag and is never repeated on focus, so any other window activated
+/// afterwards covers it normally.
+pub(crate) fn raise_new_window(hwnd: HWND) {
+    unsafe {
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOP),
@@ -1911,22 +1892,13 @@ pub fn show_player(hwnd: HWND) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
-        activate_new_window(hwnd);
-        let _ = UpdateWindow(hwnd);
-        apply_player_region(hwnd);
-        update_shadow(hwnd);
-        // Raise once more after the first paint/region/shadow setup. A window
-        // that was just mapped can otherwise stay below the old foreground
-        // even though activation already succeeded.
-        raise_window_top(hwnd);
     }
 }
 
 /// A freshly opened video window should come to the front with keyboard focus,
-/// like any new system window. The engine runs in the background, so Windows
-/// may deny a plain `SetForegroundWindow`; attaching to the foreground thread
-/// for the duration of the call is the standard fallback. This runs once, when
-/// the window is first revealed, and never sets topmost.
+/// like any new system window. This is the only focus handoff: no extra
+/// topmost / HWND_TOP / BringWindowToTop repaint, so ordinary Windows
+/// activation decides the z-order from here on.
 pub(crate) fn activate_new_window(hwnd: HWND) {
     unsafe {
         let foreground = GetForegroundWindow();
@@ -1939,88 +1911,16 @@ pub(crate) fn activate_new_window(hwnd: HWND) {
     }
 }
 
-/// Raise a normal window to the top of the non-topmost band. Activation alone
-/// only changes the foreground/input target on Windows; it does not reliably
-/// move the window above the previous foreground window. This is deliberately
-/// `HWND_TOP`, not `HWND_TOPMOST`: the player should come forward on a click
-/// or open, but must not stay pinned above other applications.
-unsafe fn raise_window_top(hwnd: HWND) {
-    if hwnd.0.is_null() {
-        return;
-    }
-    let _ = SetWindowPos(
-        hwnd,
-        Some(HWND_TOP),
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-    );
-    let _ = BringWindowToTop(hwnd);
-    // The lane is a separate top-level window. Raising the player alone would
-    // leave the lane where it was (possibly still over a covering window), so
-    // pull it into the player's z-order band every time the player is raised.
-    sync_sidebar_follow(hwnd);
-}
-
-/// Keep the external sidebar adjacent to the player in the z-order. It must
-/// never sit in a higher band than the video; otherwise a player hidden behind
-/// another application leaves the comments lane floating on top.
-unsafe fn sync_sidebar_follow(owner: HWND) {
-    let Some(events) = (unsafe { events_for(owner) }) else {
-        return;
-    };
-    let Some(sidebar) = events.sidebar_hwnd() else {
-        return;
-    };
-    if !unsafe { IsWindowVisible(sidebar) }.as_bool() {
-        return;
-    }
-    let owner_topmost = unsafe { is_topmost(owner) };
-    if !owner_topmost && unsafe { is_topmost(sidebar) } {
-        let _ = unsafe {
-            SetWindowPos(
-                sidebar,
-                Some(HWND_NOTOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            )
-        };
-    }
-    let after = if owner_topmost { HWND_TOPMOST } else { owner };
-    let _ = unsafe {
-        SetWindowPos(
-            sidebar,
-            Some(after),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-        )
-    };
-}
-
 /// Activate a normal top-level window, restoring it first when minimized.
-/// Used for the first reveal and for a user click on a video window. The
-/// engine normally runs behind Electron, so attach to the current foreground
-/// thread for the duration of the call when Windows denies it. Once the
-/// window is foreground, raise it explicitly; a foreground window can still
-/// sit below the previous foreground window if only SetForegroundWindow ran.
+/// This is the standard Win32 focus path: foreground permission is granted by
+/// attaching to the current foreground thread only when the sidecar cannot
+/// call `SetForegroundWindow` directly. It never changes z-order flags.
 fn activate_window(hwnd: HWND) {
     unsafe {
         if hwnd.0.is_null() {
             return;
         }
         if GetForegroundWindow() == hwnd {
-            // The first click can land here: the window is already foreground
-            // but still below the old foreground window. Raise it instead of
-            // returning without touching the z-order.
-            raise_window_top(hwnd);
             return;
         }
         if IsIconic(hwnd).as_bool() {
@@ -2038,18 +1938,14 @@ fn activate_window(hwnd: HWND) {
         let attached = foreground_thread != 0
             && foreground_thread != own_thread
             && AttachThreadInput(foreground_thread, own_thread, true).as_bool();
-        let _ = SetActiveWindow(hwnd);
-        if !SetForegroundWindow(hwnd).as_bool() {
-            // Foreground lock: a sidecar opened from the shell can be denied
-            // even after AttachThreadInput. This only runs for an explicit
-            // open/click, so it does not make the player topmost or persistent.
-            SwitchToThisWindow(hwnd, 1);
-        }
+        let focused = SetForegroundWindow(hwnd).as_bool();
         let _ = SetFocus(Some(hwnd));
         if attached {
             let _ = AttachThreadInput(foreground_thread, own_thread, false);
         }
-        raise_window_top(hwnd);
+        if !focused {
+            crate::log::line("window focus denied by foreground lock");
+        }
     }
 }
 
@@ -2072,17 +1968,8 @@ fn activate_owner(hwnd: HWND) {
 pub(crate) fn raise_existing(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOP),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
         activate_new_window(hwnd);
-        raise_window_top(hwnd);
+        raise_new_window(hwnd);
     }
 }
 
@@ -2526,12 +2413,12 @@ pub fn toggle_fullscreen(
                 );
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(HWND_TOP),
+                    None,
                     target.left,
                     target.top,
                     target.right - target.left,
                     target.bottom - target.top,
-                    SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                 );
                 *fullscreen = true;
             }
@@ -2540,12 +2427,12 @@ pub fn toggle_fullscreen(
                 SetWindowLongPtrW(hwnd, GWL_STYLE, style);
                 let _ = SetWindowPos(
                     hwnd,
-                    Some(HWND_TOP),
+                    None,
                     rect.left,
                     rect.top,
                     rect.right - rect.left,
                     rect.bottom - rect.top,
-                    SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                 );
             }
             *fullscreen = false;
@@ -2608,12 +2495,12 @@ pub fn set_mini(hwnd: HWND) -> Result<()> {
         let y = work.top + ((work_height - outer_height) / 2).max(0);
         SetWindowPos(
             hwnd,
-            Some(HWND_TOP),
+            None,
             x,
             y,
             outer_width,
             outer_height,
-            SWP_SHOWWINDOW,
+            SWP_NOZORDER | SWP_SHOWWINDOW,
         )?;
         Ok(())
     }
@@ -2624,12 +2511,12 @@ pub fn restore_rect(hwnd: HWND, rect: RECT) -> Result<()> {
     unsafe {
         SetWindowPos(
             hwnd,
-            Some(HWND_TOP),
+            None,
             rect.left,
             rect.top,
             (rect.right - rect.left).max(160),
             (rect.bottom - rect.top).max(90),
-            SWP_SHOWWINDOW,
+            SWP_NOZORDER | SWP_SHOWWINDOW,
         )?;
     }
     Ok(())

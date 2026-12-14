@@ -22,13 +22,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowLongPtrW,
     ShowWindow, TranslateMessage,
-    CS_DBLCLKS, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW,
+    CS_DBLCLKS, GWLP_USERDATA, IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOW,
     WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WS_EX_APPWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::overlay::MediaImageData;
@@ -284,7 +284,7 @@ unsafe fn run(
     let x = work.left + (work_w - width) / 2;
     let y = work.top + (work_h - height) / 2;
     let hwnd = CreateWindowExW(
-        WS_EX_APPWINDOW | WS_EX_TOPMOST,
+        WS_EX_APPWINDOW,
         class,
         PCWSTR::null(),
         WS_POPUP | WS_VISIBLE,
@@ -319,18 +319,7 @@ unsafe fn run(
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = UpdateWindow(hwnd);
     crate::window::activate_new_window(hwnd);
-    // Reassert the topmost band after activation. Windows can otherwise leave
-    // the fresh popup under the Electron shell even though the ex-style says
-    // TOPMOST, which reads as "clicking a comment image did nothing".
-    let _ = SetWindowPos(
-        hwnd,
-        Some(HWND_TOPMOST),
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-    );
+    crate::window::raise_new_window(hwnd);
     crate::log::line(&format!(
         "comment image page shown hwnd={:?} size={width}x{height}",
         hwnd.0

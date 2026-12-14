@@ -154,8 +154,12 @@ engine 打开一个 `native_player` 独立窗口：
   最近获得焦点的播放器，发 `player.replace` 让该窗口原地换源；窗口矩形、尺寸、
   工具栏和侧栏状态全部保留。右键卡片才走 `player.open` 新开窗口。顶替时主进程
   把队列里旧视频那行删掉，新视频插到同一位置并设为当前。
-- 窗口创建后做一次 topmost → not-topmost 的 z-order bump，保证从 Electron 点击卡片
-  打开时，播放器直接出现在主窗口上方（后台进程无法可靠调用 `SetForegroundWindow`）。
+- 窗口创建 / 首次显示时只做一次普通 `HWND_TOP` + 标准焦点交接，让新建播放器像普通
+  Windows 窗口一样出现在最前；不设置 `WS_EX_TOPMOST`，之后不再调用 `HWND_TOP` /
+  `BringWindowToTop`。点击主壳或任何其他窗口会正常把该窗口激活到最上，重新点击
+  播放器 / 图片查看器 / 剪辑窗口也同样按 Windows 自身的激活顺序回到最上。
+- 图片查看器和剪辑窗口都是普通顶层窗口；图片查看器不再强制 topmost，外部侧栏仍是
+  播放器的 owned window，但移动时使用 `SWP_NOZORDER`，不主动改任何窗口的层级。
 
 ### 打开时序（点击即出窗口）
 
