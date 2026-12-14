@@ -32,8 +32,15 @@ const DEFAULT_FAV_FOLDER: &str = "默认收藏夹";
 /// Like / un-like one video comment (`x/v2/reply/action`).
 const COMMENT_ACTION_URL: &str = "https://api.bilibili.com/x/v2/reply/action";
 
-/// Post one top-level video comment (`x/v2/reply/add`).
+/// Dislike / un-dislike one video comment (`x/v2/reply/hate`).
+const COMMENT_HATE_URL: &str = "https://api.bilibili.com/x/v2/reply/hate";
+
+/// Post one top-level or threaded video comment (`x/v2/reply/add`).
 const COMMENT_ADD_URL: &str = "https://api.bilibili.com/x/v2/reply/add";
+
+/// Report / delete one video comment.
+const COMMENT_REPORT_URL: &str = "https://api.bilibili.com/x/v2/reply/report";
+const COMMENT_DELETE_URL: &str = "https://api.bilibili.com/x/v2/reply/del";
 
 /// Upload one comment image/GIF (`x/dynamic/feed/draw/upload_bfs`). The reply
 /// endpoint accepts the returned URL and dimensions as a `pictures` JSON field.
@@ -677,6 +684,9 @@ impl Session {
     /// Like (`liked = true`) or un-like one comment. The endpoint is
     /// `x/v2/reply/action` with `oid`, `type=1`, `rpid`, `action` and `csrf`.
     ///
+    /// Likes and dislikes are separate endpoints: liking clears a dislike on
+    /// the server, and `x/v2/reply/hate` does the inverse.
+    ///
     /// The API `code`/`message` is returned verbatim (not hidden) because this
     /// write can be risk-controlled (`-111` bad csrf, `-404` gone comment).
     pub async fn comment_like(
@@ -697,15 +707,82 @@ impl Session {
         Ok(CommentLikeResult { code, message })
     }
 
-    /// Post one top-level video comment, optionally with image/GIF attachments.
-    /// The API `code`/`message` is returned verbatim because the write can be
-    /// risk-controlled or require a fresh login even when the rest of the
-    /// session still works.
+    /// Dislike (`hated = true`) or un-dislike one comment via
+    /// `x/v2/reply/hate` (`action=1` / `0`).
+    pub async fn comment_hate(
+        &self,
+        aid: i64,
+        rpid: i64,
+        hated: bool,
+    ) -> Result<CommentLikeResult> {
+        if aid <= 0 || rpid <= 0 {
+            bail!("评论点踩参数无效（aid={aid}, rpid={rpid}）");
+        }
+        let csrf = self.csrf_cookie()?;
+        let body = comment_hate_body(aid, rpid, hated, &csrf);
+        let referer = format!("https://www.bilibili.com/video/av{aid}");
+        let (code, message) = self
+            .post_form_code("comment/hate", COMMENT_HATE_URL, &referer, body)
+            .await?;
+        Ok(CommentLikeResult { code, message })
+    }
+
+    /// Report one comment. `reason` follows Bilibili's codes (0 其他,
+    /// 1 垃圾广告, 4 引战, …).
+    pub async fn comment_report(
+        &self,
+        aid: i64,
+        rpid: i64,
+        reason: i64,
+    ) -> Result<CommentLikeResult> {
+        if aid <= 0 || rpid <= 0 {
+            bail!("评论举报参数无效（aid={aid}, rpid={rpid}）");
+        }
+        let csrf = self.csrf_cookie()?;
+        let body = format!(
+            "oid={aid}&type=1&rpid={rpid}&reason={}&csrf={}",
+            reason.clamp(0, 17),
+            encode_component(&csrf)
+        );
+        let referer = format!("https://www.bilibili.com/video/av{aid}");
+        let (code, message) = self
+            .post_form_code("comment/report", COMMENT_REPORT_URL, &referer, body)
+            .await?;
+        Ok(CommentLikeResult { code, message })
+    }
+
+    /// Delete one of the current account's own comments (or one in a comment
+    /// section it moderates).
+    pub async fn comment_delete(&self, aid: i64, rpid: i64) -> Result<CommentLikeResult> {
+        if aid <= 0 || rpid <= 0 {
+            bail!("评论删除参数无效（aid={aid}, rpid={rpid}）");
+        }
+        let csrf = self.csrf_cookie()?;
+        let body = format!(
+            "oid={aid}&type=1&rpid={rpid}&csrf={}",
+            encode_component(&csrf)
+        );
+        let referer = format!("https://www.bilibili.com/video/av{aid}");
+        let (code, message) = self
+            .post_form_code("comment/del", COMMENT_DELETE_URL, &referer, body)
+            .await?;
+        Ok(CommentLikeResult { code, message })
+    }
+
+    /// Post one video comment, optionally with image/GIF attachments.
+    ///
+    /// `root`/`parent` are zero for a top-level comment. For a reply they carry
+    /// the thread root and the exact comment being answered (for a second-level
+    /// reply `parent == root`). The API `code`/`message` is returned verbatim
+    /// because the write can be risk-controlled or require a fresh login even
+    /// when the rest of the session still works.
     pub async fn comment_post(
         &self,
         aid: i64,
         message: &str,
         pictures: &[CommentPicture],
+        root: i64,
+        parent: i64,
     ) -> Result<(i64, String)> {
         if aid <= 0 {
             bail!("评论参数无效（aid={aid}）");
@@ -718,7 +795,7 @@ impl Session {
             bail!("评论最多 1000 个字");
         }
         let csrf = self.csrf_cookie()?;
-        let body = comment_add_body(aid, message, pictures, &csrf);
+        let body = comment_add_body(aid, message, pictures, root, parent, &csrf);
         let referer = format!("https://www.bilibili.com/video/av{aid}");
         self.post_form_code("comment/add", COMMENT_ADD_URL, &referer, body)
             .await
@@ -1270,6 +1347,14 @@ impl Session {
 }
 
 impl Session {
+    /// The active account's numeric id, read synchronously from the jarred
+    /// `DedeUserID` cookie. Used to decide whether a comment can be deleted.
+    pub fn account_mid_sync(&self) -> Option<i64> {
+        self.cookie_value("DedeUserID")
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .filter(|mid| *mid > 0)
+    }
+
     /// The active account's `mid`: the jarred `DedeUserID`, else `nav`.
     async fn fav_mid(&self) -> Result<i64> {
         if let Some(mid) = self
@@ -4067,8 +4152,29 @@ pub struct Comment {
     pub location: String,
     /// Number of replies this comment has (0 for a leaf reply).
     pub rcount: i64,
-    /// The API's own `action` bit (`1` = this account already liked it).
+    /// The API's own `action` bit (`1` = this account already liked it,
+    /// `2` = this account already disliked it).
     pub liked: bool,
+    pub hated: bool,
+    /// Bilibili account level (`0..=6`).
+    pub level: i64,
+    /// `男` / `女` / empty, as returned by the member block.
+    pub sex: String,
+    /// Official verification (`-1` none, `0` personal, `1` organisation).
+    pub official_type: i64,
+    pub official_desc: String,
+    /// `vipStatus == 1` means an active big member.
+    pub vip_status: i64,
+    pub vip_type: i64,
+    /// The uploader liked this comment (`up_action.like`).
+    pub up_liked: bool,
+    /// The uploader replied somewhere in this comment's thread.
+    pub up_replied: bool,
+    /// Server-provided summary, e.g. `共6条回复`; empty when not supplied.
+    pub sub_reply_entry_text: String,
+    /// Fan medal name / level, when the author wears one.
+    pub fan_medal_name: String,
+    pub fan_medal_level: i64,
     /// Nested preview replies the list endpoint inlines (a few per comment).
     pub replies: Vec<Comment>,
     /// Inline emotes keyed by their message token (`"[笑哭]"`).
@@ -4115,11 +4221,20 @@ impl CommentLikeResult {
 }
 
 /// Form body of `x/v2/reply/action`. Kept pure so the parameter names are
-/// pinned by a unit test (`action=1` like, `action=2` un-like).
+/// pinned by a unit test (`action=1` like, `action=0` cancel).
 fn comment_like_body(aid: i64, rpid: i64, liked: bool, csrf: &str) -> String {
     format!(
         "oid={aid}&type=1&rpid={rpid}&action={}&csrf={}",
-        if liked { 1 } else { 2 },
+        if liked { 1 } else { 0 },
+        encode_component(csrf)
+    )
+}
+
+/// Form body of `x/v2/reply/hate` (`action=1` dislike, `action=0` cancel).
+fn comment_hate_body(aid: i64, rpid: i64, hated: bool, csrf: &str) -> String {
+    format!(
+        "oid={aid}&type=1&rpid={rpid}&action={}&csrf={}",
+        if hated { 1 } else { 0 },
         encode_component(csrf)
     )
 }
@@ -4128,12 +4243,20 @@ fn comment_add_body(
     aid: i64,
     message: &str,
     pictures: &[CommentPicture],
+    root: i64,
+    parent: i64,
     csrf: &str,
 ) -> String {
     let mut body = format!(
         "oid={aid}&type=1&message={}",
         encode_component(message)
     );
+    if root > 0 {
+        body.push_str(&format!("&root={root}"));
+    }
+    if parent > 0 {
+        body.push_str(&format!("&parent={parent}"));
+    }
     if !pictures.is_empty() {
         if let Ok(json) = serde_json::to_string(pictures) {
             body.push_str("&pictures=");
@@ -5161,9 +5284,13 @@ struct CommentRaw {
     ctime: i64,
     #[serde(default, deserialize_with = "de_i64_flexible")]
     rcount: i64,
-    /// `1` when the current account already liked this comment.
+    /// `1` when the current account already liked this comment,
+    /// `2` when it already disliked it.
     #[serde(default, deserialize_with = "de_i64_flexible")]
     action: i64,
+    /// Uploader reactions (`like`, `reply`).
+    #[serde(default)]
+    up_action: Option<CommentUpActionRaw>,
     /// Per-comment display controls; `location` carries `IP属地：...`.
     #[serde(default)]
     reply_control: Option<CommentReplyControlRaw>,
@@ -5173,9 +5300,21 @@ struct CommentRaw {
 }
 
 #[derive(Deserialize, Default)]
+struct CommentUpActionRaw {
+    #[serde(default)]
+    like: bool,
+    #[serde(default)]
+    reply: bool,
+}
+
+#[derive(Deserialize, Default)]
 struct CommentReplyControlRaw {
     #[serde(default)]
     location: String,
+    #[serde(default)]
+    up_reply: bool,
+    #[serde(default)]
+    sub_reply_entry_text: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -5239,6 +5378,46 @@ struct CommentMemberRaw {
     uname: String,
     #[serde(default)]
     avatar: String,
+    #[serde(default)]
+    sex: String,
+    #[serde(default)]
+    level_info: Option<CommentLevelInfoRaw>,
+    #[serde(default)]
+    official_verify: Option<CommentOfficialRaw>,
+    #[serde(default)]
+    vip: Option<CommentVipRaw>,
+    #[serde(default)]
+    fans_detail: Option<CommentFansRaw>,
+}
+
+#[derive(Deserialize, Default)]
+struct CommentLevelInfoRaw {
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    current_level: i64,
+}
+
+#[derive(Deserialize, Default)]
+struct CommentOfficialRaw {
+    #[serde(default, rename = "type")]
+    r#type: i64,
+    #[serde(default)]
+    desc: String,
+}
+
+#[derive(Deserialize, Default)]
+struct CommentVipRaw {
+    #[serde(default, rename = "vipStatus", deserialize_with = "de_i64_flexible")]
+    vip_status: i64,
+    #[serde(default, rename = "vipType", deserialize_with = "de_i64_flexible")]
+    vip_type: i64,
+}
+
+#[derive(Deserialize, Default)]
+struct CommentFansRaw {
+    #[serde(default)]
+    medal_name: String,
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    level: i64,
 }
 
 #[derive(Deserialize, Default)]
@@ -6086,6 +6265,16 @@ pub(crate) fn fav_error(label: &str, code: i64, message: &str) -> anyhow::Error 
 fn comment_from(raw: CommentRaw) -> Comment {
     let member = raw.member.unwrap_or_default();
     let mid = member.mid.trim().parse::<i64>().unwrap_or(0);
+    let level = member
+        .level_info
+        .as_ref()
+        .map(|info| info.current_level)
+        .unwrap_or(0);
+    let official = member.official_verify.as_ref();
+    let vip = member.vip.as_ref();
+    let fan = member.fans_detail.as_ref();
+    let up_action = raw.up_action.unwrap_or_default();
+    let reply_control = raw.reply_control.unwrap_or_default();
     let replies = raw
         .replies
         .unwrap_or_default()
@@ -6131,12 +6320,21 @@ fn comment_from(raw: CommentRaw) -> Comment {
         message,
         like: raw.like,
         ctime: raw.ctime,
-        location: raw
-            .reply_control
-            .map(|control| comment_region(&control.location))
-            .unwrap_or_default(),
+        location: comment_region(&reply_control.location),
         rcount: raw.rcount,
-        liked: raw.action != 0,
+        liked: raw.action == 1,
+        hated: raw.action == 2,
+        level,
+        sex: member.sex,
+        official_type: official.map(|value| value.r#type).unwrap_or(-1),
+        official_desc: official.map(|value| value.desc.clone()).unwrap_or_default(),
+        vip_status: vip.map(|value| value.vip_status).unwrap_or(0),
+        vip_type: vip.map(|value| value.vip_type).unwrap_or(0),
+        up_liked: up_action.like,
+        up_replied: reply_control.up_reply,
+        sub_reply_entry_text: reply_control.sub_reply_entry_text.trim().to_string(),
+        fan_medal_name: fan.map(|value| value.medal_name.clone()).unwrap_or_default(),
+        fan_medal_level: fan.map(|value| value.level).unwrap_or(0),
         replies,
         emote,
         pictures,
@@ -6273,7 +6471,8 @@ mod up_tests {
 #[cfg(test)]
 mod message_pagination_tests {
     use super::{
-        comment_add_body, comment_like_body, dm_page_from, msg_cursor_params, msg_page_from,
+        comment_add_body, comment_hate_body, comment_like_body, dm_page_from, msg_cursor_params,
+        msg_page_from,
         CommentPicture, DmMessagesResp, MsgCursor, MsgFeedResp, MsgKind, VipCatalogResp,
         VipTaskPage, COMMENT_ADD_URL, VIP_POINT_URL, VIP_PRIVILEGE_CATALOG_URL,
     };
@@ -6507,14 +6706,22 @@ mod message_pagination_tests {
         );
         assert_eq!(
             comment_like_body(123, 456, false, "tok"),
-            "oid=123&type=1&rpid=456&action=2&csrf=tok"
+            "oid=123&type=1&rpid=456&action=0&csrf=tok"
+        );
+        assert_eq!(
+            comment_hate_body(123, 456, true, "tok"),
+            "oid=123&type=1&rpid=456&action=1&csrf=tok"
+        );
+        assert_eq!(
+            comment_hate_body(123, 456, false, "tok"),
+            "oid=123&type=1&rpid=456&action=0&csrf=tok"
         );
     }
 
     #[test]
     fn comment_add_body_encodes_the_message_and_csrf() {
         assert_eq!(
-            comment_add_body(456, "a&b = c", &[], "csrf value"),
+            comment_add_body(456, "a&b = c", &[], 0, 0, "csrf value"),
             "oid=456&type=1&message=a%26b%20%3D%20c&plat=1&csrf=csrf%20value"
         );
         assert_eq!(
@@ -6531,12 +6738,20 @@ mod message_pagination_tests {
             img_height: 360,
             img_size: 12.5,
         }];
-        let body = comment_add_body(456, "看图", &pictures, "csrf value");
+        let body = comment_add_body(456, "看图", &pictures, 0, 0, "csrf value");
         assert!(body.contains("&pictures="));
         assert!(body.contains("img%5Fsrc"));
         assert!(body.contains("img%5Fwidth"));
         assert!(body.contains("img%5Fsize"));
         assert!(body.ends_with("&plat=1&csrf=csrf%20value"));
+    }
+
+    #[test]
+    fn comment_add_body_marks_thread_root_and_parent() {
+        let body = comment_add_body(456, "回复", &[], 9001, 9002, "x");
+        assert!(body.contains("&root=9001"));
+        assert!(body.contains("&parent=9002"));
+        assert!(body.ends_with("&plat=1&csrf=x"));
     }
 
     #[test]

@@ -28,7 +28,7 @@ use crate::danmaku::{
     LongPress,
 };
 use crate::decode::{DecodedFrame, FrameData, VideoDecoder, VideoSpec};
-use crate::detail::{CommentData, DetailEvent, DetailRequest};
+use crate::detail::{CommentData, CommentReactKind, DetailEvent, DetailRequest};
 use crate::enhance::{EnhanceMode, EnhancePipeline};
 use crate::format::{clamp_seek, format_time};
 use crate::gpu::{
@@ -510,6 +510,13 @@ struct CommentPreviewState {
     last: (f32, f32),
 }
 
+#[derive(Clone, Copy)]
+struct CommentMenuState {
+    rpid: i64,
+    target: i64,
+    own: bool,
+}
+
 struct Engine {
     source: MediaSource,
     /// The open request, kept so a failed initial resolve can be retried.
@@ -907,7 +914,12 @@ struct Engine {
     comments_loading: bool,
     comment_input: String,
     comment_input_focus: bool,
-    comment_send_rx: Option<Receiver<(i64, String)>>,
+    /// Non-zero while the composer is answering a thread.
+    comment_reply_root: i64,
+    comment_reply_parent: i64,
+    comment_reply_name: String,
+    comment_menu: Option<CommentMenuState>,
+    comment_send_rx: Option<Receiver<(i64, String, i64)>>,
     comment_upload_rx:
         Option<Receiver<Result<(o11a1::bilibili::CommentPicture, Option<MediaImageData>), String>>>,
     comment_attachment: Option<o11a1::bilibili::CommentPicture>,
@@ -1732,6 +1744,10 @@ impl Engine {
             comments_loading: false,
             comment_input: String::new(),
             comment_input_focus: false,
+            comment_reply_root: 0,
+            comment_reply_parent: 0,
+            comment_reply_name: String::new(),
+            comment_menu: None,
             comment_send_rx: None,
             comment_upload_rx: None,
             comment_attachment: None,
@@ -4707,16 +4723,17 @@ impl Engine {
         });
     }
 
-    fn toggle_comment_thread(&mut self, rpid: i64, action: crate::overlay::CommentAction) {
-        let Some(index) = self
-            .comments
-            .iter()
-            .position(|comment| comment.rpid == rpid)
-        else {
-            return;
-        };
-        match action {
+    fn handle_comment_action(&mut self, hit: crate::overlay::CommentHit) {
+        let rpid = hit.rpid;
+        match hit.action {
             crate::overlay::CommentAction::Toggle => {
+                let Some(index) = self
+                    .comments
+                    .iter()
+                    .position(|comment| comment.rpid == rpid)
+                else {
+                    return;
+                };
                 let expanded = self.comments[index].expanded;
                 self.comments[index].expanded = !expanded;
                 if !expanded {
@@ -4733,9 +4750,206 @@ impl Engine {
             crate::overlay::CommentAction::Preview(picture) => {
                 self.open_comment_preview(rpid, picture);
             }
+            crate::overlay::CommentAction::Reply => {
+                self.begin_comment_reply(rpid, hit.target);
+            }
+            crate::overlay::CommentAction::Like => {
+                self.react_comment(hit.target, CommentReactKind::Like);
+            }
+            crate::overlay::CommentAction::Hate => {
+                self.react_comment(hit.target, CommentReactKind::Hate);
+            }
+            crate::overlay::CommentAction::Share => {
+                self.copy_comment_text(hit.target, true);
+            }
+            crate::overlay::CommentAction::Menu => {
+                let mid = self.comment_mid(hit.target).unwrap_or(0);
+                let own = mid > 0
+                    && self
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.account_mid_sync())
+                        == Some(mid);
+                self.comment_menu = Some(CommentMenuState {
+                    rpid,
+                    target: hit.target,
+                    own,
+                });
+            }
         }
         self.comments_generation = self.comments_generation.wrapping_add(1);
         self.ui_dirty = true;
+    }
+
+    fn comment_author(&self, target: i64) -> Option<String> {
+        for comment in &self.comments {
+            if comment.rpid == target {
+                return Some(comment.user.clone());
+            }
+            for reply in &comment.replies {
+                if reply.rpid == target {
+                    return Some(reply.user.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn remove_comment(&mut self, target: i64) {
+        if let Some(index) = self
+            .comments
+            .iter()
+            .position(|comment| comment.rpid == target)
+        {
+            self.comments.remove(index);
+            self.comments_total = self.comments_total.saturating_sub(1);
+        } else {
+            for comment in self.comments.iter_mut() {
+                if let Some(index) = comment
+                    .replies
+                    .iter()
+                    .position(|reply| reply.rpid == target)
+                {
+                    comment.replies.remove(index);
+                    comment.reply_count = comment.reply_count.saturating_sub(1);
+                    break;
+                }
+            }
+        }
+        self.comments_generation = self.comments_generation.wrapping_add(1);
+    }
+
+    fn comment_mid(&self, target: i64) -> Option<i64> {
+        for comment in &self.comments {
+            if comment.rpid == target {
+                return Some(comment.mid);
+            }
+            for reply in &comment.replies {
+                if reply.rpid == target {
+                    return Some(reply.mid);
+                }
+            }
+        }
+        None
+    }
+
+    fn begin_comment_reply(&mut self, root: i64, target: i64) {
+        let Some(name) = self.comment_author(target) else {
+            return;
+        };
+        self.comment_reply_root = root;
+        self.comment_reply_parent = target;
+        self.comment_reply_name = name;
+        self.comment_input.clear();
+        self.comment_input_focus = true;
+        self.show_toast("在下方输入回复", false);
+    }
+
+    fn comment_reaction_state(&self, target: i64) -> Option<(bool, bool)> {
+        for comment in &self.comments {
+            if comment.rpid == target {
+                return Some((comment.liked, comment.hated));
+            }
+            for reply in &comment.replies {
+                if reply.rpid == target {
+                    return Some((reply.liked, reply.hated));
+                }
+            }
+        }
+        None
+    }
+
+    fn apply_comment_reaction(
+        &mut self,
+        target: i64,
+        kind: CommentReactKind,
+        active: bool,
+    ) {
+        for comment in &mut self.comments {
+            if comment.rpid == target {
+                apply_comment_reaction_state(
+                    &mut comment.liked,
+                    &mut comment.hated,
+                    &mut comment.likes,
+                    kind,
+                    active,
+                );
+                return;
+            }
+            for reply in &mut comment.replies {
+                if reply.rpid == target {
+                    apply_comment_reaction_state(
+                        &mut reply.liked,
+                        &mut reply.hated,
+                        &mut reply.likes,
+                        kind,
+                        active,
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    fn react_comment(&mut self, target: i64, kind: CommentReactKind) {
+        let Some((liked, hated)) = self.comment_reaction_state(target) else {
+            return;
+        };
+        let active = match kind {
+            CommentReactKind::Like => !liked,
+            CommentReactKind::Hate => !hated,
+        };
+        self.apply_comment_reaction(target, kind, active);
+        let _ = self.detail_tx.send(DetailRequest::CommentReact {
+            rpid: target,
+            kind,
+            active,
+        });
+    }
+
+    fn copy_comment_text(&mut self, target: i64, with_link: bool) {
+        let mut found = None;
+        for comment in &self.comments {
+            if comment.rpid == target {
+                found = Some((comment.user.clone(), comment.message.clone()));
+                break;
+            }
+            for reply in &comment.replies {
+                if reply.rpid == target {
+                    found = Some((reply.user.clone(), reply.message.clone()));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some((user, message)) = found else {
+            return;
+        };
+        let text = if with_link {
+            let bvid = self
+                .info
+                .as_ref()
+                .map(|info| info.video_id.as_str())
+                .unwrap_or("");
+            format!(
+                "{user}：{message}\nhttps://www.bilibili.com/video/{bvid}?comment_id={target}"
+            )
+        } else {
+            message
+        };
+        match clipboard::set_text(&text) {
+            Ok(()) => self.show_toast(
+                if with_link {
+                    "分享文案已复制"
+                } else {
+                    "评论已复制"
+                },
+                false,
+            ),
+            Err(error) => self.show_toast(&format!("复制失败：{error:#}"), true),
+        }
     }
 
     fn open_comment_preview(&mut self, rpid: i64, picture_index: usize) {
@@ -5087,6 +5301,33 @@ impl Engine {
                 self.ui_dirty = true;
                 log::line(&format!("comment replies failed reason={error}"));
                 self.show_toast(&format!("回复加载失败：{error}"), true);
+            }
+            DetailEvent::CommentReaction {
+                rpid,
+                kind,
+                active,
+                ok,
+                message,
+            } => {
+                if !ok {
+                    // Roll the optimistic bit back; a later success will set
+                    // the authoritative state again.
+                    self.apply_comment_reaction(rpid, kind, !active);
+                    self.show_toast(&message, true);
+                }
+                self.comments_generation = self.comments_generation.wrapping_add(1);
+                self.ui_dirty = true;
+            }
+            DetailEvent::CommentReported { ok, message } => {
+                self.show_toast(&message, !ok);
+                self.ui_dirty = true;
+            }
+            DetailEvent::CommentDeleted { rpid, ok, message } => {
+                if ok {
+                    self.remove_comment(rpid);
+                }
+                self.show_toast(&message, !ok);
+                self.ui_dirty = true;
             }
             DetailEvent::Avatars(list) => {
                 for (url, image) in list {
@@ -6030,13 +6271,25 @@ impl Engine {
             }
             if let Some(rx) = self.comment_send_rx.take() {
                 match rx.try_recv() {
-                    Ok((code, message)) => {
+                    Ok((code, message, root)) => {
                         if code == 0 {
                             self.comment_input.clear();
                             self.comment_attachment = None;
                             self.comment_attachment_image = None;
+                            self.comment_reply_root = 0;
+                            self.comment_reply_parent = 0;
+                            self.comment_reply_name.clear();
                             self.comments_total = self.comments_total.saturating_add(1);
-                            self.request_comments(true);
+                            if root > 0 {
+                                if let Some(comment) =
+                                    self.comments.iter_mut().find(|comment| comment.rpid == root)
+                                {
+                                    comment.expanded = true;
+                                }
+                                self.request_comment_replies(root);
+                            } else {
+                                self.request_comments(true);
+                            }
                         }
                         self.show_toast(&message, code != 0);
                         self.ui_dirty = true;
@@ -8817,6 +9070,10 @@ impl Engine {
         self.sidebar_open = open;
         self.sidebar_tab = tab;
         self.comment_input_focus = false;
+        self.comment_menu = None;
+        self.comment_reply_root = 0;
+        self.comment_reply_parent = 0;
+        self.comment_reply_name.clear();
         self.dm_input_focus = false;
         self.dm_time_focus = false;
         self.sidebar_scroll = 0.0;
@@ -9009,6 +9266,36 @@ impl Engine {
                 }
             }
             SidebarTab::Comments => {
+                if let Some(menu) = self.comment_menu {
+                    let (panel, rows) =
+                        crate::overlay::comment_menu_layout(&layout, menu.own);
+                    if panel.contains(x, y) {
+                        if let Some(index) = rows.iter().position(|row| row.contains(x, y)) {
+                            let cancel_index = rows.len() - 1;
+                            match index {
+                                0 => self.copy_comment_text(menu.target, false),
+                                1 => self.begin_comment_reply(menu.rpid, menu.target),
+                                2 => {
+                                    let _ = self.detail_tx.send(DetailRequest::CommentReport {
+                                        rpid: menu.target,
+                                    });
+                                    self.show_toast("正在举报评论…", false);
+                                }
+                                3 if menu.own => {
+                                    let _ = self.detail_tx.send(DetailRequest::CommentDelete {
+                                        rpid: menu.target,
+                                    });
+                                    self.show_toast("正在删除评论…", false);
+                                }
+                                index if index == cancel_index => {}
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.comment_menu = None;
+                    self.ui_dirty = true;
+                    return true;
+                }
                 // The composer is fixed under the scrolling list, so its hit
                 // tests use raw coordinates, not the list's scroll offset.
                 if layout.comments_attach.contains(x, y) {
@@ -9042,6 +9329,9 @@ impl Engine {
                     return true;
                 }
                 self.comment_input_focus = false;
+                self.comment_reply_root = 0;
+                self.comment_reply_parent = 0;
+                self.comment_reply_name.clear();
                 let sort_y = y + self.sidebar_scroll;
                 if layout.comments_sort[0].contains(x, sort_y) {
                     self.set_comments_sort(true);
@@ -9052,7 +9342,7 @@ impl Engine {
                     return true;
                 }
                 if let Some(hit) = self.comment_hit_active(x, y, self.sidebar_scroll) {
-                    self.toggle_comment_thread(hit.rpid, hit.action);
+                    self.handle_comment_action(hit);
                     return true;
                 }
             }
@@ -9834,6 +10124,10 @@ impl Engine {
         }
         self.comment_input.clear();
         self.comment_input_focus = false;
+        self.comment_reply_root = 0;
+        self.comment_reply_parent = 0;
+        self.comment_reply_name.clear();
+        self.comment_menu = None;
         self.comment_attachment = None;
         self.comment_attachment_image = None;
         self.comment_uploading = false;
@@ -9999,6 +10293,10 @@ impl Engine {
         }
         self.comment_input.clear();
         self.comment_input_focus = false;
+        self.comment_reply_root = 0;
+        self.comment_reply_parent = 0;
+        self.comment_reply_name.clear();
+        self.comment_menu = None;
         self.comment_attachment = None;
         self.comment_attachment_image = None;
         self.comment_uploading = false;
@@ -11670,23 +11968,37 @@ impl Engine {
             return;
         };
         let aid = self.aid as i64;
+        let root = self.comment_reply_root;
+        let parent = self.comment_reply_parent;
         let (tx, rx) = mpsc::channel();
         self.comment_send_rx = Some(rx);
         self.comment_input_focus = false;
-        self.show_toast("正在发送评论…", false);
+        self.show_toast(if root > 0 { "正在发送回复…" } else { "正在发送评论…" }, false);
         let _ = std::thread::Builder::new()
             .name("player-comment-send".into())
             .spawn(move || {
                 let result = match o11a1::bilibili::shared_runtime() {
                     Some(runtime) => runtime
-                        .block_on(session.comment_post(aid, &text, &pictures))
+                        .block_on(session.comment_post(aid, &text, &pictures, root, parent))
                         .map_err(|error| format!("{error:#}")),
                     None => Err("网络运行时不可用".to_string()),
                 };
                 let message = match result {
-                    Ok((0, _)) => (0, "评论已发送".to_string()),
-                    Ok((code, message)) => (code, format!("发送失败 code={code}：{message}")),
-                    Err(error) => (-1, format!("发送失败：{error}")),
+                    Ok((0, _)) => (
+                        0,
+                        if root > 0 {
+                            "回复已发送".to_string()
+                        } else {
+                            "评论已发送".to_string()
+                        },
+                        root,
+                    ),
+                    Ok((code, message)) => (
+                        code,
+                        format!("发送失败 code={code}：{message}"),
+                        root,
+                    ),
+                    Err(error) => (-1, format!("发送失败：{error}"), root),
                 };
                 let _ = tx.send(message);
             });
@@ -12762,6 +13074,10 @@ impl Engine {
             comments_loading: self.comments_loading,
             comment_input: self.comment_input.clone(),
             comment_input_focus: self.comment_input_focus,
+            comment_reply_name: self.comment_reply_name.clone(),
+            comment_menu: self
+                .comment_menu
+                .map(|menu| crate::overlay::CommentMenuUi { own: menu.own }),
             comment_sending: self.comment_send_rx.is_some(),
             comment_attachment: self.comment_attachment_image.clone(),
             comment_has_attachment: self.comment_attachment.is_some(),
@@ -13710,6 +14026,37 @@ fn ordered_emote_ui(
     ordered
 }
 
+fn apply_comment_reaction_state(
+    liked: &mut bool,
+    hated: &mut bool,
+    likes: &mut u64,
+    kind: CommentReactKind,
+    active: bool,
+) {
+    match kind {
+        CommentReactKind::Like => {
+            if active {
+                if !*liked {
+                    *likes = likes.saturating_add(1);
+                }
+                *liked = true;
+                *hated = false;
+            } else {
+                if *liked {
+                    *likes = likes.saturating_sub(1);
+                }
+                *liked = false;
+            }
+        }
+        CommentReactKind::Hate => {
+            *hated = active;
+            if active {
+                *liked = false;
+            }
+        }
+    }
+}
+
 fn comment_ui(
     data: CommentData,
     avatars: &std::collections::HashMap<String, ImageData>,
@@ -13744,12 +14091,25 @@ fn comment_ui(
         .collect();
     CommentUi {
         rpid: data.rpid,
+        mid: data.mid,
         user: data.user,
         message: data.message,
         likes: data.likes,
         ctime: data.ctime,
         location: data.location,
         pinned: data.pinned,
+        liked: data.liked,
+        hated: data.hated,
+        level: data.level,
+        is_up: data.is_up,
+        official_type: data.official_type,
+        official_desc: data.official_desc,
+        vip_status: data.vip_status,
+        up_liked: data.up_liked,
+        up_replied: data.up_replied,
+        sub_reply_entry_text: data.sub_reply_entry_text,
+        fan_medal_name: data.fan_medal_name,
+        fan_medal_level: data.fan_medal_level,
         reply_count: data.reply_count,
         avatar_url: data.avatar_url,
         avatar,
@@ -13791,11 +14151,24 @@ fn reply_ui(
         .collect();
     ReplyUi {
         rpid: data.rpid,
+        mid: data.mid,
         user: data.user,
         message: data.message,
         likes: data.likes,
         ctime: data.ctime,
         location: data.location,
+        liked: data.liked,
+        hated: data.hated,
+        level: data.level,
+        is_up: data.is_up,
+        official_type: data.official_type,
+        official_desc: data.official_desc,
+        vip_status: data.vip_status,
+        up_liked: data.up_liked,
+        up_replied: data.up_replied,
+        sub_reply_entry_text: data.sub_reply_entry_text,
+        fan_medal_name: data.fan_medal_name,
+        fan_medal_level: data.fan_medal_level,
         avatar_url: data.avatar_url.clone(),
         avatar: avatars.get(&data.avatar_url).cloned(),
         emotes,

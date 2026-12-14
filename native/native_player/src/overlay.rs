@@ -334,11 +334,24 @@ fn episode_watch(
 #[derive(Clone, Default)]
 pub struct ReplyUi {
     pub rpid: i64,
+    pub mid: i64,
     pub user: String,
     pub message: String,
     pub likes: u64,
     pub ctime: i64,
     pub location: String,
+    pub liked: bool,
+    pub hated: bool,
+    pub level: i64,
+    pub is_up: bool,
+    pub official_type: i64,
+    pub official_desc: String,
+    pub vip_status: i64,
+    pub up_liked: bool,
+    pub up_replied: bool,
+    pub sub_reply_entry_text: String,
+    pub fan_medal_name: String,
+    pub fan_medal_level: i64,
     pub avatar_url: String,
     pub avatar: Option<ImageData>,
     pub emotes: Vec<CommentEmoteUi>,
@@ -366,6 +379,7 @@ pub struct CommentPictureUi {
 #[derive(Clone, Default)]
 pub struct CommentUi {
     pub rpid: i64,
+    pub mid: i64,
     pub user: String,
     pub message: String,
     pub likes: u64,
@@ -374,6 +388,18 @@ pub struct CommentUi {
     /// `IP属地：...` as returned by the API; empty when withheld.
     pub location: String,
     pub pinned: bool,
+    pub liked: bool,
+    pub hated: bool,
+    pub level: i64,
+    pub is_up: bool,
+    pub official_type: i64,
+    pub official_desc: String,
+    pub vip_status: i64,
+    pub up_liked: bool,
+    pub up_replied: bool,
+    pub sub_reply_entry_text: String,
+    pub fan_medal_name: String,
+    pub fan_medal_level: i64,
     /// Total replies on Bilibili, including those not in `replies` yet.
     pub reply_count: i64,
     pub avatar_url: String,
@@ -397,18 +423,31 @@ pub enum CommentAction {
     More,
     /// Open one image/GIF attachment in the full-window preview.
     Preview(usize),
+    /// Open the reply composer with `target` as the parent.
+    Reply,
+    /// Like / unlike `target`.
+    Like,
+    /// Dislike / un-dislike `target`.
+    Hate,
+    /// Copy a shareable text for this comment.
+    Share,
+    /// Open the comment's 更多 menu.
+    Menu,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CommentMenuUi {
+    /// Show the 删除 row; only the comment's author can delete.
+    pub own: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct CommentHit {
+    /// The top-level row this hit belongs to.
     pub rpid: i64,
+    /// The exact comment/reply acted on (equal to `rpid` for the row itself).
+    pub target: i64,
     pub action: CommentAction,
-}
-
-#[derive(Clone, Default)]
-struct CommentLinkLayout {
-    rect: Rect,
-    action: CommentAction,
 }
 
 impl Default for CommentAction {
@@ -417,13 +456,36 @@ impl Default for CommentAction {
     }
 }
 
+/// One clickable region in a comment row. `rect` is list-absolute (its top
+/// already includes the row's `top`).
 #[derive(Clone, Default)]
-struct ReplyRowLayout {
+struct CommentHitRect {
+    rect: Rect,
+    action: CommentAction,
+    target: i64,
+}
+
+/// One run of plain text or an inline emote inside a wrapped body line.
+#[derive(Clone, Default)]
+struct CommentSpan {
+    text: String,
+    /// Index into `CommentUi::emotes`; `None` for a text run.
+    emote: Option<usize>,
+    width: f32,
+}
+
+#[derive(Clone, Default)]
+struct CommentLine {
+    spans: Vec<CommentSpan>,
+    width: f32,
+}
+
+/// One reply inside the gray 楼中楼 preview box.
+#[derive(Clone, Default)]
+struct SubReplyLayout {
     reply_index: usize,
-    top: f32,
+    lines: Vec<CommentLine>,
     height: f32,
-    lines: Vec<String>,
-    picture_hits: Vec<(Rect, usize)>,
 }
 
 #[derive(Clone, Default)]
@@ -431,11 +493,14 @@ struct CommentRowLayout {
     rpid: i64,
     top: f32,
     height: f32,
-    body_lines: Vec<String>,
-    /// Top of the time / IP / like row, relative to the comment row.
-    meta_top: f32,
-    replies: Vec<ReplyRowLayout>,
-    links: Vec<CommentLinkLayout>,
+    body_lines: Vec<CommentLine>,
+    body_top: f32,
+    actions_top: f32,
+    subreplies_top: f32,
+    subreplies_height: f32,
+    subreplies: Vec<SubReplyLayout>,
+    /// All clickable links/actions, list-absolute.
+    hits: Vec<CommentHitRect>,
     /// Image thumbnails inside this row, row-relative top and absolute left.
     picture_hits: Vec<(Rect, usize)>,
 }
@@ -2130,6 +2195,9 @@ pub struct UiModel {
     /// Composer text, focus and in-flight state for the comments tab.
     pub comment_input: String,
     pub comment_input_focus: bool,
+    /// Author being answered; empty for a top-level comment.
+    pub comment_reply_name: String,
+    pub comment_menu: Option<CommentMenuUi>,
     pub comment_sending: bool,
     /// Uploaded image/GIF for the next comment. `comment_has_attachment` stays
     /// true even when the local thumbnail frame could not be decoded.
@@ -4917,6 +4985,114 @@ impl Overlay {
         wrap_text_estimate(text, width, 14.0 * self.layout.scale)
     }
 
+    /// Wrap a comment body into lines of text runs and inline emote images.
+    /// Character widths come from the same DirectWrite face the painter uses;
+    /// the per-character cache keeps a long thread from re-creating layouts.
+    fn layout_comment_message(
+        &self,
+        text: &str,
+        emotes: &[CommentEmoteUi],
+        width: f32,
+        line_height: f32,
+    ) -> (Vec<CommentLine>, f32) {
+        self.layout_message_with(
+            text,
+            emotes,
+            width,
+            line_height,
+            &self.comment_text_format,
+            20.0 * self.layout.scale.max(0.75),
+        )
+    }
+
+    fn layout_message_with(
+        &self,
+        text: &str,
+        emotes: &[CommentEmoteUi],
+        width: f32,
+        line_height: f32,
+        format: &IDWriteTextFormat,
+        emote_size: f32,
+    ) -> (Vec<CommentLine>, f32) {
+        // DirectWrite's per-character advances are a hair narrower than the
+        // GDI glyph run the painter draws, so keep a small right margin.
+        let available = (width - 20.0).max(40.0);
+        let mut tokens: Vec<(&str, usize)> = emotes
+            .iter()
+            .enumerate()
+            .filter(|(_, emote)| !emote.token.is_empty())
+            .map(|(index, emote)| (emote.token.as_str(), index))
+            .collect();
+        tokens.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        let mut widths: std::collections::HashMap<char, f32> = std::collections::HashMap::new();
+        let mut lines: Vec<CommentLine> = Vec::new();
+        let mut line = CommentLine::default();
+        let mut rest = text;
+        while !rest.is_empty() {
+            if let Some((token, index)) = tokens.iter().find(|(token, _)| rest.starts_with(token)) {
+                if line.width + emote_size > available && line.width > 0.0 {
+                    if !line.spans.is_empty() {
+                        lines.push(std::mem::take(&mut line));
+                    }
+                }
+                line.width += emote_size;
+                line.spans.push(CommentSpan {
+                    text: String::new(),
+                    emote: Some(*index),
+                    width: emote_size,
+                });
+                rest = &rest[token.len()..];
+                continue;
+            }
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
+            rest = &rest[ch.len_utf8()..];
+            if ch == '\n' {
+                if !line.spans.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                }
+                continue;
+            }
+            if ch == ' ' && line.spans.is_empty() {
+                continue;
+            }
+            // DirectWrite measures a hair narrower than the GDI run the
+            // painter draws; the 5% reserve keeps the last glyph inside the
+            // lane instead of being clipped by the text layout width.
+            let char_width = *widths
+                .entry(ch)
+                .or_insert_with(|| self.text_width(&ch.to_string(), format) * 1.10);
+            if line.width + char_width > available && line.width > 0.0 {
+                if !line.spans.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                }
+                if ch == ' ' {
+                    continue;
+                }
+            }
+            if let Some(span) = line.spans.last_mut().filter(|span| span.emote.is_none()) {
+                span.text.push(ch);
+                span.width += char_width;
+            } else {
+                line.spans.push(CommentSpan {
+                    text: ch.to_string(),
+                    emote: None,
+                    width: char_width,
+                });
+            }
+            line.width += char_width;
+        }
+        if !line.spans.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        if lines.is_empty() {
+            lines.push(CommentLine::default());
+        }
+        let height = lines.len() as f32 * line_height;
+        (lines, height)
+    }
+
     /// Measure every comment row once per generation. Heights are relative to
     /// the top of the scrolling list; `draw_comments` subtracts the scroll.
     fn ensure_comment_layout(&mut self, model: &UiModel, layout: &Layout) {
@@ -4932,175 +5108,295 @@ impl Overlay {
         if self.comment_layout_key == Some(key) {
             return;
         }
+
         let text_left = 44.0 * s;
-        let text_width = (content.width() - text_left - 2.0 * s).max(40.0);
-        let pad_top = 12.0 * s;
-        let header_h = 20.0 * s;
+        let text_width = (content.width() - text_left - 2.0 * s).max(80.0);
+        let pad_top = 10.0 * s;
+        let name_h = 18.0 * s;
+        let meta_h = 16.0 * s;
+        let header_h = name_h + meta_h;
+        let header_gap = 6.0 * s;
         let body_line = 21.0 * s;
-        let meta_h = 18.0 * s;
-        let link_h = 22.0 * s;
-        let reply_indent = 8.0 * s;
-        let reply_gap = 6.0 * s;
-        let reply_text_gap = 26.0 * s;
+        let action_h = 30.0 * s;
+        let action_gap = 2.0 * s;
+        let divider_pad = 8.0 * s;
+        let sub_gap = 4.0 * s;
+        let sub_line = 19.0 * s;
+        let sub_pad = 6.0 * s;
+        let sub_summary_h = 26.0 * s;
+
         let mut rows = Vec::with_capacity(model.comments.len());
-        let mut y = 0.0;
+        let mut y = 0.0f32;
         for comment in &model.comments {
-            let body_text = comment_text_without_emotes(&comment.message, &comment.emotes);
-            let body_lines = self.wrap_with_format(
-                &body_text,
-                text_width - 2.0 * s,
-                &self.comment_text_format,
+            let body_top = pad_top + header_h + header_gap;
+            let (mut body_lines, mut body_height) = self.layout_comment_message(
+                &comment.message,
+                &comment.emotes,
+                text_width,
+                body_line,
             );
-            let body_h = body_lines.len().max(1) as f32 * body_line;
-            let emote_h = if comment.emotes.is_empty() {
-                0.0
-            } else {
-                24.0 * s
-            };
-            let picture_gap = 6.0 * s;
-            let picture_columns = 3usize;
-            let picture_thumb = if comment.pictures.len() == 1 {
-                (text_width * 0.62).clamp(120.0 * s, 200.0 * s)
-            } else {
-                ((text_width - picture_gap * (picture_columns - 1) as f32)
-                    / picture_columns as f32)
-                    .max(56.0 * s)
-            };
-            let picture_rows = if comment.pictures.is_empty() {
-                0
-            } else {
-                (comment.pictures.len() + picture_columns - 1) / picture_columns
-            };
-            let picture_h = if picture_rows == 0 {
-                0.0
-            } else {
-                picture_rows as f32 * picture_thumb
-                    + picture_rows.saturating_sub(1) as f32 * picture_gap
-            };
-            let body_bottom = pad_top + header_h + body_h;
-            let mut cursor = body_bottom;
-            if emote_h > 0.0 {
-                cursor += 6.0 * s + emote_h;
+            if comment.message.trim().is_empty() {
+                body_lines.clear();
+                body_height = 0.0;
             }
-            if picture_h > 0.0 {
-                cursor += 6.0 * s + picture_h;
-            }
-            let meta_top = cursor + 8.0 * s;
-            cursor = meta_top + meta_h;
-            let mut row = CommentRowLayout {
-                rpid: comment.rpid,
-                top: y,
-                height: 0.0,
-                body_lines,
-                meta_top,
-                replies: Vec::new(),
-                links: Vec::new(),
-                picture_hits: Vec::new(),
-            };
-            // Three equal square cells per row, matching the mobile list.
-            let mut row_picture_hits: Vec<(Rect, usize)> = Vec::new();
-            let picture_top = body_bottom
-                + if emote_h > 0.0 {
-                    6.0 * s + emote_h
+            let picture_count = comment.pictures.len().min(9);
+            let picture_gap = 4.0 * s;
+            let (picture_columns, picture_cell, picture_total_h) = if picture_count == 0 {
+                (0usize, 0.0, 0.0)
+            } else if picture_count == 1 {
+                let picture = &comment.pictures[0];
+                let aspect = if picture.width > 0 && picture.height > 0 {
+                    (picture.width as f32 / picture.height as f32).clamp(0.5, 2.0)
                 } else {
-                    6.0 * s
+                    4.0 / 3.0
                 };
-            for (index, _) in comment.pictures.iter().enumerate() {
-                let picture_row = index / picture_columns;
-                let col = index % picture_columns;
-                let left = content.left + text_left + col as f32 * (picture_thumb + picture_gap);
-                let top = picture_top + picture_row as f32 * (picture_thumb + picture_gap);
-                if left + picture_thumb > content.right - 2.0 * s {
-                    break;
-                }
-                row_picture_hits.push((
-                    Rect {
-                        left,
-                        top,
-                        right: left + picture_thumb,
-                        bottom: top + picture_thumb,
-                    },
-                    index,
-                ));
-            }
-            row.picture_hits = row_picture_hits;
+                let w = (text_width * 0.74).clamp(120.0 * s, 220.0 * s).min(text_width);
+                let h = (w / aspect).min(220.0 * s);
+                (1usize, w, h)
+            } else {
+                let columns = if picture_count <= 4 { 2.0 } else { 3.0 };
+                let cell = (85.0 * s)
+                    .min((text_width - (columns - 1.0) * picture_gap) / columns)
+                    .max(48.0);
+                let rows_count = ((picture_count as f32) / columns).ceil();
+                let h = rows_count * cell + (rows_count - 1.0) * picture_gap;
+                (columns as usize, cell, h)
+            };
+            let pictures_top = body_top + body_height + 8.0 * s;
+            let mut cursor = if picture_count == 0 {
+                body_top + body_height
+            } else {
+                pictures_top + picture_total_h
+            };
+            let actions_top = cursor + action_gap;
+            cursor = actions_top + action_h;
+
             let total_replies = comment.reply_count.max(comment.replies.len() as i64);
-            let mut reply_y = cursor + 4.0 * s;
-            // Mobile-style preview: the inline replies stay visible while the
-            // thread is collapsed. Expanding then reveals every fetched page.
             let preview_len = if comment.expanded {
                 comment.replies.len()
             } else {
                 comment.replies.len().min(3)
             };
-            for (index, reply) in comment.replies.iter().take(preview_len).enumerate() {
-                let reply_width =
-                    (text_width - reply_indent - reply_text_gap - 2.0 * s).max(60.0);
-                let reply_text = comment_text_without_emotes(&reply.message, &reply.emotes);
-                let lines =
-                    self.wrap_with_format(&reply_text, reply_width, &self.reply_text_format);
-                let reply_meta_extra = if reply.emotes.is_empty() {
-                    4.0 * s
-                } else {
-                    24.0 * s
-                };
-                let height = 21.0 * s
-                    + lines.len().max(1) as f32 * 18.0 * s
-                    + reply_meta_extra
-                    + 16.0 * s
-                    + 2.0 * s;
-                row.replies.push(ReplyRowLayout {
-                    reply_index: index,
-                    top: reply_y,
-                    height,
-                    lines,
-                    picture_hits: Vec::new(),
-                });
-                reply_y += height + reply_gap;
-            }
-            if comment.replies_loading && comment.replies.is_empty() {
-                reply_y += 18.0 * s;
-            }
+            let mut subreplies = Vec::with_capacity(preview_len);
+            let mut subreplies_height = 0.0;
+            let mut subreplies_top = 0.0;
             if total_replies > 0 {
-                if comment.expanded {
-                    row.links.push(CommentLinkLayout {
-                        rect: Rect {
-                            left: content.left + text_left + 2.0 * s,
-                            top: y + reply_y,
-                            right: content.right,
-                            bottom: y + reply_y + link_h,
-                        },
-                        action: CommentAction::Toggle,
-                    });
-                    reply_y += link_h;
-                    if !comment.replies_end {
-                        row.links.push(CommentLinkLayout {
-                            rect: Rect {
-                                left: content.left + text_left + 2.0 * s,
-                                top: y + reply_y,
-                                right: content.right,
-                                bottom: y + reply_y + link_h,
-                            },
-                            action: CommentAction::More,
-                        });
-                        reply_y += link_h;
+                subreplies_top = cursor + sub_gap;
+                let wrap_width = (text_width - 16.0 * s - 40.0 * s).max(60.0);
+                for (index, reply) in comment.replies.iter().take(preview_len).enumerate() {
+                    let full = format!("{}：{}", reply.user, reply.message);
+                    let (mut lines, _) = self.layout_message_with(
+                        &full,
+                        &reply.emotes,
+                        wrap_width,
+                        sub_line,
+                        &self.reply_text_format,
+                        16.0 * s,
+                    );
+                    if lines.len() > 2 {
+                        lines.truncate(2);
+                        if let Some(last) = lines.last_mut() {
+                            last.spans.push(CommentSpan {
+                                text: "…".to_string(),
+                                emote: None,
+                                width: 7.0 * s,
+                            });
+                            last.width += 7.0 * s;
+                        }
                     }
-                } else {
-                    row.links.push(CommentLinkLayout {
-                        rect: Rect {
-                            left: content.left + text_left + 2.0 * s,
-                            top: y + reply_y,
-                            right: content.right,
-                            bottom: y + reply_y + link_h,
-                        },
-                        action: CommentAction::Toggle,
+                    if lines.is_empty() {
+                        lines.push(CommentLine::default());
+                    }
+                    let height = lines.len() as f32 * sub_line + 8.0 * s;
+                    subreplies.push(SubReplyLayout {
+                        reply_index: index,
+                        lines,
+                        height,
                     });
-                    reply_y += link_h;
+                    subreplies_height += height;
+                }
+                // The summary link, plus an extra row while more pages exist.
+                subreplies_height += sub_summary_h;
+                if comment.expanded && !comment.replies_end {
+                    subreplies_height += sub_summary_h;
+                }
+                cursor = subreplies_top + sub_pad + subreplies_height;
+            }
+            let height = cursor + divider_pad;
+
+            let mut hits = Vec::new();
+            let mut push_hit = |left: f32,
+                                top: f32,
+                                width: f32,
+                                hit_height: f32,
+                                action: CommentAction,
+                                target: i64| {
+                hits.push(CommentHitRect {
+                    rect: Rect {
+                        left: content.left + left,
+                        top: y + top,
+                        right: content.left + left + width,
+                        bottom: y + top + hit_height,
+                    },
+                    action,
+                    target,
+                });
+            };
+            // Top-right 更多 button.
+            push_hit(
+                content.width() - 34.0 * s,
+                2.0 * s,
+                30.0 * s,
+                30.0 * s,
+                CommentAction::Menu,
+                comment.rpid,
+            );
+            // Footer follows the Android order: like, dislike, share, reply.
+            let footer_icon = 16.0 * s;
+            let footer_gap = 16.0 * s;
+            let like_label = if comment.likes > 0 {
+                compact_number(comment.likes)
+            } else {
+                String::new()
+            };
+            let like_label_w = if like_label.is_empty() {
+                0.0
+            } else {
+                self.text_width(&like_label, &self.small_format)
+            };
+            let like_left = text_left;
+            let hate_left = like_left
+                + footer_icon
+                + if like_label_w > 0.0 {
+                    4.0 * s + like_label_w
+                } else {
+                    0.0
+                }
+                + footer_gap;
+            let share_left = hate_left + footer_icon + footer_gap;
+            let reply_left = share_left + footer_icon + footer_gap;
+            push_hit(
+                like_left - 2.0 * s,
+                actions_top,
+                footer_icon + like_label_w + 8.0 * s,
+                action_h,
+                CommentAction::Like,
+                comment.rpid,
+            );
+            push_hit(
+                hate_left - 2.0 * s,
+                actions_top,
+                footer_icon + 4.0 * s,
+                action_h,
+                CommentAction::Hate,
+                comment.rpid,
+            );
+            push_hit(
+                share_left - 2.0 * s,
+                actions_top,
+                footer_icon + 4.0 * s,
+                action_h,
+                CommentAction::Share,
+                comment.rpid,
+            );
+            push_hit(
+                reply_left - 2.0 * s,
+                actions_top,
+                footer_icon + 4.0 * s,
+                action_h,
+                CommentAction::Reply,
+                comment.rpid,
+            );
+            if total_replies > 0 {
+                let summary_top =
+                    subreplies_top + sub_pad + subreplies_height - sub_summary_h
+                        - if comment.expanded && !comment.replies_end {
+                            sub_summary_h
+                        } else {
+                            0.0
+                        };
+                push_hit(
+                    text_left,
+                    summary_top,
+                    text_width,
+                    sub_summary_h,
+                    CommentAction::Toggle,
+                    comment.rpid,
+                );
+                if comment.expanded && !comment.replies_end {
+                    push_hit(
+                        text_left,
+                        summary_top + sub_summary_h,
+                        text_width,
+                        sub_summary_h,
+                        CommentAction::More,
+                        comment.rpid,
+                    );
+                }
+                let mut row_y = subreplies_top + sub_pad;
+                for sub in &subreplies {
+                    let reply = &comment.replies[sub.reply_index];
+                    push_hit(
+                        text_left + 8.0 * s,
+                        row_y,
+                        text_width - 16.0 * s,
+                        sub.height,
+                        CommentAction::Toggle,
+                        comment.rpid,
+                    );
+                    push_hit(
+                        text_left + text_width - 52.0 * s,
+                        row_y + sub.height - 24.0 * s,
+                        48.0 * s,
+                        22.0 * s,
+                        CommentAction::Like,
+                        reply.rpid,
+                    );
+                    row_y += sub.height;
                 }
             }
-            row.height = reply_y + 8.0 * s;
-            y += row.height;
-            rows.push(row);
+
+            let mut picture_hits = Vec::new();
+            if picture_count > 0 {
+                for index in 0..picture_count {
+                    let (left, top, w, h) = if picture_count == 1 {
+                        (text_left, pictures_top, picture_cell, picture_total_h)
+                    } else {
+                        let column = index % picture_columns;
+                        let row = index / picture_columns;
+                        (
+                            text_left + column as f32 * (picture_cell + picture_gap),
+                            pictures_top + row as f32 * (picture_cell + picture_gap),
+                            picture_cell,
+                            picture_cell,
+                        )
+                    };
+                    picture_hits.push((
+                        Rect {
+                            left: content.left + left,
+                            top,
+                            right: content.left + left + w,
+                            bottom: top + h,
+                        },
+                        index,
+                    ));
+                }
+            }
+
+            rows.push(CommentRowLayout {
+                rpid: comment.rpid,
+                top: y,
+                height,
+                body_lines,
+                body_top,
+                actions_top,
+                subreplies_top,
+                subreplies_height,
+                subreplies,
+                hits,
+                picture_hits,
+            });
+            y += height;
         }
         self.comment_rows = rows;
         self.comment_list_height = y;
@@ -5154,7 +5450,190 @@ impl Overlay {
             .unwrap_or(false)
     }
 
-    /// Hit-test a thread link. The row cache stores unscrolled rectangles, so
+    unsafe fn fill_rounded(
+        &self,
+        rect: Rect,
+        radius: f32,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(rect),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, brush);
+    }
+
+    unsafe fn draw_pill(
+        &self,
+        rect: Rect,
+        label: &str,
+        bg: &ID2D1SolidColorBrush,
+        fg: &ID2D1SolidColorBrush,
+        radius: f32,
+    ) {
+        self.fill_rounded(rect, radius, bg);
+        self.text_centered(label, rect, &self.small_format, fg);
+    }
+
+    unsafe fn draw_thumb_icon(
+        &self,
+        rect: Rect,
+        down: bool,
+        filled: bool,
+        brush: &ID2D1SolidColorBrush,
+        s: f32,
+    ) {
+        let w = rect.width();
+        let h = rect.height();
+        let p = |x: f32, y: f32| {
+            let yy = if down { 16.0 - y } else { y };
+            Vector2::new(rect.left + x * w / 16.0, rect.top + yy * h / 16.0)
+        };
+        let points = [
+            (2.0, 14.0),
+            (2.0, 6.0),
+            (5.0, 6.0),
+            (5.0, 3.0),
+            (7.0, 1.0),
+            (12.0, 1.0),
+            (12.0, 5.0),
+            (15.0, 5.0),
+            (15.0, 14.0),
+        ];
+        let Ok(geometry) = self._d2d_factory.CreatePathGeometry() else {
+            return;
+        };
+        let Ok(sink) = geometry.Open() else {
+            return;
+        };
+        sink.BeginFigure(p(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_FILLED);
+        for (x, y) in points.iter().skip(1) {
+            sink.AddLine(p(*x, *y));
+        }
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        let _ = sink.Close();
+        let Ok(geometry) = geometry.cast::<ID2D1Geometry>() else {
+            return;
+        };
+        if filled {
+            self.d2d
+                .FillGeometry(&geometry, brush, None::<&ID2D1Brush>);
+        } else {
+            self.d2d.DrawGeometry(
+                &geometry,
+                brush,
+                (1.2 * s).max(1.0),
+                None,
+            );
+        }
+    }
+
+    unsafe fn draw_share_icon(
+        &self,
+        rect: Rect,
+        brush: &ID2D1SolidColorBrush,
+        s: f32,
+    ) {
+        let l = rect.left;
+        let t = rect.top;
+        let r = rect.right;
+        let b = rect.bottom;
+        let dot = 2.0 * s;
+        for (cx, cy) in [
+            (l + 3.0 * s, (t + b) * 0.5),
+            (r - 3.0 * s, t + 4.0 * s),
+            (r - 3.0 * s, b - 4.0 * s),
+        ] {
+            self.d2d.FillEllipse(
+                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                    point: Vector2::new(cx, cy),
+                    radiusX: dot,
+                    radiusY: dot,
+                },
+                brush,
+            );
+        }
+        self.line(
+            l + 5.0 * s,
+            (t + b) * 0.5 - 1.0 * s,
+            r - 5.0 * s,
+            t + 5.0 * s,
+            1.2 * s,
+            brush,
+        );
+        self.line(
+            l + 5.0 * s,
+            (t + b) * 0.5 + 1.0 * s,
+            r - 5.0 * s,
+            b - 5.0 * s,
+            1.2 * s,
+            brush,
+        );
+    }
+
+    unsafe fn draw_more_icon(
+        &self,
+        rect: Rect,
+        brush: &ID2D1SolidColorBrush,
+        s: f32,
+    ) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        for offset in [-4.0 * s, 0.0, 4.0 * s] {
+            self.d2d.FillEllipse(
+                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                    point: Vector2::new(cx, cy + offset),
+                    radiusX: 1.6 * s,
+                    radiusY: 1.6 * s,
+                },
+                brush,
+            );
+        }
+    }
+
+    unsafe fn draw_picture_icon(
+        &self,
+        rect: Rect,
+        brush: &ID2D1SolidColorBrush,
+        s: f32,
+    ) {
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(rect),
+            radiusX: 3.0 * s,
+            radiusY: 3.0 * s,
+        };
+        self.d2d
+            .DrawRoundedRectangle(&rounded, brush, (1.2 * s).max(1.0), None);
+        let cx = rect.left + rect.width() * 0.72;
+        let cy = rect.top + rect.height() * 0.3;
+        self.d2d.FillEllipse(
+            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                point: Vector2::new(cx, cy),
+                radiusX: 1.4 * s,
+                radiusY: 1.4 * s,
+            },
+            brush,
+        );
+        self.line(
+            rect.left + 2.0 * s,
+            rect.bottom - 3.0 * s,
+            rect.left + rect.width() * 0.42,
+            rect.top + rect.height() * 0.5,
+            1.2 * s,
+            brush,
+        );
+        self.line(
+            rect.left + rect.width() * 0.42,
+            rect.top + rect.height() * 0.5,
+            rect.right - 2.0 * s,
+            rect.bottom - 3.0 * s,
+            1.2 * s,
+            brush,
+        );
+    }
+
+    /// Hit-test a thread link. The row cache stores list-relative rectangles;
     /// the caller passes the current smooth scroll offset.
     pub fn comment_hit(&self, x: f32, y: f32, scroll: f32) -> Option<CommentHit> {
         let content = self.layout.sidebar_content;
@@ -5167,28 +5646,27 @@ impl Overlay {
             if y < row_top || y > row_top + row.height {
                 continue;
             }
-            for link in &row.links {
-                let rect = Rect {
-                    top: list_top + link.rect.top - scroll,
-                    bottom: list_top + link.rect.bottom - scroll,
-                    ..link.rect
-                };
-                if rect.contains(x, y) {
+            // Later entries are the more specific inner targets (a preview
+            // like sits inside the preview row), so walk backwards.
+            for hit in row.hits.iter().rev() {
+                if hit.rect.contains(x, y) {
                     return Some(CommentHit {
                         rpid: row.rpid,
-                        action: link.action,
+                        target: hit.target,
+                        action: hit.action,
                     });
                 }
             }
             for (rect, index) in &row.picture_hits {
                 let rect = Rect {
-                    top: list_top + row.top + rect.top - scroll,
-                    bottom: list_top + row.top + rect.bottom - scroll,
+                    top: row_top + rect.top,
+                    bottom: row_top + rect.bottom,
                     ..*rect
                 };
                 if rect.contains(x, y) {
                     return Some(CommentHit {
                         rpid: row.rpid,
+                        target: row.rpid,
                         action: CommentAction::Preview(*index),
                     });
                 }
@@ -5240,10 +5718,10 @@ impl Overlay {
         self.d2d.FillRoundedRectangle(&rounded, &self.toast_bg);
         self.d2d
             .DrawRoundedRectangle(&rounded, &self.panel_border, 1.0 * s, None);
-        self.text_centered("×", close, &self.body_format, &self.sidebar_text);
+        self.text_centered("脳", close, &self.body_format, &self.sidebar_text);
 
         let hint = format!(
-            "滚轮缩放 · 拖动平移 · Esc 关闭 · {}%",
+            "婊氳疆缂╂斁 路 鎷栧姩骞崇Щ 路 Esc 鍏抽棴 路 {}%",
             (preview.scale * 100.0).round() as i32
         );
         self.text_centered(
@@ -5259,78 +5737,6 @@ impl Overlay {
         );
     }
 
-    unsafe fn draw_comments_header(&self, model: &UiModel, layout: &Layout) {
-        let s = layout.scale;
-        let header = layout.comments_header;
-        let sort0 = layout.comments_sort[0];
-        let sort1 = layout.comments_sort[1];
-
-        // Text-only sort switch: the active word carries the full-strength
-        // ink and a short sliding underline. No pill, no hover wash.
-        let mix = model.comments_sort_mix.clamp(0.0, 1.0);
-        let active = if mix < 0.5 { 0 } else { 1 };
-        for (index, label) in ["最热", "最新"].iter().enumerate() {
-            self.text_centered(
-                label,
-                if index == 0 { sort0 } else { sort1 },
-                if index == active {
-                    &self.tab_active_format
-                } else {
-                    &self.tab_format
-                },
-                if index == active {
-                    &self.sidebar_text
-                } else {
-                    &self.sidebar_text_faint
-                },
-            );
-        }
-        let c0 = (sort0.left + sort0.right) * 0.5;
-        let c1 = (sort1.left + sort1.right) * 0.5;
-        let cx = c0 + (c1 - c0) * mix;
-        let underline_w = 16.0 * s;
-        let underline_y = sort0.bottom - 3.0 * s;
-        self.line(
-            cx - underline_w * 0.5,
-            underline_y,
-            cx + underline_w * 0.5,
-            underline_y,
-            1.5 * s,
-            &self.sidebar_text,
-        );
-
-        self.text_box(
-            "评论",
-            Rect {
-                right: header.left + 38.0 * s,
-                ..header
-            },
-            &self.comment_author_format,
-            &self.sidebar_text,
-            0,
-        );
-        self.text_box(
-            &compact_number(model.comments_total.max(0) as u64),
-            Rect {
-                left: header.left + 42.0 * s,
-                right: sort0.left - 10.0 * s,
-                ..header
-            },
-            &self.small_format,
-            &self.sidebar_text_faint,
-            0,
-        );
-        // Close the sticky header with a hairline; rows carry their own
-        // lighter separators so the list reads as one continuous thread.
-        self.line(
-            header.left,
-            header.bottom - 1.0 * s,
-            header.right,
-            header.bottom - 1.0 * s,
-            1.0 * s,
-            &self.sidebar_line,
-        );
-    }
 
     /// Comment header reply counter: a small speech bubble + number, placed
     /// immediately left of the like count.
@@ -5359,12 +5765,113 @@ impl Overlay {
         );
     }
 
-    /// Comments tab: text-first rows modelled on the mobile client. Each
-    /// comment is avatar + name, body, then one meta line with time · IP on
-    /// the left and reply/like counts on the right. Inline 楼中楼 previews sit
-    /// under a hairline rail; nothing paints a hover wash. The sort switch is
-    /// two plain words with a sliding underline. Every page arrives
-    /// automatically near the bottom; there is no load-more button.
+    unsafe fn draw_comment_menu(&self, model: &UiModel, layout: &Layout) {
+        let Some(menu) = model.comment_menu else {
+            return;
+        };
+        let s = layout.scale;
+        let (panel, rows) = comment_menu_layout(layout, menu.own);
+        self.fill_rounded(panel, 12.0 * s, &self.sidebar_panel_bg);
+        let border = D2D1_ROUNDED_RECT {
+            rect: to_d2d(panel),
+            radiusX: 12.0 * s,
+            radiusY: 12.0 * s,
+        };
+        self.d2d
+            .DrawRoundedRectangle(&border, &self.sidebar_panel_line, 1.0 * s, None);
+        let labels: Vec<&str> = if menu.own {
+            vec!["复制", "回复", "举报", "删除", "取消"]
+        } else {
+            vec!["复制", "回复", "举报", "取消"]
+        };
+        let cancel_index = labels.len() - 1;
+        for (index, rect) in rows.iter().enumerate() {
+            let label = labels[index.min(labels.len() - 1)];
+            if index == cancel_index {
+                self.line(
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.top,
+                    1.0 * s,
+                    &self.sidebar_line,
+                );
+            }
+            self.text_centered(
+                label,
+                *rect,
+                &self.comment_author_format,
+                if label == "删除" {
+                    &self.info_like
+                } else if label == "取消" {
+                    &self.sidebar_text_faint
+                } else {
+                    &self.sidebar_text
+                },
+            );
+        }
+    }
+
+    unsafe fn draw_comments_header(&self, model: &UiModel, layout: &Layout) {
+        let s = layout.scale;
+        let header = layout.comments_header;
+        let sort0 = layout.comments_sort[0];
+        let sort1 = layout.comments_sort[1];
+        let hot = model.comments_sort_mix < 0.5;
+        let title = if hot { "热门评论" } else { "最新评论" };
+        self.text_box(
+            title,
+            Rect {
+                left: header.left,
+                right: sort0.left - 8.0 * s,
+                ..header
+            },
+            &self.comment_author_format,
+            &self.sidebar_text,
+            0,
+        );
+        let title_w = self.text_width(title, &self.comment_author_format);
+        self.text_box(
+            &compact_number(model.comments_total.max(0) as u64),
+            Rect {
+                left: header.left + title_w + 6.0 * s,
+                right: sort0.left - 8.0 * s,
+                ..header
+            },
+            &self.small_format,
+            &self.sidebar_text_faint,
+            0,
+        );
+        for (index, label) in ["最热", "最新"].iter().enumerate() {
+            let active = (index == 0) == hot;
+            self.text_centered(
+                label,
+                if index == 0 { sort0 } else { sort1 },
+                if active {
+                    &self.tab_active_format
+                } else {
+                    &self.tab_format
+                },
+                if active {
+                    &self.sidebar_text
+                } else {
+                    &self.sidebar_text_faint
+                },
+            );
+        }
+        self.line(
+            header.left,
+            header.bottom - 1.0 * s,
+            header.right,
+            header.bottom - 1.0 * s,
+            1.0 * s,
+            &self.sidebar_line,
+        );
+    }
+
+    /// Comments tab: Android-style rows. Each row is avatar + name badges,
+    /// time · IP, body (with inline emotes), pictures, footer actions and an
+    /// optional gray 楼中楼 preview box. The header stays pinned at the top.
     unsafe fn draw_comments(&mut self, model: &UiModel, layout: &Layout) {
         self.ensure_comment_layout(model, layout);
         let s = layout.scale;
@@ -5375,7 +5882,6 @@ impl Overlay {
         let scroll = model
             .sidebar_scroll
             .clamp(0.0, (self.comment_list_height - viewport).max(0.0));
-        // The count + sort row stays pinned; only the thread scrolls.
         self.draw_comments_header(model, layout);
 
         if model.comments.is_empty() {
@@ -5396,13 +5902,12 @@ impl Overlay {
                 &self.sidebar_text_dim,
             );
             self.draw_comments_compose(model, layout);
+            self.draw_comment_menu(model, layout);
             return;
         }
 
         let enter = model.comments_enter.clamp(0.0, 1.0);
         let offset = (1.0 - enter) * 10.0 * s;
-        // Rows may start above the list top while scrolling, but they must
-        // never paint into the pinned composer strip at the bottom.
         let list_clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
             left: content.left,
             top: list_top,
@@ -5435,28 +5940,30 @@ impl Overlay {
             unsafe { self.d2d.PushLayer(&params, layer) };
         }
 
+        let avatar = 36.0 * s;
         let text_left = content.left + 44.0 * s;
-        let text_width = (content.width() - 44.0 * s - 2.0 * s).max(40.0);
-        let avatar = 34.0 * s;
-        // The row cache is borrowed for the whole loop, while drawing avatars
-        // needs `&mut self`; take it out and put it back after painting.
+        let text_width = (content.right - text_left - 2.0 * s).max(60.0);
+        let name_top_offset = 10.0 * s;
+        let name_h = 18.0 * s;
+        let meta_h = 16.0 * s;
+        let body_line = 21.0 * s;
+        let action_h = 30.0 * s;
         let rows = std::mem::take(&mut self.comment_rows);
         for (row, comment) in rows.iter().zip(model.comments.iter()) {
             let row_top = list_top + row.top - scroll + offset;
             let row_bottom = row_top + row.height;
-            if row_bottom < content.top || row_top > list_bottom {
+            if row_bottom < list_top || row_top > list_bottom {
                 continue;
             }
-            let pad_top = 12.0 * s;
-            let body_top = row_top + pad_top + 20.0 * s;
-            let body_bottom = body_top + row.body_lines.len().max(1) as f32 * 21.0 * s;
-            let meta_top = row_top + row.meta_top;
+            if row_top > list_bottom || row_bottom < list_top {
+                continue;
+            }
 
             let avatar_rect = Rect {
                 left: content.left,
-                top: row_top + pad_top,
+                top: row_top + name_top_offset,
                 right: content.left + avatar,
-                bottom: row_top + pad_top + avatar,
+                bottom: row_top + name_top_offset + avatar,
             };
             let avatar_drawn = comment
                 .avatar
@@ -5484,72 +5991,197 @@ impl Overlay {
                 );
             }
 
-            let author_right = content.right - if comment.pinned { 34.0 * s } else { 0.0 };
-            self.text_box(
-                &ellipsize(&comment.user, 24),
-                Rect {
-                    left: text_left,
-                    top: row_top + pad_top,
-                    right: author_right,
-                    bottom: row_top + pad_top + 20.0 * s,
-                },
+            let name_top = row_top + name_top_offset;
+            let name = ellipsize(&comment.user, 18);
+            let name_w = self
+                .text_width(&name, &self.comment_author_format)
+                .min(text_width * 0.58);
+            let name_brush = if comment.vip_status == 1 {
+                &self.info_like
+            } else {
+                &self.sidebar_text_dim
+            };
+            self.text(
+                &name,
+                text_left,
+                name_top,
+                name_w + 2.0 * s,
                 &self.comment_author_format,
-                &self.sidebar_text_dim,
-                0,
+                name_brush,
             );
+            let mut badge_x = text_left + name_w + 5.0 * s;
+            let badge_y = name_top + 2.0 * s;
+            let badge_h = 14.0 * s;
+            let badge_radius = 3.0 * s;
             if comment.pinned {
-                self.text_box(
-                    "置顶",
-                    Rect {
-                        left: content.right - 30.0 * s,
-                        top: row_top + pad_top,
-                        right: content.right,
-                        bottom: row_top + pad_top + 20.0 * s,
-                    },
-                    &self.small_format,
-                    &self.accent_blue,
-                    2,
-                );
-            }
-
-            for (line_index, line) in row.body_lines.iter().enumerate() {
-                self.text(
-                    line,
-                    text_left,
-                    body_top + line_index as f32 * 21.0 * s,
-                    text_width,
-                    &self.comment_text_format,
-                    &self.sidebar_text,
-                );
-            }
-
-            // Emotes and image thumbnails sit under the text. They are laid
-            // out as media rows so the existing wrapped text stays simple.
-            if !comment.emotes.is_empty() {
-                let emote_size = 22.0 * s;
-                let emote_gap = 4.0 * s;
-                let mut left = text_left;
-                for emote in comment.emotes.iter() {
-                    if left + emote_size > text_left + text_width {
-                        break;
-                    }
-                    if let Some(image) = &emote.image {
-                        if let Some(bitmap) = self.alpha_bitmap_for(image) {
-                            self.draw_image_contained(
-                                &bitmap,
-                                Rect {
-                                    left,
-                                    top: body_bottom + 6.0 * s,
-                                    right: left + emote_size,
-                                    bottom: body_bottom + 6.0 * s + emote_size,
-                                },
-                                0.0,
-                            );
-                        }
-                    }
-                    left += emote_size + emote_gap;
+                let rect = Rect {
+                    left: badge_x,
+                    top: badge_y,
+                    right: badge_x + 30.0 * s,
+                    bottom: badge_y + badge_h,
+                };
+                if rect.right < content.right - 32.0 * s {
+                    self.draw_pill(
+                        rect,
+                        "置顶",
+                        &self.accent_blue,
+                        &self.accent_fg,
+                        badge_radius,
+                    );
+                    badge_x = rect.right + 4.0 * s;
                 }
             }
+            if comment.official_type >= 0 {
+                let rect = Rect {
+                    left: badge_x,
+                    top: badge_y + 1.0 * s,
+                    right: badge_x + 14.0 * s,
+                    bottom: badge_y + badge_h - 1.0 * s,
+                };
+                if rect.right < content.right - 32.0 * s {
+                    self.d2d.FillEllipse(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                            point: Vector2::new(
+                                (rect.left + rect.right) * 0.5,
+                                (rect.top + rect.bottom) * 0.5,
+                            ),
+                            radiusX: rect.width() * 0.5,
+                            radiusY: rect.height() * 0.5,
+                        },
+                        &self.accent_blue,
+                    );
+                    self.line(
+                        rect.left + 4.0 * s,
+                        rect.top + 7.0 * s,
+                        rect.left + 6.5 * s,
+                        rect.bottom - 4.0 * s,
+                        1.4 * s,
+                        &self.accent_fg,
+                    );
+                    self.line(
+                        rect.left + 6.5 * s,
+                        rect.bottom - 4.0 * s,
+                        rect.right - 3.0 * s,
+                        rect.top + 4.0 * s,
+                        1.4 * s,
+                        &self.accent_fg,
+                    );
+                    badge_x = rect.right + 4.0 * s;
+                }
+            }
+            if comment.level > 0 {
+                let label = format!("LV{}", comment.level.clamp(0, 6));
+                let (bg, fg) = match comment.level {
+                    0 | 1 | 2 => (&self.accent_blue, &self.accent_fg),
+                    3 | 4 => (&self.info_share, &self.accent_fg),
+                    5 => (&self.heat_hot, &self.accent_fg),
+                    _ => (&self.info_like, &self.accent_fg),
+                };
+                let rect = Rect {
+                    left: badge_x,
+                    top: badge_y,
+                    right: badge_x + 26.0 * s,
+                    bottom: badge_y + badge_h,
+                };
+                if rect.right < content.right - 32.0 * s {
+                    self.draw_pill(rect, &label, bg, fg, badge_radius);
+                    badge_x = rect.right + 4.0 * s;
+                }
+            }
+            if comment.is_up {
+                let rect = Rect {
+                    left: badge_x,
+                    top: badge_y,
+                    right: badge_x + 20.0 * s,
+                    bottom: badge_y + badge_h,
+                };
+                if rect.right < content.right - 32.0 * s {
+                    self.draw_pill(
+                        rect,
+                        "UP",
+                        &self.info_like,
+                        &self.accent_fg,
+                        badge_radius,
+                    );
+                    badge_x = rect.right + 4.0 * s;
+                }
+            }
+            if !comment.fan_medal_name.trim().is_empty() && comment.fan_medal_level > 0 {
+                let medal = format!(
+                    "{} {}",
+                    ellipsize(comment.fan_medal_name.trim(), 4),
+                    comment.fan_medal_level
+                );
+                let width = (self.text_width(&medal, &self.small_format) + 10.0 * s)
+                    .clamp(28.0 * s, 64.0 * s);
+                let rect = Rect {
+                    left: badge_x,
+                    top: badge_y,
+                    right: badge_x + width,
+                    bottom: badge_y + badge_h,
+                };
+                if rect.right < content.right - 32.0 * s {
+                    self.draw_pill(
+                        rect,
+                        &medal,
+                        &self.sidebar_chip,
+                        &self.sidebar_text_dim,
+                        badge_radius,
+                    );
+                }
+            }
+
+            let meta_top = name_top + name_h;
+            let meta = comment_meta_text(comment);
+            self.text_box(
+                &meta,
+                Rect {
+                    left: text_left,
+                    top: meta_top,
+                    right: content.right - 34.0 * s,
+                    bottom: meta_top + meta_h,
+                },
+                &self.small_format,
+                &self.sidebar_text_faint,
+                0,
+            );
+
+            for (line_index, line) in row.body_lines.iter().enumerate() {
+                let line_y = row_top + row.body_top + line_index as f32 * body_line;
+                let mut x = text_left;
+                for span in &line.spans {
+                    if let Some(index) = span.emote {
+                        if let Some(emote) = comment.emotes.get(index) {
+                            if let Some(image) = &emote.image {
+                                if let Some(bitmap) = self.alpha_bitmap_for(image) {
+                                    let size = 20.0 * s;
+                                    self.draw_image_contained(
+                                        &bitmap,
+                                        Rect {
+                                            left: x,
+                                            top: line_y + 0.5 * s,
+                                            right: x + size,
+                                            bottom: line_y + 0.5 * s + size,
+                                        },
+                                        0.0,
+                                    );
+                                }
+                            }
+                        }
+                    } else if !span.text.is_empty() {
+                        self.text(
+                            &span.text,
+                            x,
+                            line_y,
+                            span.width + 3.0 * s,
+                            &self.comment_text_format,
+                            &self.sidebar_text,
+                        );
+                    }
+                    x += span.width;
+                }
+            }
+
             for (rect, index) in &row.picture_hits {
                 let Some(picture) = comment.pictures.get(*index) else {
                     continue;
@@ -5559,11 +6191,16 @@ impl Overlay {
                     bottom: row_top + rect.bottom,
                     ..*rect
                 };
-                self.fill(screen, &self.sidebar_avatar_bg);
+                self.fill_rounded(screen, 5.0 * s, &self.sidebar_chip);
                 if let Some(image) = &picture.image {
                     let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
                     if let Some(bitmap) = self.media_bitmap_for(image, frame) {
-                        self.draw_image_fit(&bitmap, screen, 0.0);
+                        let radius = if comment.pictures.len() == 1 {
+                            8.0 * s
+                        } else {
+                            5.0 * s
+                        };
+                        self.draw_image_fit(&bitmap, screen, radius);
                     }
                 }
                 if picture.animated {
@@ -5573,263 +6210,327 @@ impl Overlay {
                         right: screen.left + 31.0 * s,
                         bottom: screen.bottom - 5.0 * s,
                     };
-                    let rounded = D2D1_ROUNDED_RECT {
-                        rect: to_d2d(badge),
-                        radiusX: 4.0 * s,
-                        radiusY: 4.0 * s,
-                    };
-                    self.d2d.FillRoundedRectangle(&rounded, &self.toast_bg);
+                    self.fill_rounded(badge, 4.0 * s, &self.toast_bg);
                     self.text_centered("GIF", badge, &self.small_format, &self.sidebar_text);
                 }
+                if *index == 8 && comment.pictures.len() > 9 {
+                    self.fill_rounded(screen, 5.0 * s, &self.toast_bg);
+                    self.text_centered(
+                        &format!("+{}", comment.pictures.len() - 9),
+                        screen,
+                        &self.body_format,
+                        &self.sidebar_text,
+                    );
+                }
             }
+
+            // Android footer order: like, dislike, share, reply.
+            let action_y = row_top + row.actions_top;
+            let icon = 16.0 * s;
+            let footer_gap = 16.0 * s;
+            let count = if comment.likes > 0 {
+                compact_number(comment.likes)
+            } else {
+                String::new()
+            };
+            let count_w = if count.is_empty() {
+                0.0
+            } else {
+                self.text_width(&count, &self.small_format)
+            };
+            let like_left = text_left;
+            let like_brush = if comment.liked {
+                &self.accent_blue
+            } else if comment.hated {
+                &self.info_like
+            } else {
+                &self.sidebar_text_dim
+            };
+            self.draw_thumb_icon(
+                Rect {
+                    left: like_left,
+                    top: action_y + 7.0 * s,
+                    right: like_left + icon,
+                    bottom: action_y + 23.0 * s,
+                },
+                false,
+                comment.liked,
+                like_brush,
+                s,
+            );
+            if !count.is_empty() {
+                self.text_box(
+                    &count,
+                    Rect {
+                        left: like_left + icon + 4.0 * s,
+                        top: action_y + 5.0 * s,
+                        right: like_left + icon + 4.0 * s + count_w + 2.0 * s,
+                        bottom: action_y + 24.0 * s,
+                    },
+                    &self.small_format,
+                    like_brush,
+                    0,
+                );
+            }
+            let hate_left = like_left
+                + icon
+                + if count_w > 0.0 {
+                    4.0 * s + count_w
+                } else {
+                    0.0
+                }
+                + footer_gap;
+            let hate_brush = if comment.hated {
+                &self.info_like
+            } else {
+                &self.sidebar_text_dim
+            };
+            self.draw_thumb_icon(
+                Rect {
+                    left: hate_left,
+                    top: action_y + 7.0 * s,
+                    right: hate_left + icon,
+                    bottom: action_y + 23.0 * s,
+                },
+                true,
+                comment.hated,
+                hate_brush,
+                s,
+            );
+            let share_left = hate_left + icon + footer_gap;
+            self.draw_share_icon(
+                Rect {
+                    left: share_left,
+                    top: action_y + 7.0 * s,
+                    right: share_left + icon,
+                    bottom: action_y + 23.0 * s,
+                },
+                &self.sidebar_text_dim,
+                s,
+            );
+            let reply_left = share_left + icon + footer_gap;
+            self.draw_reply_icon(
+                Rect {
+                    left: reply_left,
+                    top: action_y + 7.0 * s,
+                    right: reply_left + icon,
+                    bottom: action_y + 23.0 * s,
+                },
+                &self.sidebar_text_dim,
+                s,
+            );
+            if comment.up_liked {
+                let chip = Rect {
+                    left: reply_left + icon + 10.0 * s,
+                    top: action_y + 6.0 * s,
+                    right: (reply_left + icon + 96.0 * s).min(content.right - 8.0 * s),
+                    bottom: action_y + 24.0 * s,
+                };
+                if chip.right > chip.left + 40.0 * s {
+                    self.fill_rounded(chip, 4.0 * s, &self.sidebar_chip);
+                    self.text_centered(
+                        "UP主觉得很赞",
+                        chip,
+                        &self.small_format,
+                        &self.accent_blue,
+                    );
+                }
+            }
+
+            let more = Rect {
+                left: content.right - 30.0 * s,
+                top: row_top + 4.0 * s,
+                right: content.right - 4.0 * s,
+                bottom: row_top + 28.0 * s,
+            };
+            self.draw_more_icon(more, &self.sidebar_text_faint, s);
 
             let total_replies = comment.reply_count.max(comment.replies.len() as i64);
-            let mut meta = format_comment_time(comment.ctime);
-            if !comment.location.trim().is_empty() {
-                if !meta.is_empty() {
-                    meta.push_str(" · ");
-                }
-                meta.push_str(comment.location.trim());
-            }
-            if !meta.is_empty() {
-                self.text_box(
-                    &meta,
-                    Rect {
-                        left: text_left,
-                        top: meta_top,
-                        right: content.right - 112.0 * s,
-                        bottom: meta_top + 18.0 * s,
-                    },
-                    &self.small_format,
-                    &self.sidebar_text_faint,
-                    0,
-                );
-            }
-            let mut stats = String::new();
             if total_replies > 0 {
-                stats.push_str(&format!("回复 {}", compact_number(total_replies as u64)));
-            }
-            if comment.likes > 0 {
-                if !stats.is_empty() {
-                    stats.push_str(" · ");
+                let box_top = row_top + row.subreplies_top;
+                let box_bottom = box_top + 6.0 * s + row.subreplies_height;
+                let box_rect = Rect {
+                    left: text_left,
+                    right: content.right - 2.0 * s,
+                    top: box_top,
+                    bottom: box_bottom,
+                };
+                self.fill_rounded(box_rect, 7.0 * s, &self.sidebar_chip);
+                let inner_left = box_rect.left + 8.0 * s;
+                let inner_right = box_rect.right - 8.0 * s;
+                let mut line_y = box_top + 6.0 * s;
+                for sub in &row.subreplies {
+                    let Some(reply) = comment.replies.get(sub.reply_index) else {
+                        continue;
+                    };
+                    for (index, line) in sub.lines.iter().enumerate() {
+                        let current_y = line_y + index as f32 * 19.0 * s;
+                        let mut x = inner_left;
+                        for span in &line.spans {
+                            if let Some(emote_index) = span.emote {
+                                if let Some(emote) = reply.emotes.get(emote_index) {
+                                    if let Some(image) = &emote.image {
+                                        if let Some(bitmap) = self.alpha_bitmap_for(image) {
+                                            let size = 16.0 * s;
+                                            self.draw_image_contained(
+                                                &bitmap,
+                                                Rect {
+                                                    left: x,
+                                                    top: current_y + 1.0 * s,
+                                                    right: x + size,
+                                                    bottom: current_y + 1.0 * s + size,
+                                                },
+                                                0.0,
+                                            );
+                                        }
+                                    }
+                                }
+                            } else if !span.text.is_empty() {
+                                if index == 0 {
+                                    if let Some((name, rest)) = span.text.split_once('：') {
+                                        let name_w =
+                                            self.text_width(name, &self.reply_text_format);
+                                        self.text(
+                                            name,
+                                            x,
+                                            current_y,
+                                            name_w + 2.0 * s,
+                                            &self.reply_text_format,
+                                            &self.accent_blue,
+                                        );
+                                        let colon_w = self.text_width(
+                                            "：",
+                                            &self.reply_text_format,
+                                        );
+                                        self.text(
+                                            "：",
+                                            x + name_w,
+                                            current_y,
+                                            colon_w + 2.0 * s,
+                                            &self.reply_text_format,
+                                            &self.sidebar_text_dim,
+                                        );
+                                        self.text(
+                                            rest,
+                                            x + name_w + colon_w,
+                                            current_y,
+                                            (span.width - name_w - colon_w + 3.0 * s)
+                                                .max(10.0),
+                                            &self.reply_text_format,
+                                            &self.sidebar_text_dim,
+                                        );
+                                    } else {
+                                        self.text(
+                                            &span.text,
+                                            x,
+                                            current_y,
+                                            span.width + 3.0 * s,
+                                            &self.reply_text_format,
+                                            &self.sidebar_text_dim,
+                                        );
+                                    }
+                                } else {
+                                    self.text(
+                                        &span.text,
+                                        x,
+                                        current_y,
+                                        span.width + 3.0 * s,
+                                        &self.reply_text_format,
+                                        &self.sidebar_text_dim,
+                                    );
+                                }
+                            }
+                            x += span.width;
+                        }
+                    }
+                    let last_line_y =
+                        line_y + sub.lines.len().saturating_sub(1) as f32 * 19.0 * s;
+                    let count = if reply.likes > 0 {
+                        compact_number(reply.likes)
+                    } else {
+                        String::new()
+                    };
+                    let count_w = if count.is_empty() {
+                        0.0
+                    } else {
+                        self.text_width(&count, &self.small_format)
+                    };
+                    let suffix_right = inner_right;
+                    let count_rect = Rect {
+                        left: suffix_right - count_w,
+                        top: last_line_y,
+                        right: suffix_right,
+                        bottom: last_line_y + 18.0 * s,
+                    };
+                    let like_icon = Rect {
+                        left: count_rect.left - 18.0 * s,
+                        top: last_line_y + 3.0 * s,
+                        right: count_rect.left - 4.0 * s,
+                        bottom: last_line_y + 17.0 * s,
+                    };
+                    let liked = reply.liked;
+                    let brush = if liked {
+                        &self.accent_blue
+                    } else {
+                        &self.sidebar_text_faint
+                    };
+                    self.draw_thumb_icon(like_icon, false, liked, brush, s);
+                    if !count.is_empty() {
+                        self.text_box(&count, count_rect, &self.small_format, brush, 2);
+                    }
+                    line_y += sub.height;
                 }
-                stats.push_str(&format!("赞 {}", compact_number(comment.likes)));
-            }
-            if !stats.is_empty() {
+                let extra = if comment.expanded && !comment.replies_end {
+                    26.0 * s
+                } else {
+                    0.0
+                };
+                let summary_top = box_bottom - 6.0 * s - 26.0 * s - extra;
+                let summary = if comment.expanded {
+                    "收起回复".to_string()
+                } else if !comment.sub_reply_entry_text.trim().is_empty() {
+                    comment.sub_reply_entry_text.trim().to_string()
+                } else {
+                    format!("共 {} 条回复", total_replies)
+                };
                 self.text_box(
-                    &stats,
+                    &summary,
                     Rect {
-                        left: content.right - 112.0 * s,
-                        top: meta_top,
-                        right: content.right,
-                        bottom: meta_top + 18.0 * s,
+                        left: inner_left,
+                        top: summary_top,
+                        right: inner_right,
+                        bottom: summary_top + 24.0 * s,
                     },
-                    &self.small_format,
-                    &self.sidebar_text_faint,
-                    2,
-                );
-            }
-
-            if !row.replies.is_empty() {
-                let last = row.replies.last().map(|r| r.top + r.height).unwrap_or(0.0);
-                self.fill(
-                    Rect {
-                        left: text_left + 2.0 * s,
-                        top: row_top + row.meta_top + 22.0 * s,
-                        right: text_left + 3.0 * s,
-                        bottom: row_top + last - 2.0 * s,
-                    },
-                    &self.sidebar_line,
-                );
-            }
-            for reply_row in &row.replies {
-                let Some(reply) = comment.replies.get(reply_row.reply_index) else {
-                    continue;
-                };
-                let reply_rect = Rect {
-                    left: text_left + 8.0 * s,
-                    top: row_top + reply_row.top,
-                    right: content.right,
-                    bottom: row_top + reply_row.top + reply_row.height,
-                };
-                let mini = Rect {
-                    left: reply_rect.left,
-                    top: reply_rect.top + 4.0 * s,
-                    right: reply_rect.left + 20.0 * s,
-                    bottom: reply_rect.top + 24.0 * s,
-                };
-                let drawn = reply
-                    .avatar
-                    .as_ref()
-                    .map(|image| self.draw_image_circular(image, mini))
-                    .unwrap_or(false);
-                if !drawn {
-                    self.d2d.FillEllipse(
-                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                            point: Vector2::new(
-                                (mini.left + mini.right) * 0.5,
-                                (mini.top + mini.bottom) * 0.5,
-                            ),
-                            radiusX: mini.width() * 0.5,
-                            radiusY: mini.height() * 0.5,
-                        },
-                        &self.sidebar_avatar_bg,
-                    );
-                    let initial: String = reply.user.chars().take(1).collect();
-                    self.text_centered(&initial, mini, &self.hint_format, &self.sidebar_text);
-                }
-                let reply_text_left = reply_rect.left + 26.0 * s;
-                self.text_box(
-                    &ellipsize(&reply.user, 20),
-                    Rect {
-                        left: reply_text_left,
-                        top: reply_rect.top + 4.0 * s,
-                        right: reply_rect.right - 2.0 * s,
-                        bottom: reply_rect.top + 21.0 * s,
-                    },
-                    &self.reply_author_format,
-                    &self.sidebar_text_dim,
+                    &self.reply_text_format,
+                    &self.accent_blue,
                     0,
                 );
-                let reply_body_top = reply_rect.top + 21.0 * s;
-                for (line_index, line) in reply_row.lines.iter().enumerate() {
-                    self.text(
-                        line,
-                        reply_text_left,
-                        reply_body_top + line_index as f32 * 18.0 * s,
-                        (reply_rect.right - reply_text_left - 2.0 * s).max(60.0),
-                        &self.reply_text_format,
-                        &self.sidebar_text_dim,
-                    );
-                }
-                let reply_body_bottom =
-                    reply_body_top + reply_row.lines.len().max(1) as f32 * 18.0 * s;
-                let mut reply_meta_top = reply_body_bottom + 4.0 * s;
-                if !reply.emotes.is_empty() {
-                    let emote_size = 18.0 * s;
-                    let emote_gap = 3.0 * s;
-                    let emote_top = reply_body_bottom + 2.0 * s;
-                    let mut left = reply_text_left;
-                    for emote in reply.emotes.iter() {
-                        if left + emote_size > reply_rect.right - 4.0 * s {
-                            break;
-                        }
-                        if let Some(image) = &emote.image {
-                            if let Some(bitmap) = self.alpha_bitmap_for(image) {
-                                self.draw_image_contained(
-                                    &bitmap,
-                                    Rect {
-                                        left,
-                                        top: emote_top,
-                                        right: left + emote_size,
-                                        bottom: emote_top + emote_size,
-                                    },
-                                    0.0,
-                                );
-                            }
-                        }
-                        left += emote_size + emote_gap;
-                    }
-                    reply_meta_top = emote_top + emote_size + 4.0 * s;
-                }
-                let mut reply_meta = format_comment_time(reply.ctime);
-                if !reply.location.trim().is_empty() {
-                    if !reply_meta.is_empty() {
-                        reply_meta.push_str(" · ");
-                    }
-                    reply_meta.push_str(reply.location.trim());
-                }
-                if !reply_meta.is_empty() {
+                if comment.expanded && !comment.replies_end {
                     self.text_box(
-                        &reply_meta,
-                        Rect {
-                            left: reply_text_left,
-                            top: reply_meta_top,
-                            right: reply_rect.right - 54.0 * s,
-                            bottom: reply_meta_top + 16.0 * s,
+                        if comment.replies_loading {
+                            "正在加载回复…"
+                        } else {
+                            "查看更多回复"
                         },
-                        &self.small_format,
-                        &self.sidebar_text_faint,
+                        Rect {
+                            left: inner_left,
+                            top: summary_top + 26.0 * s,
+                            right: inner_right,
+                            bottom: summary_top + 50.0 * s,
+                        },
+                        &self.reply_text_format,
+                        &self.accent_blue,
                         0,
                     );
                 }
-                if reply.likes > 0 {
-                    self.text_box(
-                        &format!("赞 {}", compact_number(reply.likes)),
-                        Rect {
-                            left: reply_rect.right - 54.0 * s,
-                            top: reply_meta_top,
-                            right: reply_rect.right,
-                            bottom: reply_meta_top + 16.0 * s,
-                        },
-                        &self.small_format,
-                        &self.sidebar_text_faint,
-                        2,
-                    );
-                }
-            }
-            if comment.replies_loading && comment.replies.is_empty() {
-                self.text_box(
-                    "正在加载回复…",
-                    Rect {
-                        left: text_left + 8.0 * s,
-                        top: meta_top + 22.0 * s,
-                        right: content.right,
-                        bottom: meta_top + 42.0 * s,
-                    },
-                    &self.comment_meta_format,
-                    &self.sidebar_text_faint,
-                    0,
-                );
-            }
-
-            for link in &row.links {
-                let link_top = list_top + link.rect.top - scroll + offset;
-                let link_rect = Rect {
-                    left: link.rect.left,
-                    top: link_top,
-                    right: link.rect.right,
-                    bottom: link_top + link.rect.height(),
-                };
-                let label = match link.action {
-                    CommentAction::Toggle => {
-                        if comment.expanded {
-                            "收起回复".to_string()
-                        } else {
-                            format!(
-                                "共 {} 条回复",
-                                comment.reply_count.max(comment.replies.len() as i64)
-                            )
-                        }
-                    }
-                    CommentAction::More => {
-                        if comment.replies_loading {
-                            "正在加载回复…".to_string()
-                        } else {
-                            "加载更多回复".to_string()
-                        }
-                    }
-                    CommentAction::Preview(_) => continue,
-                };
-                let (font, brush) = match link.action {
-                    CommentAction::More if comment.replies_loading => {
-                        (&self.comment_meta_format, &self.sidebar_text_faint)
-                    }
-                    CommentAction::More => (&self.comment_meta_format, &self.accent_blue),
-                    CommentAction::Toggle => {
-                        (&self.comment_meta_format, &self.sidebar_text_dim)
-                    }
-                    CommentAction::Preview(_) => continue,
-                };
-                self.text_box(&label, link_rect, font, brush, 0);
             }
 
             self.line(
                 text_left,
-                row_bottom - 8.0 * s,
+                row_bottom - 3.0 * s,
                 content.right,
-                row_bottom - 8.0 * s,
-                1.0 * s,
+                row_bottom - 3.0 * s,
+                0.6 * s,
                 &self.sidebar_line,
             );
         }
@@ -5840,11 +6541,11 @@ impl Overlay {
         }
         self.d2d.PopAxisAlignedClip();
         self.draw_comments_compose(model, layout);
+        self.draw_comment_menu(model, layout);
     }
 
-    /// Pinned comment composer: an underlined input with text-only actions.
-    /// The line under the input is the only chrome; there is no filled pill.
-    /// The text is engine state; the painter only mirrors it.
+    /// Pinned comment composer. The input is an Android-style rounded field;
+    /// image/add and send are plain text/icon actions on the right.
     unsafe fn draw_comments_compose(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let compose = layout.comments_compose;
@@ -5859,30 +6560,40 @@ impl Overlay {
         );
 
         let input = layout.comments_input;
-        let attach = layout.comments_attach;
-        let send = layout.comments_send;
-        self.line(
-            input.left,
-            input.bottom,
-            input.right,
-            input.bottom,
-            1.0 * s,
+        self.fill_rounded(input, 19.0 * s, &self.sidebar_chip);
+        let input_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(input),
+            radiusX: 19.0 * s,
+            radiusY: 19.0 * s,
+        };
+        self.d2d.DrawRoundedRectangle(
+            &input_round,
             if model.comment_input_focus {
                 &self.accent_blue
             } else {
-                &self.sidebar_line
+                &self.sidebar_panel_line
             },
+            1.0 * s,
+            None,
         );
-        self.text_centered(
-            "图",
-            attach,
-            &self.comment_meta_format,
+
+        let attach = layout.comments_attach;
+        let attach_rect = Rect {
+            left: attach.left + 9.0 * s,
+            top: attach.top + 12.0 * s,
+            right: attach.right - 9.0 * s,
+            bottom: attach.bottom - 12.0 * s,
+        };
+        self.draw_picture_icon(
+            attach_rect,
             if model.comment_uploading {
                 &self.accent_blue
             } else {
                 &self.sidebar_text_dim
             },
+            s,
         );
+
         let thumb = comment_attachment_rect(layout);
         if model.comment_uploading {
             self.text_centered(
@@ -5894,22 +6605,15 @@ impl Overlay {
         } else if let Some(image) = &model.comment_attachment {
             let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
             if let Some(bitmap) = self.media_bitmap_for(image, frame) {
-                self.draw_image_fit(&bitmap, thumb, 3.0 * s);
+                self.draw_image_fit(&bitmap, thumb, 4.0 * s);
             }
-            let outline = D2D1_ROUNDED_RECT {
-                rect: to_d2d(thumb),
-                radiusX: 5.0 * s,
-                radiusY: 5.0 * s,
-            };
-            self.d2d
-                .DrawRoundedRectangle(&outline, &self.sidebar_line, 1.0 * s, None);
             let close = Rect {
                 right: thumb.right,
                 top: thumb.top,
                 left: thumb.right - 15.0 * s,
                 bottom: thumb.top + 15.0 * s,
             };
-            self.fill(close, &self.toast_bg);
+            self.fill_rounded(close, 7.0 * s, &self.toast_bg);
             self.text_centered("×", close, &self.comment_meta_format, &self.sidebar_text);
         } else if model.comment_has_attachment {
             self.text_centered(
@@ -5920,16 +6624,20 @@ impl Overlay {
             );
         }
         let has_attachment = model.comment_has_attachment || model.comment_uploading;
-        let text_left = input.left + if has_attachment { 40.0 * s } else { 2.0 * s };
+        let text_left = input.left + if has_attachment { 40.0 * s } else { 14.0 * s };
         let placeholder = if model.comment_sending {
-            "正在发送评论…"
+            "正在发送评论…".to_string()
         } else if model.comment_input.is_empty() {
-            "发一条友善的评论"
+            if model.comment_reply_name.trim().is_empty() {
+                "发一条友善的评论".to_string()
+            } else {
+                format!("回复 @{}", ellipsize(model.comment_reply_name.trim(), 14))
+            }
         } else {
-            ""
+            String::new()
         };
         let text = if model.comment_input.is_empty() {
-            placeholder
+            placeholder.as_str()
         } else {
             model.comment_input.as_str()
         };
@@ -5938,8 +6646,8 @@ impl Overlay {
             Rect {
                 left: text_left,
                 top: input.top,
-                right: input.right - 8.0 * s,
-                bottom: input.bottom - 3.0 * s,
+                right: attach.left - 6.0 * s,
+                bottom: input.bottom,
             },
             &self.comment_meta_format,
             if model.comment_input.is_empty() {
@@ -5955,11 +6663,11 @@ impl Overlay {
             } else {
                 self.text_width(model.comment_input.as_str(), &self.comment_meta_format)
             };
-            let x = (text_left + width).min(input.right - 6.0 * s);
+            let x = (text_left + width).min(attach.left - 8.0 * s);
             self.fill(
                 Rect {
                     left: x,
-                    top: input.top + 7.0 * s,
+                    top: input.top + 9.0 * s,
                     right: x + 1.5 * s,
                     bottom: input.bottom - 9.0 * s,
                 },
@@ -5973,7 +6681,7 @@ impl Overlay {
             && !model.comment_uploading;
         self.text_centered(
             if model.comment_sending { "发送中…" } else { "发送" },
-            send,
+            layout.comments_send,
             &self.comment_meta_format,
             if can_send || model.comment_sending {
                 &self.accent_blue
@@ -11660,6 +12368,20 @@ fn format_comment_time(unix: i64) -> String {
     }
 }
 
+/// Android-style metadata line: relative time followed by the IP region.
+fn comment_meta_text(comment: &CommentUi) -> String {
+    let mut text = format_comment_time(comment.ctime);
+    let location = comment.location.trim();
+    if !location.is_empty() {
+        if !text.is_empty() {
+            text.push_str("  ");
+        }
+        text.push_str("IP属地：");
+        text.push_str(location);
+    }
+    text
+}
+
 /// Fallback wrap for a machine where the GDI mask could not be created. It
 /// keeps CJK at roughly one em and Latin at roughly half an em.
 fn wrap_text_estimate(text: &str, width: f32, size: f32) -> Vec<String> {
@@ -11713,6 +12435,34 @@ pub fn comment_attachment_rect(layout: &Layout) -> Rect {
         right: input.left + 3.0 * s + size,
         bottom: input.top + 3.0 * s + size,
     }
+}
+
+/// Floating comment action menu above the composer. Row order is
+/// 复制 / 回复 / 举报 / [删除] / 取消.
+pub fn comment_menu_layout(layout: &Layout, own: bool) -> (Rect, Vec<Rect>) {
+    let s = layout.scale.max(0.75);
+    let content = layout.sidebar_content;
+    let count = if own { 5.0 } else { 4.0 };
+    let row_h = 44.0 * s;
+    let panel_h = count * row_h + 12.0 * s;
+    let bottom = (layout.comments_compose.top - 8.0 * s).max(content.top + panel_h);
+    let panel = Rect {
+        left: content.left + 10.0 * s,
+        right: content.right - 10.0 * s,
+        top: bottom - panel_h,
+        bottom,
+    };
+    let mut rows = Vec::with_capacity(count as usize);
+    for index in 0..count as usize {
+        let top = panel.top + 6.0 * s + index as f32 * row_h;
+        rows.push(Rect {
+            left: panel.left + 6.0 * s,
+            right: panel.right - 6.0 * s,
+            top,
+            bottom: top + row_h,
+        });
+    }
+    (panel, rows)
 }
 
 /// Close target for the full-window comment preview, in client pixels.

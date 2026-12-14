@@ -67,12 +67,27 @@ pub struct FavFolderData {
 #[derive(Clone, Default)]
 pub struct CommentData {
     pub rpid: i64,
+    pub mid: i64,
     pub user: String,
     pub message: String,
     pub likes: u64,
     pub ctime: i64,
     pub location: String,
     pub pinned: bool,
+    pub liked: bool,
+    pub hated: bool,
+    pub level: i64,
+    pub sex: String,
+    pub official_type: i64,
+    pub official_desc: String,
+    pub vip_status: i64,
+    pub vip_type: i64,
+    pub up_liked: bool,
+    pub up_replied: bool,
+    pub is_up: bool,
+    pub sub_reply_entry_text: String,
+    pub fan_medal_name: String,
+    pub fan_medal_level: i64,
     pub reply_count: i64,
     pub avatar_url: String,
     pub replies: Vec<CommentData>,
@@ -109,6 +124,12 @@ pub struct CommentRepliesData {
     pub has_more: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommentReactKind {
+    Like,
+    Hate,
+}
+
 pub enum DetailRequest {
     Info,
     Related,
@@ -120,6 +141,17 @@ pub enum DetailRequest {
     CommentReplies {
         root_rpid: i64,
         page: i64,
+    },
+    CommentReact {
+        rpid: i64,
+        kind: CommentReactKind,
+        active: bool,
+    },
+    CommentReport {
+        rpid: i64,
+    },
+    CommentDelete {
+        rpid: i64,
     },
     Like,
     Coin,
@@ -141,6 +173,22 @@ pub enum DetailEvent {
     Related(Result<Vec<RelatedVideoUi>, String>),
     Comments(Result<CommentsData, String>),
     CommentReplies(Result<CommentRepliesData, String>),
+    CommentReaction {
+        rpid: i64,
+        kind: CommentReactKind,
+        active: bool,
+        ok: bool,
+        message: String,
+    },
+    CommentReported {
+        ok: bool,
+        message: String,
+    },
+    CommentDeleted {
+        rpid: i64,
+        ok: bool,
+        message: String,
+    },
     Avatars(Vec<(String, ImageData)>),
     Pictures(Vec<(String, MediaImageData)>),
     PicturesFailed(Vec<String>),
@@ -254,7 +302,7 @@ fn run(
                     let _ = events.send(DetailEvent::Comments(Err("视频信息尚未加载".into())));
                     continue;
                 };
-                match load_comments(&session, data.aid, hot, &cursor, reset) {
+                match load_comments(&session, data.aid, hot, &cursor, reset, data.owner_mid) {
                     Ok((comments, total, next, end)) => {
                         let urls = collect_avatar_urls(&comments);
                         let picture_urls = collect_picture_urls(&comments);
@@ -280,7 +328,7 @@ fn run(
                         events.send(DetailEvent::CommentReplies(Err("视频信息尚未加载".into())));
                     continue;
                 };
-                match load_comment_replies(&session, data.aid, root_rpid, page) {
+                match load_comment_replies(&session, data.aid, root_rpid, page, data.owner_mid) {
                     Ok((replies, total, page, has_more)) => {
                         let urls = collect_avatar_urls(&replies);
                         let picture_urls = collect_picture_urls(&replies);
@@ -298,6 +346,102 @@ fn run(
                         let _ = events.send(DetailEvent::CommentReplies(Err(format!("{error:#}"))));
                     }
                 }
+            }
+            DetailRequest::CommentReact {
+                rpid,
+                kind,
+                active,
+            } => {
+                let Some(data) = info.as_ref() else {
+                    continue;
+                };
+                let result = match runtime() {
+                    Some(runtime) => runtime.block_on(async {
+                        match kind {
+                            CommentReactKind::Like => {
+                                session.comment_like(data.aid, rpid, active).await
+                            }
+                            CommentReactKind::Hate => {
+                                session.comment_hate(data.aid, rpid, active).await
+                            }
+                        }
+                    }),
+                    None => Err(anyhow!("网络运行时不可用")),
+                };
+                let (ok, message) = match result {
+                    Ok(result) if result.is_ok() => (true, String::new()),
+                    Ok(result) => (
+                        false,
+                        format!(
+                            "{}失败 code={}：{}",
+                            if kind == CommentReactKind::Like {
+                                "点赞"
+                            } else {
+                                "点踩"
+                            },
+                            result.code,
+                            result.message
+                        ),
+                    ),
+                    Err(error) => (
+                        false,
+                        format!(
+                            "{}失败：{error:#}",
+                            if kind == CommentReactKind::Like {
+                                "点赞"
+                            } else {
+                                "点踩"
+                            }
+                        ),
+                    ),
+                };
+                let _ = events.send(DetailEvent::CommentReaction {
+                    rpid,
+                    kind,
+                    active,
+                    ok,
+                    message,
+                });
+            }
+            DetailRequest::CommentReport { rpid } => {
+                let Some(data) = info.as_ref() else {
+                    continue;
+                };
+                let result = match runtime() {
+                    Some(runtime) => runtime
+                        .block_on(session.comment_report(data.aid, rpid, 0))
+                        .map_err(|error| format!("{error:#}")),
+                    None => Err("网络运行时不可用".to_string()),
+                };
+                let (ok, message) = match result {
+                    Ok(value) if value.is_ok() => (true, "举报已提交".to_string()),
+                    Ok(value) => (
+                        false,
+                        format!("举报失败 code={}：{}", value.code, value.message),
+                    ),
+                    Err(error) => (false, format!("举报失败：{error}")),
+                };
+                let _ = events.send(DetailEvent::CommentReported { ok, message });
+            }
+            DetailRequest::CommentDelete { rpid } => {
+                let Some(data) = info.as_ref() else {
+                    continue;
+                };
+                let result = match runtime() {
+                    Some(runtime) => runtime
+                        .block_on(session.comment_delete(data.aid, rpid))
+                        .map_err(|error| format!("{error:#}")),
+                    None => Err("网络运行时不可用".to_string()),
+                };
+                let (ok, message) = match result {
+                    Ok(value) if value.is_ok() => (true, "评论已删除".to_string()),
+                    Ok(value) => (
+                        false,
+                        format!("删除失败 code={}：{}", value.code, value.message),
+                    ),
+                    Err(error) => (false, format!("删除失败：{error}")),
+                };
+                let _ = events.send(DetailEvent::CommentDeleted { rpid, ok, message });
             }
             DetailRequest::Like => {
                 let result = runtime()
@@ -710,6 +854,7 @@ fn load_comments(
     hot: bool,
     cursor: &str,
     _reset: bool,
+    up_mid: i64,
 ) -> Result<(Vec<CommentData>, i64, String, bool)> {
     let runtime = runtime().ok_or_else(|| anyhow!("no runtime"))?;
     let page = runtime
@@ -725,13 +870,13 @@ fn load_comments(
                 || !top.emote.is_empty()
                 || !top.pictures.is_empty())
         {
-            comments.push(comment_from(top, true));
+            comments.push(comment_from(top, true, up_mid));
         }
     }
     comments.extend(
         page.comments
             .into_iter()
-            .map(|comment| comment_from(comment, false)),
+            .map(|comment| comment_from(comment, false, up_mid)),
     );
     let located = comments
         .iter()
@@ -752,6 +897,7 @@ fn load_comment_replies(
     aid: i64,
     root_rpid: i64,
     page: i64,
+    up_mid: i64,
 ) -> Result<(Vec<CommentData>, i64, i64, bool)> {
     let runtime = runtime().ok_or_else(|| anyhow!("no runtime"))?;
     let page_data = runtime
@@ -760,7 +906,7 @@ fn load_comment_replies(
     let replies: Vec<CommentData> = page_data
         .replies
         .into_iter()
-        .map(|reply| comment_from(reply, false))
+        .map(|reply| comment_from(reply, false, up_mid))
         .collect();
     log::line(&format!(
         "detail comment replies root={root_rpid} page={} n={} total={} more={}",
@@ -772,7 +918,7 @@ fn load_comment_replies(
     Ok((replies, page_data.total, page_data.page, page_data.has_more))
 }
 
-fn comment_from(comment: o11a1::bilibili::Comment, pinned: bool) -> CommentData {
+fn comment_from(comment: o11a1::bilibili::Comment, pinned: bool, up_mid: i64) -> CommentData {
     let avatar = https_media_url(&comment.user.avatar);
     let emotes: Vec<(String, String)> = comment
         .emote
@@ -797,18 +943,33 @@ fn comment_from(comment: o11a1::bilibili::Comment, pinned: bool) -> CommentData 
         .collect();
     CommentData {
         rpid: comment.rpid,
+        mid: comment.user.mid,
         user: comment.user.uname,
         message: comment.message.replace('\n', " "),
         likes: comment.like,
         ctime: comment.ctime,
         location: comment.location,
         pinned,
+        liked: comment.liked,
+        hated: comment.hated,
+        level: comment.level,
+        sex: comment.sex,
+        official_type: comment.official_type,
+        official_desc: comment.official_desc,
+        vip_status: comment.vip_status,
+        vip_type: comment.vip_type,
+        up_liked: comment.up_liked,
+        up_replied: comment.up_replied,
+        is_up: up_mid > 0 && comment.user.mid == up_mid,
+        sub_reply_entry_text: comment.sub_reply_entry_text,
+        fan_medal_name: comment.fan_medal_name,
+        fan_medal_level: comment.fan_medal_level,
         reply_count: comment.rcount,
         avatar_url: avatar,
         replies: comment
             .replies
             .into_iter()
-            .map(|reply| comment_from(reply, false))
+            .map(|reply| comment_from(reply, false, up_mid))
             .collect(),
         emotes,
         pictures,

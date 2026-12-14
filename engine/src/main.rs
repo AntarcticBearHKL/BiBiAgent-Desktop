@@ -1110,10 +1110,28 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .map_err(e)?;
             rv(result)
         }
+        "video.comment.hate" => {
+            let session = app.session().await?;
+            let result: CommentLikeResult = session
+                .comment_hate(
+                    num(&params, "aid"),
+                    num(&params, "rpid"),
+                    flag(&params, "hated"),
+                )
+                .await
+                .map_err(e)?;
+            rv(result)
+        }
         "video.comment.post" => {
             let session = app.session().await?;
             let (code, message) = session
-                .comment_post(num(&params, "aid"), &text(&params, "message"), &[])
+                .comment_post(
+                    num(&params, "aid"),
+                    &text(&params, "message"),
+                    &[],
+                    num(&params, "root"),
+                    num(&params, "parent"),
+                )
                 .await
                 .map_err(e)?;
             Ok(json!({ "code": code, "message": message }))
