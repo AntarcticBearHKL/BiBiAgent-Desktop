@@ -111,7 +111,7 @@ function dmClock(ts: number): string {
 }
 
 export default function Messages() {
-  const { account, navigate, toast } = useApp();
+  const { account, navigate, route, toast } = useApp();
   const [tab, setTab] = useState(0);
   const [unread, setUnread] = useState<any>(null);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
@@ -134,6 +134,10 @@ export default function Messages() {
   const prependRef = useRef<{ height: number; top: number } | null>(null);
   const threadRequestRef = useRef(0);
   const readMapRef = useRef<ReadMap>({});
+  // A thread opened from an UP page exists before the server session list
+  // does. Keep it pinned on top until the server reports the conversation.
+  const pinnedRef = useRef<DmSession | null>(null);
+  const routeOpenRef = useRef(0);
   const noticeCursorRef = useRef<Record<NoticeKind, MsgCursor | null>>({
     reply: null,
     at: null,
@@ -149,7 +153,18 @@ export default function Messages() {
 
   const applySessions = useCallback((rows: DmSession[]) => {
     const readMap = readMapRef.current;
-    const adjusted = rows.map((row) => {
+    const pin = pinnedRef.current;
+    let merged = rows;
+    if (pin) {
+      if (rows.some((row) => row.talker_id === pin.talker_id)) {
+        // The server now owns the conversation (the first message created it),
+        // so the local placeholder is no longer needed.
+        pinnedRef.current = null;
+      } else {
+        merged = [pin, ...rows];
+      }
+    }
+    const adjusted = merged.map((row) => {
       const readAt = readMap[String(row.talker_id)] || 0;
       if (row.unread > 0 && readAt > 0 && (!row.at_time || row.at_time <= readAt)) {
         // The server keeps reporting the last unread count even after the
@@ -256,7 +271,7 @@ export default function Messages() {
     void load(tab);
   }, [tab, load]);
 
-  const openThread = async (session: DmSession) => {
+  const openThread = async (session: DmSession, quietEmpty = false) => {
     const token = ++threadRequestRef.current;
     prependRef.current = null;
     setViewer(null);
@@ -291,12 +306,54 @@ export default function Messages() {
       }
     } catch (reason: any) {
       if (token !== threadRequestRef.current) return;
-      setThreadError(reason?.message || String(reason));
-      toast(reason.message, true);
+      if (quietEmpty) {
+        // A brand-new conversation has no server session yet; some endpoints
+        // answer that with an error. Treat it as an empty draft so the composer
+        // stays usable and the first send creates the conversation.
+        setThreadMessages([]);
+        setThreadMore(false);
+        setThreadError('');
+        setMinSeqno(0);
+      } else {
+        setThreadError(reason?.message || String(reason));
+        toast(reason.message, true);
+      }
     } finally {
       if (token === threadRequestRef.current) setLoading(false);
     }
   };
+
+  // Reached from an UP page: `#/messages?talker=<mid>&name=<name>&face=<url>`.
+  // Open that conversation even when it is not in the session list yet; the
+  // placeholder row is pinned until the first message reaches the server.
+  useEffect(() => {
+    if (!account) return;
+    const talker = Number(route.query.get('talker')) || 0;
+    if (!talker || routeOpenRef.current === talker) return;
+    routeOpenRef.current = talker;
+    const name = route.query.get('name')?.trim() || '';
+    const face = route.query.get('face') || '';
+    const existing = sessions.find((row) => row.talker_id === talker);
+    if (existing) {
+      void openThread(existing);
+      return;
+    }
+    const placeholder: DmSession = {
+      talker_id: talker,
+      at_time: 0,
+      unread: 0,
+      preview: '',
+      name: name || `用户${talker}`,
+      face,
+    };
+    pinnedRef.current = placeholder;
+    setSessions((current) => current.some((row) => row.talker_id === talker)
+      ? current
+      : [placeholder, ...current]);
+    void openThread(placeholder, true);
+    // openThread is intentionally omitted: it is recreated on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, route, sessions]);
 
   const loadEarlier = async () => {
     if (!thread || !minSeqno) return;
@@ -333,7 +390,9 @@ export default function Messages() {
       loadUnread();
       if (tab === 0) {
         void load(0);
-        if (thread) void openThread(thread);
+        if (thread) {
+          void openThread(thread, pinnedRef.current?.talker_id === thread.talker_id);
+        }
       } else {
         void load(1);
       }
@@ -389,7 +448,9 @@ export default function Messages() {
     loadUnread();
     if (tab === 0) {
       void load(0);
-      if (thread) void openThread(thread);
+      if (thread) {
+        void openThread(thread, pinnedRef.current?.talker_id === thread.talker_id);
+      }
     } else {
       void load(1);
     }
@@ -422,9 +483,18 @@ export default function Messages() {
         );
         saveReadMap(account.mid, readMapRef.current);
       }
+      const pin = pinnedRef.current;
+      if (pin && pin.talker_id === talker) {
+        // The session list now shows the message immediately; the server sync
+        // below replaces this placeholder as soon as the conversation exists.
+        pinnedRef.current = { ...pin, preview: text, at_time: temp.timestamp, unread: 0 };
+      }
       setSessions((current) => current.map((row) => row.talker_id === talker
         ? { ...row, preview: text, at_time: temp.timestamp, unread: 0 }
         : row));
+      if (pin && pin.talker_id === talker) {
+        void loadDm().catch(() => {});
+      }
     } catch (reason: any) {
       setThreadMessages((current) => current.filter((message) => message.seqno !== tempSeqno));
       setDraft(text);
@@ -482,7 +552,9 @@ export default function Messages() {
                     type="button"
                     className={`dmx-session${active ? ' active' : ''}`}
                     key={session.talker_id}
-                    onClick={() => { void openThread(session); }}
+                    onClick={() => {
+                      void openThread(session, pinnedRef.current?.talker_id === session.talker_id);
+                    }}
                   >
                     <span className="dmx-session-avatar">
                       {session.face ? (
@@ -560,7 +632,13 @@ export default function Messages() {
                       </React.Fragment>
                     );
                   }) : null}
-                  {!threadError && !loading && !threadMessages.length ? <div className="dmx-thread-empty">这个会话还没有消息</div> : null}
+                  {!threadError && !loading && !threadMessages.length ? (
+                    <div className="dmx-thread-empty">
+                      {pinnedRef.current?.talker_id === thread.talker_id
+                        ? '还没有聊天记录，发一条私信开始吧'
+                        : '这个会话还没有消息'}
+                    </div>
+                  ) : null}
                 </div>
 
                 <footer className="dmx-composer">

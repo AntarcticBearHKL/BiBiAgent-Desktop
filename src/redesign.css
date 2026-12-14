@@ -2159,7 +2159,9 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .profile-stats span { display: flex; align-items: baseline; gap: 5px; }
 .profile-stats b { color: var(--text); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .member-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.profile-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .profile-follow { flex: 0 0 auto; height: 38px; padding: 0 20px; border-radius: 999px; }
+.profile-message { flex: 0 0 auto; height: 38px; padding: 0 22px; border-radius: 999px; }
 .profile-follow.following {
   background: var(--surface-2);
   border-color: var(--line);
@@ -4954,7 +4956,10 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   .bottom-disc .vinyl-disc { width: 62px; height: 62px; flex-basis: 62px; }
   .bottom-disc .vinyl-art { inset: 8px; width: 46px; height: 46px; }
   .profile-hero { flex-direction: column; align-items: flex-start; padding: 22px; }
-  .profile-follow, .up-skeleton-follow { align-self: stretch; width: 100%; }
+  .profile-actions { align-self: stretch; width: 100%; }
+  .profile-actions .profile-follow,
+  .profile-actions .profile-message { flex: 1 1 0; width: auto; }
+  .up-skeleton-follow { align-self: stretch; width: 100%; }
 }
 
 /* Reduce motion without losing the state changes themselves. */

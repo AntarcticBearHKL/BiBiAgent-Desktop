@@ -60,7 +60,7 @@ function UpVideoSkeleton({ count = 10 }: { count?: number }) {
 }
 
 export default function User({ mid }: { mid: number }) {
-  const { launch, navigate, toast } = useApp();
+  const { account, launch, navigate, toast } = useApp();
   const [info, setInfo] = useState<UpInfo | null>(null);
   const [relation, setRelation] = useState<{ following: number; follower: number } | null>(null);
   const [relationState, setRelationState] = useState(0);
@@ -196,6 +196,18 @@ export default function User({ mid }: { mid: number }) {
     }
   };
 
+  const openMessage = () => {
+    if (!info || !mid) return;
+    const query = new URLSearchParams({
+      talker: String(mid),
+      name: info.name || '',
+      face: info.face || '',
+    });
+    // Messages opens the matching thread (or an empty draft when the user has
+    // never talked to this UP); a sent message creates the session server-side.
+    navigate(`messages?${query.toString()}`);
+  };
+
   const goBack = () => {
     // The hash router keeps one entry per page, so browser back returns to
     // wherever this UP page was opened from (home, search, favourites, ...).
@@ -230,26 +242,38 @@ export default function User({ mid }: { mid: number }) {
             <span><b>{formatCount(relation?.following ?? info.friend)}</b>关注</span>
           </div>
         </div>
-        <button
-          type="button"
-          className={`btn profile-follow${blocked ? ' blocked' : followed ? ' following' : ' primary'}`}
-          onClick={toggleFollow}
-          disabled={followBusy || blocked}
-          title={blocked ? '已拉黑，请到 B 站解除' : followed ? '点击取消关注' : `关注 ${info.name}`}
-        >
-          {followBusy ? (
-            '处理中…'
-          ) : blocked ? (
-            '已拉黑'
-          ) : followed ? (
-            <>
-              <span className="follow-label">{mutual ? '互相关注' : '已关注'}</span>
-              <span className="follow-hover">取消关注</span>
-            </>
-          ) : (
-            '+ 关注'
-          )}
-        </button>
+        <div className="profile-actions">
+          <button
+            type="button"
+            className={`btn profile-follow${blocked ? ' blocked' : followed ? ' following' : ' primary'}`}
+            onClick={toggleFollow}
+            disabled={followBusy || blocked}
+            title={blocked ? '已拉黑，请到 B 站解除' : followed ? '点击取消关注' : `关注 ${info.name}`}
+          >
+            {followBusy ? (
+              '处理中…'
+            ) : blocked ? (
+              '已拉黑'
+            ) : followed ? (
+              <>
+                <span className="follow-label">{mutual ? '互相关注' : '已关注'}</span>
+                <span className="follow-hover">取消关注</span>
+              </>
+            ) : (
+              '+ 关注'
+            )}
+          </button>
+          {account?.mid !== mid ? (
+            <button
+              type="button"
+              className="btn profile-message"
+              onClick={openMessage}
+              title={`私信 ${info.name}`}
+            >
+              私信
+            </button>
+          ) : null}
+        </div>
       </section>
 
       <div className="user-video-tabs">
