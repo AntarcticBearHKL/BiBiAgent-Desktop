@@ -2987,6 +2987,7 @@ impl FishEngine {
             saved.agent.steps.iter().map(|step| step.ms).sum()
         };
         let mut agent = saved.agent;
+        agent.model_ms = model_ms;
         agent.state = "idle".to_string();
         agent.note = "等你说话。".to_string();
         let current = saved
@@ -6569,7 +6570,7 @@ impl FishEngine {
             });
 
             let ask_started = Instant::now();
-            let asked = runtime().block_on(async {
+            let ask_result = runtime().block_on(async {
                 let ask = self.ask_agent_with_retry(config, &chat.messages, &tools, &chat.session);
                 let cancel = wait_cancel(self.cancel_current.clone());
                 tokio::pin!(ask);
@@ -6578,16 +6579,23 @@ impl FishEngine {
                     futures::future::Either::Left((result, _)) => result,
                     futures::future::Either::Right((_, _)) => Err(anyhow!("已取消")),
                 }
-            })?;
+            });
+            // Count every model call that actually consumed time, including
+            // cancelled or failed requests, in both the persisted conversation
+            // and the live usage header.
+            let ask_ms = ask_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            chat.model_ms = chat.model_ms.saturating_add(ask_ms);
+            self.agent_with(|agent| {
+                agent.model_ms = agent.model_ms.saturating_add(ask_ms);
+            });
+            let asked = ask_result?;
             if self.stale_or_cancelled(generation) {
                 bail!("已取消");
             }
-            let ask_ms = ask_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             chat.tools.total_in = chat.tools.total_in.saturating_add(asked.tokens_in);
             chat.tools.total_out = chat.tools.total_out.saturating_add(asked.tokens_out);
             chat.tokens_cached = chat.tokens_cached.saturating_add(asked.tokens_cached);
             chat.cost_cny += asked.cost_cny;
-            chat.model_ms = chat.model_ms.saturating_add(ask_ms);
             self.agent_add_usage(
                 asked.tokens_in,
                 asked.tokens_cached,
@@ -13819,11 +13827,12 @@ mod tests {
             session: "chat-session".to_string(),
             tokens_cached: 0,
             cost_cny: 0.0,
-            model_ms: 0,
+            model_ms: 2500,
         };
         {
             let mut agent = engine.agent.lock().expect("agent");
             let mut view = AgentView::begin_chat("test-model");
+            view.model_ms = 2500;
             view.system_prompt = "system".to_string();
             view.push_step(AgentStepView {
                 id: "msg-1".to_string(),
@@ -13840,6 +13849,7 @@ mod tests {
         let list = engine.chat_list().expect("list");
         assert_eq!(list["items"].as_array().expect("items").len(), 1);
         assert_eq!(list["items"][0]["title"], "测试对话");
+        assert_eq!(list["items"][0]["model_ms"], 2500);
 
         *engine.chat.lock().expect("chat") = None;
         *engine.agent.lock().expect("agent") = None;
@@ -13850,10 +13860,13 @@ mod tests {
             assert_eq!(restored.id, "chat-test");
             assert_eq!(restored.tools.total_in, 12);
             assert_eq!(restored.tools.total_out, 34);
+            assert_eq!(restored.model_ms, 2500);
             assert_eq!(restored.messages.len(), 2);
         }
         let snapshot = engine.snapshot();
-        assert_eq!(snapshot.agent.expect("agent").state, "idle");
+        let restored_agent = snapshot.agent.expect("agent");
+        assert_eq!(restored_agent.state, "idle");
+        assert_eq!(restored_agent.model_ms, 2500);
         engine.delete_chat("chat-test").expect("delete chat");
         let list = engine.chat_list().expect("list after delete");
         assert!(list["items"].as_array().expect("items").is_empty());

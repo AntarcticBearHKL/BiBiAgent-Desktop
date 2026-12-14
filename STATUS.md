@@ -1,9 +1,9 @@
 ﻿# O11A1 实现状态
 
-更新：2026-12-14
+更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.172\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.173\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,9 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.173 对话时间统计**：
+  - 标题栏本对话用量在总 token 与费用前新增用时（模型调用累计），悬停提示同步列出；对话记录列表的每个对话用时 / token / 费用与顶部合计继续保留。
+  - `AgentView` 新增 `model_ms`，每次模型调用完成后累计，取消或失败的请求只要实际耗过时间也计入；切回旧对话时从 `chats.model_ms` 回填，标题栏与对话列表口径一致。
 - **0.9.172 修复打开评论区后全局卡顿**：
   - 根因是评论行左侧名称 / IP / 点赞 / 回复 / 时间的 `fit_text`：每个字符都创建一次 DirectWrite TextLayout，3 条评论每帧约 30–40ms，评论区一打开就拖慢整个播放器。
   - 改为纯估算宽度的截断路径，不再在绘制阶段创建 TextLayout；评论列表每帧 ui_draw_us 从约 40,000 降到约 1,800（22 倍），视频 / 弹幕 / 其他面板恢复流畅。
@@ -990,8 +993,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.172.exe`（228,173,019 字节，SHA-256 `F58B70989427CC5072C640F04A50A743FBF52440DAB74EEEE7F40ECF35675CF2`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.172/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/O11A1 Setup 0.9.173.exe`（228,179,851 字节，SHA-256 `9932C5E46CEC3D785B17B4B835F2EC53F47C81BD570307E858E4C33E4A31310E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.173/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.173 验证：`o11a1-core` 300 项测试通过（覆盖对话 `model_ms` 持久化与恢复）；标题栏本对话用量显示用时 / token / 费用，对话列表每项显示用时并在顶部汇总合计；TypeScript typecheck 通过。
 - 0.9.172 验证（native QA，评论 3 条，侧栏）：修复前 `ui_draw_us≈40,000`，修复后 `ui_draw_us≈1,800`，60/120Hz 视频、弹幕和面板恢复正常；`native_player` 120 项测试、TypeScript 检查通过。
 - 0.9.171 验证：源码版 1920×1080 实测新播放器成为前台并压在主壳上；用 PowerShell 将主壳 / 播放器分别激活时按 Windows 前后顺序切换；所有窗口 `WS_EX_TOPMOST=false`，图片查看器和剪辑窗口不再强制置顶。
 - 0.9.170 验证：Agent 对话不再注入一起看上下文；聊天工具表移除 `player_now` / `watch_bootstrap` / `cue_plan` / `cue_clear`；`watch_clip` schema 必填 `bvid`，实现不再要求或比对当前打开的视频，独立目标用 `fish_meta` 解析 cid / 时长，整片缓存按 BVID 隔离；`o11a1-core` 300 项测试、TypeScript typecheck 和 renderer 构建通过。

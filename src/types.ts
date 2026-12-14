@@ -518,6 +518,8 @@ export interface FishAgent {
   tokens_cached: number;
   /// Estimated DeepSeek official price in CNY for this transcript.
   cost_cny: number;
+  /// Sum of model request durations for this conversation.
+  model_ms: number;
   cost_ms: number;
   cost_bytes: number;
   cost_tokens: number;

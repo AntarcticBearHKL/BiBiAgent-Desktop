@@ -908,6 +908,7 @@ function AgentChat() {
   const tokensCached = Number(agent?.tokens_cached || 0);
   const tokensTotal = tokensIn + tokensOut;
   const costCny = Number(agent?.cost_cny || 0);
+  const chatModelMs = Number(agent?.model_ms || 0);
   const chatTotals = chats.reduce(
     (totals, chat) => ({
       tokens: totals.tokens + Number(chat.tokens_in || 0) + Number(chat.tokens_out || 0),
@@ -916,8 +917,8 @@ function AgentChat() {
     }),
     { tokens: 0, cost: 0, elapsed: 0 },
   );
-  const usageTitle = tokensTotal > 0
-    ? `本对话累计：输入 ${tokensIn}（缓存命中 ${tokensCached} / 未命中 ${Math.max(0, tokensIn - tokensCached)}） · 输出 ${tokensOut} · 合计 ${tokensTotal} tokens\n按 DeepSeek V4.1 Flash 官网价（峰/闲）估算，未扣法定节假日。`
+  const usageTitle = tokensTotal > 0 || chatModelMs > 0
+    ? `本对话累计：输入 ${tokensIn}（缓存命中 ${tokensCached} / 未命中 ${Math.max(0, tokensIn - tokensCached)}） · 输出 ${tokensOut} · 合计 ${tokensTotal} tokens\n用时 ${usageDuration(chatModelMs)}（模型调用累计）\n按 DeepSeek V4.1 Flash 官网价（峰/闲）估算，未扣法定节假日。`
     : '';
   const name = stateLabel(snapshot?.state);
   const workerAlive = Boolean(snapshot?.worker_alive);
@@ -1070,9 +1071,10 @@ function AgentChat() {
                 知识库
               </button>
             </div>
-            {mode === 'chat' && tokensTotal > 0 ? (
+            {mode === 'chat' && (tokensTotal > 0 || chatModelMs > 0) ? (
               <span className="agent-dev-usage" title={usageTitle}>
-                {formatCount(tokensTotal)} tok · ¥{costCny.toFixed(4)}
+                {usageDuration(chatModelMs)} · {formatCount(tokensTotal)} tok · ¥
+                {costCny.toFixed(4)}
               </span>
             ) : null}
             <div className="agent-dev-controls">

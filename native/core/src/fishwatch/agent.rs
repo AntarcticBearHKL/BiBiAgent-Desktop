@@ -109,6 +109,9 @@ pub struct AgentView {
     pub tokens_cached: u64,
     /// Estimated DeepSeek official price in CNY for this transcript.
     pub cost_cny: f64,
+    /// Sum of model request durations for this conversation, excluding idle
+    /// time between messages and tool execution.
+    pub model_ms: u64,
     /// Watch-plan totals accumulated from the step events.
     pub cost_ms: u64,
     pub cost_bytes: u64,
