@@ -37,8 +37,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_LINE_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_PIXEL_GEOMETRY_RGB,
     DWRITE_RENDERING_MODE_GDI_CLASSIC,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
@@ -414,6 +414,8 @@ pub struct CommentUi {
     pub replies_end: bool,
     pub replies_loading: bool,
     pub expanded: bool,
+    /// Replies shown inline: five on the first tap, five more per 加载更多回复.
+    pub replies_visible: usize,
     pub emotes: Vec<CommentEmoteUi>,
     pub pictures: Vec<CommentPictureUi>,
 }
@@ -422,48 +424,17 @@ pub struct CommentUi {
 pub enum CommentAction {
     /// Expand / collapse the thread.
     Toggle,
-    /// Fetch the next page of an already expanded thread.
+    /// Reveal the next five loaded replies, or fetch the next reply page.
     More,
     /// Open one image/GIF attachment in the full-window preview.
     Preview(usize),
-    /// Open the reply composer with `target` as the parent.
-    Reply,
-    /// Like / unlike `target`.
-    Like,
-    /// Dislike / un-dislike `target`.
-    Hate,
-    /// Open the comment's 更多 menu.
-    Menu,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CommentMenuUi {
-    /// Show the 删除 row; only the comment's author can delete.
-    pub own: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct CommentHit {
-    /// The top-level row this hit belongs to.
+    /// Root comment for Toggle/More; the picture's owner for Preview.
     pub rpid: i64,
-    /// The exact comment/reply acted on (equal to `rpid` for the row itself).
-    pub target: i64,
     pub action: CommentAction,
-}
-
-impl Default for CommentAction {
-    fn default() -> Self {
-        Self::Toggle
-    }
-}
-
-/// One clickable region in a comment row. `rect` is list-absolute (its top
-/// already includes the row's `top`).
-#[derive(Clone, Default)]
-struct CommentHitRect {
-    rect: Rect,
-    action: CommentAction,
-    target: i64,
 }
 
 /// One run of plain text or an inline emote inside a wrapped body line.
@@ -481,29 +452,35 @@ struct CommentLine {
     width: f32,
 }
 
-/// One reply inside the gray 楼中楼 preview box.
-#[derive(Clone, Default)]
-struct SubReplyLayout {
-    reply_index: usize,
-    lines: Vec<CommentLine>,
-    height: f32,
+/// One flat table row, mirroring the mobile panel's comment/reply/more rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommentRowKind {
+    Comment(usize),
+    Reply(usize, usize),
+    More(usize),
+}
+
+impl Default for CommentRowKind {
+    fn default() -> Self {
+        Self::Comment(0)
+    }
 }
 
 #[derive(Clone, Default)]
 struct CommentRowLayout {
+    kind: CommentRowKind,
+    /// Root rpid for Toggle/More; a reply's own rpid for its picture tiles.
     rpid: i64,
     top: f32,
     height: f32,
-    body_lines: Vec<CommentLine>,
+    title_top: f32,
     body_top: f32,
-    actions_top: f32,
-    subreplies_top: f32,
-    subreplies_height: f32,
-    subreplies: Vec<SubReplyLayout>,
-    /// All clickable links/actions, list-absolute.
-    hits: Vec<CommentHitRect>,
+    body_lines: Vec<CommentLine>,
+    body_line_height: f32,
     /// Image thumbnails inside this row, row-relative top and absolute left.
     picture_hits: Vec<(Rect, usize)>,
+    /// 加载更多回复 button, row-relative.
+    more_button: Option<Rect>,
 }
 
 #[derive(Clone, Default)]
@@ -783,16 +760,11 @@ pub struct Layout {
     pub fav_create_input: Rect,
     pub fav_create_cancel: Rect,
     pub fav_create_submit: Rect,
-    /// Sticky comments header: title/count on the left, one sort toggle right.
+    /// Mobile CommentsPanel header: 56dp bar with “评论” at the leading edge.
     pub comments_header: Rect,
-    /// The single sort toggle (icon + 热门 / 最新), matching BiliPai's
-    /// Material 3 `CommentSortHeader`.
-    pub comments_sort: Rect,
-    /// Composer pinned to the bottom of the comments tab.
-    pub comments_compose: Rect,
-    pub comments_input: Rect,
-    pub comments_attach: Rect,
-    pub comments_send: Rect,
+    /// 最新 / 最热 buttons inside the 105×36 dock.
+    pub comments_latest: Rect,
+    pub comments_hot: Rect,
     /// Retry button inside the centered error card.
     pub error_retry: Rect,
     pub stats: Rect,
@@ -1198,47 +1170,29 @@ impl Layout {
             right: fav_create_card.right - 16.0 * s,
             bottom: create_btn_top + 42.0 * s,
         };
-        // BiliPai CommentSortHeader: 46dp min height, 16dp side padding,
-        // "热门评论 25" left and one icon+label sort toggle right.
+        // O11A1 mobile CommentsPanel: 56dp header, “评论” at 18dp, and a
+        // 105×36 sort dock 14dp in from the right. The dock holds two 46×30
+        // buttons (最新 5dp in, 最热 after a 3dp gap, 5dp trailing inset).
         let comments_header = Rect {
             left: sidebar_content.left,
             top: sidebar_content.top,
             right: sidebar_content.right,
-            bottom: sidebar_content.top + 46.0 * s,
+            bottom: sidebar_content.top + 56.0 * s,
         };
-        let comments_sort = Rect {
-            left: comments_header.right - 12.0 * s - 66.0 * s,
-            top: comments_header.top + 8.0 * s,
-            right: comments_header.right - 12.0 * s,
-            bottom: comments_header.top + 38.0 * s,
+        let dock_top = comments_header.top + 10.0 * s;
+        let dock_right = comments_header.right - 14.0 * s;
+        let latest_left = dock_right - 105.0 * s + 5.0 * s;
+        let comments_latest = Rect {
+            left: latest_left,
+            top: dock_top + 3.0 * s,
+            right: latest_left + 46.0 * s,
+            bottom: dock_top + 33.0 * s,
         };
-        // The composer owns a fixed strip at the bottom of the lane; the list
-        // scrolls above it and never paints underneath. BiliPai keeps 12dp
-        // side padding around its rounded comment field.
-        let compose_h = 58.0 * s;
-        let comments_compose = Rect {
-            left: sidebar_content.left,
-            top: sidebar_content.bottom - compose_h,
-            right: sidebar_content.right,
-            bottom: sidebar_content.bottom,
-        };
-        let comments_send = Rect {
-            left: comments_compose.right - 12.0 * s - 44.0 * s,
-            top: comments_compose.top + 10.0 * s,
-            right: comments_compose.right - 12.0 * s,
-            bottom: comments_compose.bottom - 10.0 * s,
-        };
-        let comments_attach = Rect {
-            left: comments_send.left - 36.0 * s,
-            top: comments_send.top,
-            right: comments_send.left - 4.0 * s,
-            bottom: comments_send.bottom,
-        };
-        let comments_input = Rect {
-            left: comments_compose.left + 12.0 * s,
-            top: comments_compose.top + 10.0 * s,
-            right: comments_attach.left - 4.0 * s,
-            bottom: comments_compose.bottom - 10.0 * s,
+        let comments_hot = Rect {
+            left: comments_latest.right + 3.0 * s,
+            top: comments_latest.top,
+            right: comments_latest.right + 3.0 * s + 46.0 * s,
+            bottom: comments_latest.bottom,
         };
         let error_h = 156.0 * s;
         let error_top = (height * 0.5 - error_h * 0.5).max(top_h + 8.0 * s);
@@ -1359,11 +1313,8 @@ impl Layout {
             fav_create_cancel,
             fav_create_submit,
             comments_header,
-            comments_sort,
-            comments_compose,
-            comments_input,
-            comments_attach,
-            comments_send,
+            comments_latest,
+            comments_hot,
             error_retry,
             stats: sidebar_content,
             undo_toast,
@@ -2041,16 +1992,6 @@ fn available_end_ms(model: &UiModel) -> u64 {
 }
 
 /// The state the overlay draws. One value per redraw; no video pixels.
-/// Full-window comment image preview. The engine owns the zoom/pan state; the
-/// overlay only paints the current frame.
-#[derive(Clone, Default)]
-pub struct CommentPreviewUi {
-    pub image: MediaImageData,
-    pub scale: f32,
-    pub offset_x: f32,
-    pub offset_y: f32,
-}
-
 pub struct UiModel {
     pub title: String,
     pub playing: bool,
@@ -2186,30 +2127,15 @@ pub struct UiModel {
     pub related_loading: bool,
     pub related_error: Option<String>,
     pub comments: Vec<CommentUi>,
-    pub comments_total: i64,
     pub comments_loading: bool,
-    /// Composer text, focus and in-flight state for the comments tab.
-    pub comment_input: String,
-    pub comment_input_focus: bool,
-    /// Author being answered; empty for a top-level comment.
-    pub comment_reply_name: String,
-    pub comment_menu: Option<CommentMenuUi>,
-    pub comment_sending: bool,
-    /// Uploaded image/GIF for the next comment. `comment_has_attachment` stays
-    /// true even when the local thumbnail frame could not be decoded.
-    pub comment_attachment: Option<MediaImageData>,
-    pub comment_has_attachment: bool,
-    pub comment_uploading: bool,
-    /// 0 = 最热 (likes), 1 = 最新 (time). Animated by the engine so the sort
-    /// underline glides between the two words.
-    pub comments_sort_mix: f32,
-    /// 0→1 entrance after a fresh page replaces the list.
-    pub comments_enter: f32,
+    /// true = 最热, false = 最新. The mobile panel has no sliding underline;
+    /// the selected word simply turns bold and foreground-coloured.
+    pub comments_hot: bool,
+    /// Last list-level failure, shown in the panel's centred status label.
+    pub comments_error: Option<String>,
     /// Bumped whenever the comment list or a thread changes; the overlay
     /// invalidates its measured row layout on a new value.
     pub comments_generation: u64,
-    /// Full-window image preview opened from a comment picture.
-    pub comment_preview: Option<CommentPreviewUi>,
     pub liked: bool,
     pub coined: bool,
     pub favorited: bool,
@@ -2341,6 +2267,20 @@ pub struct Overlay {
     comment_text_format: IDWriteTextFormat,
     reply_author_format: IDWriteTextFormat,
     reply_text_format: IDWriteTextFormat,
+    /// Mobile CommentsPanel typography. Kept apart from the shared info/related
+    /// faces because the comment list has its own 16.5/26 body rhythm.
+    comments_header_format: IDWriteTextFormat,
+    comments_sort_format: IDWriteTextFormat,
+    comments_sort_idle_format: IDWriteTextFormat,
+    comments_location_format: IDWriteTextFormat,
+    comments_metric_format: IDWriteTextFormat,
+    comments_text_format: IDWriteTextFormat,
+    comments_reply_name_format: IDWriteTextFormat,
+    comments_reply_location_format: IDWriteTextFormat,
+    comments_reply_metric_format: IDWriteTextFormat,
+    comments_reply_text_format: IDWriteTextFormat,
+    comments_more_format: IDWriteTextFormat,
+    comments_status_format: IDWriteTextFormat,
     wrap_body: IDWriteTextFormat,
     wrap_small: IDWriteTextFormat,
     text: ID2D1SolidColorBrush,
@@ -2399,6 +2339,25 @@ pub struct Overlay {
     sidebar_chip: ID2D1SolidColorBrush,
     sidebar_hover: ID2D1SolidColorBrush,
     sidebar_avatar_bg: ID2D1SolidColorBrush,
+    /// O11A1 mobile comment palette: pure black/white paper, neutral grey
+    /// metadata, pink like hearts, blue reply bubbles and six age tints.
+    comments_bg: ID2D1SolidColorBrush,
+    comments_fg: ID2D1SolidColorBrush,
+    comments_secondary: ID2D1SolidColorBrush,
+    comments_tertiary: ID2D1SolidColorBrush,
+    comments_hairline: ID2D1SolidColorBrush,
+    comments_separator: ID2D1SolidColorBrush,
+    comments_accent: ID2D1SolidColorBrush,
+    comments_nav: ID2D1SolidColorBrush,
+    comments_avatar_bg: ID2D1SolidColorBrush,
+    comments_body: ID2D1SolidColorBrush,
+    comments_reply_body: ID2D1SolidColorBrush,
+    comments_fresh_none: ID2D1SolidColorBrush,
+    comments_fresh_today: ID2D1SolidColorBrush,
+    comments_fresh_week: ID2D1SolidColorBrush,
+    comments_fresh_month: ID2D1SolidColorBrush,
+    comments_fresh_quarter: ID2D1SolidColorBrush,
+    comments_fresh_year: ID2D1SolidColorBrush,
     /// iOS detail action palette: pink like, gold coin, orange star.
     info_like: ID2D1SolidColorBrush,
     info_like_on: ID2D1SolidColorBrush,
@@ -2587,6 +2546,29 @@ impl Overlay {
             let comment_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let reply_author_format = text_format(&dwrite, 12.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let reply_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+            // O11A1 mobile CommentsPanel (iPhone reference): 16dp bold header,
+            // 13dp sort, 16.5/26 comment body, 15.5/26 reply body.
+            let comments_header_format = text_format(&dwrite, 16.0 * s, DWRITE_FONT_WEIGHT_BOLD)?;
+            let comments_sort_format = text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_BOLD)?;
+            let comments_sort_idle_format =
+                text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
+            let comments_location_format =
+                text_format(&dwrite, 10.0 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
+            let comments_metric_format =
+                text_format(&dwrite, 10.5 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
+            let comments_text_format =
+                text_format(&dwrite, 16.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let comments_reply_name_format =
+                text_format(&dwrite, 12.5 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
+            let comments_reply_location_format =
+                text_format(&dwrite, 9.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let comments_reply_metric_format =
+                text_format(&dwrite, 10.0 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
+            let comments_reply_text_format =
+                text_format(&dwrite, 15.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let comments_more_format = text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
+            let comments_status_format =
+                text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let wrap_body = text_format(&dwrite, 12.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             wrap_body.SetWordWrapping(
                 windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_WRAP,
@@ -2639,6 +2621,23 @@ impl Overlay {
             let sidebar_chip = solid(&render_target, color(255, 255, 255, 0.08))?;
             let sidebar_hover = solid(&render_target, color(255, 255, 255, 0.12))?;
             let sidebar_avatar_bg = solid(&render_target, color(52, 58, 70, 1.0))?;
+            let comments_bg = solid(&render_target, color(0, 0, 0, 1.0))?;
+            let comments_fg = solid(&render_target, color(255, 255, 255, 1.0))?;
+            let comments_secondary = solid(&render_target, color(166, 166, 171, 1.0))?;
+            let comments_tertiary = solid(&render_target, color(108, 108, 114, 1.0))?;
+            let comments_hairline = solid(&render_target, color(255, 255, 255, 0.12))?;
+            let comments_separator = solid(&render_target, color(255, 255, 255, 0.24))?;
+            let comments_accent = solid(&render_target, color(255, 92, 117, 1.0))?;
+            let comments_nav = solid(&render_target, color(84, 167, 255, 1.0))?;
+            let comments_avatar_bg = solid(&render_target, color(108, 108, 114, 0.16))?;
+            let comments_body = solid(&render_target, color(255, 255, 255, 0.90))?;
+            let comments_reply_body = solid(&render_target, color(255, 255, 255, 0.86))?;
+            let comments_fresh_none = solid(&render_target, color(138, 143, 156, 1.0))?;
+            let comments_fresh_today = solid(&render_target, color(217, 120, 97, 1.0))?;
+            let comments_fresh_week = solid(&render_target, color(201, 153, 79, 1.0))?;
+            let comments_fresh_month = solid(&render_target, color(79, 153, 130, 1.0))?;
+            let comments_fresh_quarter = solid(&render_target, color(92, 133, 199, 1.0))?;
+            let comments_fresh_year = solid(&render_target, color(138, 120, 184, 1.0))?;
             // Exact mobile detail palette (Theme.swift pastel actions).
             let info_like = solid(&render_target, color(249, 159, 183, 1.0))?;
             let info_like_on = solid(&render_target, color(237, 99, 141, 1.0))?;
@@ -2707,6 +2706,18 @@ impl Overlay {
                 (&comment_text_format, 14.0 * s, 400),
                 (&reply_author_format, 12.0 * s, 600),
                 (&reply_text_format, 14.0 * s, 400),
+                (&comments_header_format, 16.0 * s, 700),
+                (&comments_sort_format, 13.0 * s, 700),
+                (&comments_sort_idle_format, 13.0 * s, 500),
+                (&comments_location_format, 10.0 * s, 500),
+                (&comments_metric_format, 10.5 * s, 500),
+                (&comments_text_format, 16.5 * s, 400),
+                (&comments_reply_name_format, 12.5 * s, 500),
+                (&comments_reply_location_format, 9.5 * s, 400),
+                (&comments_reply_metric_format, 10.0 * s, 500),
+                (&comments_reply_text_format, 15.5 * s, 400),
+                (&comments_more_format, 13.0 * s, 500),
+                (&comments_status_format, 13.0 * s, 400),
                 (&wrap_body, 12.0 * s, 400),
                 (&wrap_small, 11.0 * s, 400),
             ] {
@@ -2722,6 +2733,14 @@ impl Overlay {
                 .get_mut(&(windows::core::Interface::as_raw(&info_body_format) as usize))
             {
                 style.line_height = 13.5 * s * 1.55;
+            }
+            // Mobile CommentMessageLabel uses a fixed 26dp line box for both
+            // the 16.5 comment body and the 15.5 reply body.
+            for format in [&comments_text_format, &comments_reply_text_format] {
+                if let Some(style) = styles.get_mut(&(windows::core::Interface::as_raw(format) as usize))
+                {
+                    style.line_height = 26.0 * s;
+                }
             }
             let text_ok = player_font_available();
             let gdi = std::cell::RefCell::new(
@@ -2768,6 +2787,18 @@ impl Overlay {
                 comment_text_format,
                 reply_author_format,
                 reply_text_format,
+                comments_header_format,
+                comments_sort_format,
+                comments_sort_idle_format,
+                comments_location_format,
+                comments_metric_format,
+                comments_text_format,
+                comments_reply_name_format,
+                comments_reply_location_format,
+                comments_reply_metric_format,
+                comments_reply_text_format,
+                comments_more_format,
+                comments_status_format,
                 wrap_body,
                 wrap_small,
                 text,
@@ -2812,6 +2843,23 @@ impl Overlay {
                 sidebar_chip,
                 sidebar_hover,
                 sidebar_avatar_bg,
+                comments_bg,
+                comments_fg,
+                comments_secondary,
+                comments_tertiary,
+                comments_hairline,
+                comments_separator,
+                comments_accent,
+                comments_nav,
+                comments_avatar_bg,
+                comments_body,
+                comments_reply_body,
+                comments_fresh_none,
+                comments_fresh_today,
+                comments_fresh_week,
+                comments_fresh_month,
+                comments_fresh_quarter,
+                comments_fresh_year,
                 info_like,
                 info_like_on,
                 info_coin,
@@ -3003,6 +3051,68 @@ impl Overlay {
             let _ = self.sidebar_chip.SetColor(&colors[5]);
             let _ = self.sidebar_hover.SetColor(&colors[6]);
             let _ = self.sidebar_avatar_bg.SetColor(&colors[7]);
+            let comments_bg = if light {
+                color(255, 255, 255, 1.0)
+            } else {
+                color(0, 0, 0, 1.0)
+            };
+            let comments_fg = if light {
+                color(0, 0, 0, 1.0)
+            } else {
+                color(255, 255, 255, 1.0)
+            };
+            let comments_secondary = if light {
+                color(110, 110, 115, 1.0)
+            } else {
+                color(166, 166, 171, 1.0)
+            };
+            let comments_tertiary = if light {
+                color(161, 161, 166, 1.0)
+            } else {
+                color(108, 108, 114, 1.0)
+            };
+            let comments_hairline = if light {
+                color(0, 0, 0, 0.08)
+            } else {
+                color(255, 255, 255, 0.12)
+            };
+            let comments_separator = if light {
+                color(0, 0, 0, 0.17)
+            } else {
+                color(255, 255, 255, 0.24)
+            };
+            let comments_nav = if light {
+                color(0, 95, 184, 1.0)
+            } else {
+                color(84, 167, 255, 1.0)
+            };
+            let comments_accent = color(255, 92, 117, 1.0);
+            let comments_avatar_bg = if light {
+                color(161, 161, 166, 0.16)
+            } else {
+                color(108, 108, 114, 0.16)
+            };
+            let comments_body = if light {
+                color(0, 0, 0, 0.90)
+            } else {
+                color(255, 255, 255, 0.90)
+            };
+            let comments_reply_body = if light {
+                color(0, 0, 0, 0.86)
+            } else {
+                color(255, 255, 255, 0.86)
+            };
+            let _ = self.comments_bg.SetColor(&comments_bg);
+            let _ = self.comments_fg.SetColor(&comments_fg);
+            let _ = self.comments_secondary.SetColor(&comments_secondary);
+            let _ = self.comments_tertiary.SetColor(&comments_tertiary);
+            let _ = self.comments_hairline.SetColor(&comments_hairline);
+            let _ = self.comments_separator.SetColor(&comments_separator);
+            let _ = self.comments_accent.SetColor(&comments_accent);
+            let _ = self.comments_nav.SetColor(&comments_nav);
+            let _ = self.comments_avatar_bg.SetColor(&comments_avatar_bg);
+            let _ = self.comments_body.SetColor(&comments_body);
+            let _ = self.comments_reply_body.SetColor(&comments_reply_body);
             let wallpaper = if light {
                 color(243, 239, 231, 1.0)
             } else {
@@ -3378,9 +3488,6 @@ impl Overlay {
                 self.draw_pause_frame(&layout, model);
             }
 
-            if let Some(preview) = &model.comment_preview {
-                self.draw_comment_preview(preview, &layout);
-            }
 
             if let Err(error) = self.d2d.EndDraw(None, None) {
                 crate::log::line(&format!("overlay EndDraw failed: {error:?}"));
@@ -5031,21 +5138,17 @@ impl Overlay {
     /// Wrap a comment body into lines of text runs and inline emote images.
     /// Character widths come from the same DirectWrite face the painter uses;
     /// the per-character cache keeps a long thread from re-creating layouts.
+    #[allow(clippy::too_many_arguments)]
     fn layout_comment_message(
         &self,
         text: &str,
         emotes: &[CommentEmoteUi],
         width: f32,
         line_height: f32,
+        format: &IDWriteTextFormat,
+        emote_size: f32,
     ) -> (Vec<CommentLine>, f32) {
-        self.layout_message_with(
-            text,
-            emotes,
-            width,
-            line_height,
-            &self.comment_text_format,
-            20.0 * self.layout.scale.max(0.75),
-        )
+        self.layout_message_with(text, emotes, width, line_height, format, emote_size)
     }
 
     fn layout_message_with(
@@ -5136,8 +5239,10 @@ impl Overlay {
         (lines, height)
     }
 
-    /// Measure every comment row once per generation. Heights are relative to
-    /// the top of the scrolling list; `draw_comments` subtracts the scroll.
+    /// Measure the flat mobile comment rows once per generation. Heights are
+    /// relative to the top of the scrolling list; `draw_comments` subtracts the
+    /// scroll. Root rows, visible reply rows and the 加载更多回复 row are all
+    /// first-class entries, exactly like the mobile table's row array.
     fn ensure_comment_layout(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale.max(0.75);
         let content = layout.sidebar_content;
@@ -5152,297 +5257,191 @@ impl Overlay {
             return;
         }
 
-        // BiliPai ReplyItemView: 12dp row padding, 36dp avatar, 8dp gap,
-        // 36dp header, 6dp gap, 14sp body, 32dp action row, then the
-        // gray sub-reply preview.
-        let row_pad = 12.0 * s;
-        let avatar = 36.0 * s;
-        let avatar_gap = 8.0 * s;
-        let text_left = row_pad + avatar + avatar_gap;
-        let text_width = (content.width() - text_left - row_pad).max(80.0);
-        let pad_top = 10.0 * s;
-        let header_h = 36.0 * s;
-        let header_gap = 6.0 * s;
-        let body_line = 21.0 * s;
-        let action_h = 32.0 * s;
-        let action_gap = 2.0 * s;
-        let divider_pad = 2.0 * s;
-        let sub_gap = 4.0 * s;
-        let sub_line = 22.0 * s;
-        let sub_pad = 6.0 * s;
-        let sub_summary_h = 28.0 * s;
+        let gap = 6.0 * s;
+        let root_tile_h = 136.0 * s;
+        let reply_tile_h = 92.0 * s;
+        let line_h = 26.0 * s;
+        let title_h = 38.0 * s;
+        let body_gap = 8.0 * s;
+        let strip_gap = 31.0 * s;
+        let row_pad = 14.0 * s;
+        let root_body_width = (content.width() - row_pad * 2.0 - 12.0 * s).max(80.0);
+        let image_width = (content.width() - row_pad * 2.0).max(80.0);
+        let reply_indent = content.width() * 0.1;
+        let reply_left = reply_indent + row_pad;
+        let reply_body_width = (content.width() - reply_left - row_pad).max(80.0);
 
-        let mut rows = Vec::with_capacity(model.comments.len());
-        let mut y = 0.0f32;
-        for comment in &model.comments {
-            let body_top = pad_top + header_h + header_gap;
+        let mut rows: Vec<CommentRowLayout> = Vec::with_capacity(model.comments.len());
+        // The mobile table keeps a 2dp breathing gap between the 56dp header
+        // and the first title (content inset 58).
+        let mut y = 2.0 * s;
+
+        for (comment_index, comment) in model.comments.iter().enumerate() {
+            let first = rows.is_empty();
+            let title_top = if first { 15.5 * s } else { 46.5 * s };
+            let body_top = title_top + title_h + body_gap;
             let (mut body_lines, mut body_height) = self.layout_comment_message(
                 &comment.message,
                 &comment.emotes,
-                text_width,
-                body_line,
+                root_body_width,
+                line_h,
+                &self.comments_text_format,
+                20.0 * s,
             );
             if comment.message.trim().is_empty() {
                 body_lines.clear();
                 body_height = 0.0;
             }
-            let picture_count = comment.pictures.len().min(9);
-            let picture_gap = 4.0 * s;
-            let (picture_columns, picture_cell, picture_total_h) = if picture_count == 0 {
-                (0usize, 0.0, 0.0)
-            } else if picture_count == 1 {
-                let picture = &comment.pictures[0];
-                let aspect = if picture.width > 0 && picture.height > 0 {
-                    (picture.width as f32 / picture.height as f32).clamp(0.5, 2.0)
-                } else {
-                    4.0 / 3.0
-                };
-                let w = (text_width * 0.74).clamp(120.0 * s, 220.0 * s).min(text_width);
-                let h = (w / aspect).min(220.0 * s);
-                (1usize, w, h)
-            } else {
-                let columns = if picture_count <= 4 { 2.0 } else { 3.0 };
-                let cell = (85.0 * s)
-                    .min((text_width - (columns - 1.0) * picture_gap) / columns)
-                    .max(48.0);
-                let rows_count = ((picture_count as f32) / columns).ceil();
-                let h = rows_count * cell + (rows_count - 1.0) * picture_gap;
-                (columns as usize, cell, h)
-            };
-            let pictures_top = body_top + body_height + 8.0 * s;
-            let mut cursor = if picture_count == 0 {
-                body_top + body_height
-            } else {
-                pictures_top + picture_total_h
-            };
-            let actions_top = cursor + action_gap;
-            cursor = actions_top + action_h;
-
-            let total_replies = comment.reply_count.max(comment.replies.len() as i64);
-            let preview_len = if comment.expanded {
-                comment.replies.len()
-            } else {
-                comment.replies.len().min(3)
-            };
-            let mut subreplies = Vec::with_capacity(preview_len);
-            let mut subreplies_height = 0.0;
-            let mut subreplies_top = 0.0;
-            if total_replies > 0 {
-                subreplies_top = cursor + sub_gap;
-                let wrap_width = (text_width - 16.0 * s).max(60.0);
-                for (index, reply) in comment.replies.iter().take(preview_len).enumerate() {
-                    let full = format!("{}: {}", reply.user, reply.message);
-                    let (mut lines, _) = self.layout_message_with(
-                        &full,
-                        &reply.emotes,
-                        wrap_width,
-                        sub_line,
-                        &self.reply_text_format,
-                        16.0 * s,
-                    );
-                    if lines.len() > 2 {
-                        lines.truncate(2);
-                        if let Some(last) = lines.last_mut() {
-                            last.spans.push(CommentSpan {
-                                text: "…".to_string(),
-                                emote: None,
-                                width: 7.0 * s,
-                            });
-                            last.width += 7.0 * s;
-                        }
-                    }
-                    if lines.is_empty() {
-                        lines.push(CommentLine::default());
-                    }
-                    let height = lines.len() as f32 * sub_line + 8.0 * s;
-                    subreplies.push(SubReplyLayout {
-                        reply_index: index,
-                        lines,
-                        height,
-                    });
-                    subreplies_height += height;
-                }
-                // The summary link, plus an extra row while more pages exist.
-                subreplies_height += sub_summary_h;
-                if comment.expanded && !comment.replies_end {
-                    subreplies_height += sub_summary_h;
-                }
-                cursor = subreplies_top + sub_pad + subreplies_height;
-            }
-            let height = cursor + divider_pad;
-
-            let mut hits = Vec::new();
-            let mut push_hit = |left: f32,
-                                top: f32,
-                                width: f32,
-                                hit_height: f32,
-                                action: CommentAction,
-                                target: i64| {
-                hits.push(CommentHitRect {
-                    rect: Rect {
-                        left: content.left + left,
-                        top: y + top,
-                        right: content.left + left + width,
-                        bottom: y + top + hit_height,
-                    },
-                    action,
-                    target,
-                });
-            };
-            // BiliPai opens the reply composer when the author/body area is
-            // tapped; the precise links below sit on top of this broad hit.
-            push_hit(
-                text_left,
-                pad_top,
-                text_width,
-                header_h + header_gap + body_height,
-                CommentAction::Reply,
-                comment.rpid,
-            );
-            // Top-right 更多 button: BiliPai's 40dp icon button at 12dp end.
-            push_hit(
-                content.width() - 12.0 * s - 40.0 * s,
-                2.0 * s,
-                40.0 * s,
-                40.0 * s,
-                CommentAction::Menu,
-                comment.rpid,
-            );
-            // BiliPai footer: 回复 text on the left, like + dislike on the
-            // right. The share action lives in the 更多 sheet, not this row.
-            let footer_icon = 16.0 * s;
-            let like_label = if comment.likes > 0 {
-                compact_number(comment.likes)
-            } else {
-                String::new()
-            };
-            let like_label_w = if like_label.is_empty() {
-                0.0
-            } else {
-                self.text_width(&like_label, &self.small_format)
-            };
-            let hate_right = content.width() - 12.0 * s;
-            let hate_left = hate_right - footer_icon;
-            let like_right = hate_left - 10.0 * s;
-            let like_left = like_right
-                - footer_icon
-                - if like_label_w > 0.0 {
-                    4.0 * s + like_label_w
-                } else {
-                    0.0
-                };
-            push_hit(
-                like_left - 4.0 * s,
-                actions_top,
-                (like_right - like_left) + 8.0 * s,
-                action_h,
-                CommentAction::Like,
-                comment.rpid,
-            );
-            push_hit(
-                hate_left - 4.0 * s,
-                actions_top,
-                footer_icon + 8.0 * s,
-                action_h,
-                CommentAction::Hate,
-                comment.rpid,
-            );
-            push_hit(
-                text_left,
-                actions_top,
-                44.0 * s,
-                action_h,
-                CommentAction::Reply,
-                comment.rpid,
-            );
-            if total_replies > 0 {
-                let summary_top =
-                    subreplies_top + sub_pad + subreplies_height - sub_summary_h
-                        - if comment.expanded && !comment.replies_end {
-                            sub_summary_h
-                        } else {
-                            0.0
-                        };
-                push_hit(
-                    text_left,
-                    summary_top,
-                    text_width,
-                    sub_summary_h,
-                    CommentAction::Toggle,
-                    comment.rpid,
-                );
-                if comment.expanded && !comment.replies_end {
-                    push_hit(
-                        text_left,
-                        summary_top + sub_summary_h,
-                        text_width,
-                        sub_summary_h,
-                        CommentAction::More,
-                        comment.rpid,
-                    );
-                }
-                let mut row_y = subreplies_top + sub_pad;
-                for sub in &subreplies {
-                    // BiliPai preview likes are an optional inline suffix; the
-                    // native preview stays text-only, so the whole row opens
-                    // the thread.
-                    push_hit(
-                        text_left + 8.0 * s,
-                        row_y,
-                        text_width - 16.0 * s,
-                        sub.height,
-                        CommentAction::Toggle,
-                        comment.rpid,
-                    );
-                    row_y += sub.height;
-                }
-            }
-
-            let mut picture_hits = Vec::new();
-            if picture_count > 0 {
-                for index in 0..picture_count {
-                    let (left, top, w, h) = if picture_count == 1 {
-                        (text_left, pictures_top, picture_cell, picture_total_h)
-                    } else {
-                        let column = index % picture_columns;
-                        let row = index / picture_columns;
-                        (
-                            text_left + column as f32 * (picture_cell + picture_gap),
-                            pictures_top + row as f32 * (picture_cell + picture_gap),
-                            picture_cell,
-                            picture_cell,
-                        )
-                    };
-                    picture_hits.push((
+            let (strip, strip_h) =
+                self.comment_picture_strip(&comment.pictures, image_width, root_tile_h, gap);
+            let pictures_top = body_top + body_height + if strip.is_empty() { 0.0 } else { strip_gap };
+            let height = pictures_top + strip_h;
+            let picture_hits = strip
+                .into_iter()
+                .map(|(rect, index)| {
+                    (
                         Rect {
-                            left: content.left + left,
-                            top,
-                            right: content.left + left + w,
-                            bottom: top + h,
+                            left: content.left + row_pad + rect.left,
+                            top: pictures_top + rect.top,
+                            right: content.left + row_pad + rect.right,
+                            bottom: pictures_top + rect.bottom,
                         },
                         index,
-                    ));
-                }
-            }
-
+                    )
+                })
+                .collect();
             rows.push(CommentRowLayout {
+                kind: CommentRowKind::Comment(comment_index),
                 rpid: comment.rpid,
                 top: y,
                 height,
-                body_lines,
+                title_top,
                 body_top,
-                actions_top,
-                subreplies_top,
-                subreplies_height,
-                subreplies,
-                hits,
+                body_lines,
+                body_line_height: line_h,
                 picture_hits,
+                more_button: None,
             });
             y += height;
+
+            if !comment.expanded {
+                continue;
+            }
+            let visible = comment.replies_visible.min(comment.replies.len());
+            for reply_index in 0..visible {
+                let reply = &comment.replies[reply_index];
+                let title_top = 26.0 * s;
+                let body_top = title_top + 28.0 * s + body_gap;
+                let (mut body_lines, mut body_height) = self.layout_comment_message(
+                    &reply.message,
+                    &reply.emotes,
+                    reply_body_width,
+                    line_h,
+                    &self.comments_reply_text_format,
+                    19.0 * s,
+                );
+                if reply.message.trim().is_empty() {
+                    body_lines.clear();
+                    body_height = 0.0;
+                }
+                let (strip, strip_h) =
+                    self.comment_picture_strip(&reply.pictures, reply_body_width, reply_tile_h, gap);
+                let pictures_top =
+                    body_top + body_height + if strip.is_empty() { 0.0 } else { strip_gap };
+                let height = pictures_top + strip_h;
+                let picture_hits = strip
+                    .into_iter()
+                    .map(|(rect, index)| {
+                        (
+                            Rect {
+                                left: content.left + reply_left + rect.left,
+                                top: pictures_top + rect.top,
+                                right: content.left + reply_left + rect.right,
+                                bottom: pictures_top + rect.bottom,
+                            },
+                            index,
+                        )
+                    })
+                    .collect();
+                rows.push(CommentRowLayout {
+                    kind: CommentRowKind::Reply(comment_index, reply_index),
+                    rpid: reply.rpid,
+                    top: y,
+                    height,
+                    title_top,
+                    body_top,
+                    body_lines,
+                    body_line_height: line_h,
+                    picture_hits,
+                    more_button: None,
+                });
+                y += height;
+            }
+            if visible < comment.replies.len() || !comment.replies_end || comment.replies_loading {
+                let more_button = Rect {
+                    left: content.left + row_pad,
+                    top: 31.0 * s,
+                    right: content.right - row_pad,
+                    bottom: 79.0 * s,
+                };
+                rows.push(CommentRowLayout {
+                    kind: CommentRowKind::More(comment_index),
+                    rpid: comment.rpid,
+                    top: y,
+                    height: 79.0 * s,
+                    title_top: 31.0 * s,
+                    body_top: 31.0 * s,
+                    body_lines: Vec::new(),
+                    body_line_height: line_h,
+                    picture_hits: Vec::new(),
+                    more_button: Some(more_button),
+                });
+                y += 79.0 * s;
+            }
         }
+
         self.comment_rows = rows;
-        self.comment_list_height = y;
+        self.comment_list_height = y + 8.0 * s;
         self.comment_layout_key = Some(key);
+    }
+
+    /// Fixed-height, aspect-ratio picture flow: 136dp tiles for comments and
+    /// 92dp for replies, wrapped only when the next tile does not fit.
+    fn comment_picture_strip(
+        &self,
+        pictures: &[CommentPictureUi],
+        width: f32,
+        tile_h: f32,
+        gap: f32,
+    ) -> (Vec<(Rect, usize)>, f32) {
+        let width = width.max(1.0);
+        let mut out = Vec::with_capacity(pictures.len());
+        let mut x = 0.0f32;
+        let mut y = 0.0f32;
+        for (index, picture) in pictures.iter().enumerate() {
+            let ratio = if picture.width > 0 && picture.height > 0 {
+                (picture.width as f32 / picture.height as f32).clamp(0.2, 5.0)
+            } else {
+                4.0 / 3.0
+            };
+            let w = (tile_h * ratio).max(1.0).min(width);
+            if x > 0.0 && gap + x + w > width + 0.5 {
+                x = 0.0;
+                y += tile_h + gap;
+            }
+            out.push((
+                Rect {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + tile_h,
+                },
+                index,
+            ));
+            x += gap + w;
+        }
+        let height = if out.is_empty() { 0.0 } else { y + tile_h };
+        (out, height)
     }
 
     /// Height of the measured comment list, used by the engine's scroll clamp
@@ -5506,155 +5505,9 @@ impl Overlay {
         self.d2d.FillRoundedRectangle(&rounded, brush);
     }
 
-    unsafe fn draw_pill(
-        &self,
-        rect: Rect,
-        label: &str,
-        bg: &ID2D1SolidColorBrush,
-        fg: &ID2D1SolidColorBrush,
-        radius: f32,
-    ) {
-        self.fill_rounded(rect, radius, bg);
-        self.text_centered(label, rect, &self.small_format, fg);
-    }
-
-    unsafe fn draw_thumb_icon(
-        &self,
-        rect: Rect,
-        down: bool,
-        filled: bool,
-        brush: &ID2D1SolidColorBrush,
-        s: f32,
-    ) {
-        let w = rect.width();
-        let h = rect.height();
-        let p = |x: f32, y: f32| {
-            let yy = if down { 16.0 - y } else { y };
-            Vector2::new(rect.left + x * w / 16.0, rect.top + yy * h / 16.0)
-        };
-        let points = [
-            (2.0, 14.0),
-            (2.0, 6.0),
-            (5.0, 6.0),
-            (5.0, 3.0),
-            (7.0, 1.0),
-            (12.0, 1.0),
-            (12.0, 5.0),
-            (15.0, 5.0),
-            (15.0, 14.0),
-        ];
-        let Ok(geometry) = self._d2d_factory.CreatePathGeometry() else {
-            return;
-        };
-        let Ok(sink) = geometry.Open() else {
-            return;
-        };
-        sink.BeginFigure(p(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_FILLED);
-        for (x, y) in points.iter().skip(1) {
-            sink.AddLine(p(*x, *y));
-        }
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        let _ = sink.Close();
-        let Ok(geometry) = geometry.cast::<ID2D1Geometry>() else {
-            return;
-        };
-        if filled {
-            self.d2d
-                .FillGeometry(&geometry, brush, None::<&ID2D1Brush>);
-        } else {
-            self.d2d.DrawGeometry(
-                &geometry,
-                brush,
-                (1.2 * s).max(1.0),
-                None,
-            );
-        }
-    }
-
-    /// Material `sort` glyph: an up arrow and a down arrow sharing a baseline.
-    unsafe fn draw_sort_icon(
-        &self,
-        cx: f32,
-        cy: f32,
-        s: f32,
-        brush: &ID2D1SolidColorBrush,
-    ) {
-        let stroke = (1.25 * s).max(1.0);
-        for (x, up) in [(-3.0, false), (3.0, true)] {
-            let x = cx + x * s;
-            let top = if up { cy - 4.5 * s } else { cy - 3.5 * s };
-            let bottom = if up { cy + 3.5 * s } else { cy + 4.5 * s };
-            self.line(x, top, x, bottom, stroke, brush);
-            let tip_y = if up { top } else { bottom };
-            let tail_y = if up { top + 2.2 * s } else { bottom - 2.2 * s };
-            self.line(x, tip_y, x - 2.0 * s, tail_y, stroke, brush);
-            self.line(x, tip_y, x + 2.0 * s, tail_y, stroke, brush);
-        }
-    }
-
-    unsafe fn draw_more_icon(
-        &self,
-        rect: Rect,
-        brush: &ID2D1SolidColorBrush,
-        s: f32,
-    ) {
-        let cx = (rect.left + rect.right) * 0.5;
-        let cy = (rect.top + rect.bottom) * 0.5;
-        for offset in [-4.0 * s, 0.0, 4.0 * s] {
-            self.d2d.FillEllipse(
-                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                    point: Vector2::new(cx, cy + offset),
-                    radiusX: 1.6 * s,
-                    radiusY: 1.6 * s,
-                },
-                brush,
-            );
-        }
-    }
-
-    unsafe fn draw_picture_icon(
-        &self,
-        rect: Rect,
-        brush: &ID2D1SolidColorBrush,
-        s: f32,
-    ) {
-        let rounded = D2D1_ROUNDED_RECT {
-            rect: to_d2d(rect),
-            radiusX: 3.0 * s,
-            radiusY: 3.0 * s,
-        };
-        self.d2d
-            .DrawRoundedRectangle(&rounded, brush, (1.2 * s).max(1.0), None);
-        let cx = rect.left + rect.width() * 0.72;
-        let cy = rect.top + rect.height() * 0.3;
-        self.d2d.FillEllipse(
-            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                point: Vector2::new(cx, cy),
-                radiusX: 1.4 * s,
-                radiusY: 1.4 * s,
-            },
-            brush,
-        );
-        self.line(
-            rect.left + 2.0 * s,
-            rect.bottom - 3.0 * s,
-            rect.left + rect.width() * 0.42,
-            rect.top + rect.height() * 0.5,
-            1.2 * s,
-            brush,
-        );
-        self.line(
-            rect.left + rect.width() * 0.42,
-            rect.top + rect.height() * 0.5,
-            rect.right - 2.0 * s,
-            rect.bottom - 3.0 * s,
-            1.2 * s,
-            brush,
-        );
-    }
-
-    /// Hit-test a thread link. The row cache stores list-relative rectangles;
-    /// the caller passes the current smooth scroll offset.
+    /// Hit-test a comment row. Picture tiles win over the row-wide reply
+    /// toggle; reply rows themselves are not clickable, matching the iPhone
+    /// reference. More is limited to the outlined button.
     pub fn comment_hit(&self, x: f32, y: f32, scroll: f32) -> Option<CommentHit> {
         let content = self.layout.sidebar_content;
         if !content.contains(x, y) {
@@ -5666,17 +5519,6 @@ impl Overlay {
             if y < row_top || y > row_top + row.height {
                 continue;
             }
-            // Later entries are the more specific inner targets (a preview
-            // like sits inside the preview row), so walk backwards.
-            for hit in row.hits.iter().rev() {
-                if hit.rect.contains(x, y) {
-                    return Some(CommentHit {
-                        rpid: row.rpid,
-                        target: hit.target,
-                        action: hit.action,
-                    });
-                }
-            }
             for (rect, index) in &row.picture_hits {
                 let rect = Rect {
                     top: row_top + rect.top,
@@ -5686,983 +5528,791 @@ impl Overlay {
                 if rect.contains(x, y) {
                     return Some(CommentHit {
                         rpid: row.rpid,
-                        target: row.rpid,
                         action: CommentAction::Preview(*index),
                     });
                 }
             }
+            match row.kind {
+                CommentRowKind::Comment(_) => {
+                    return Some(CommentHit {
+                        rpid: row.rpid,
+                        action: CommentAction::Toggle,
+                    });
+                }
+                CommentRowKind::More(_) => {
+                    if let Some(button) = row.more_button {
+                        let button = Rect {
+                            top: row_top + button.top,
+                            bottom: row_top + button.bottom,
+                            ..button
+                        };
+                        if button.contains(x, y) {
+                            return Some(CommentHit {
+                                rpid: row.rpid,
+                                action: CommentAction::More,
+                            });
+                        }
+                    }
+                }
+                CommentRowKind::Reply(_, _) => {}
+            }
         }
         None
     }
-
-    /// Full-window comment picture preview. The image is fitted once, then
-    /// multiplied by the engine's zoom and panned by its offset.
-    unsafe fn draw_comment_preview(&mut self, preview: &CommentPreviewUi, layout: &Layout) {
-        let s = layout.scale.max(0.75);
-        self.fill(
-            Rect {
-                left: 0.0,
-                top: 0.0,
-                right: layout.width,
-                bottom: layout.height,
-            },
-            &self.preview_bg,
-        );
-        let margin_x = 56.0 * s;
-        let margin_y = 82.0 * s;
-        let image_w = preview.image.width.max(1) as f32;
-        let image_h = preview.image.height.max(1) as f32;
-        let fit = ((layout.width - margin_x * 2.0) / image_w)
-            .min((layout.height - margin_y * 2.0) / image_h)
-            .max(0.01);
-        let scale = (fit * preview.scale.clamp(0.4, 6.0)).max(0.01);
-        let width = image_w * scale;
-        let height = image_h * scale;
-        let image_rect = Rect {
-            left: (layout.width - width) * 0.5 + preview.offset_x,
-            top: (layout.height - height) * 0.5 + preview.offset_y,
-            right: (layout.width + width) * 0.5 + preview.offset_x,
-            bottom: (layout.height + height) * 0.5 + preview.offset_y,
-        };
-        let frame = Self::media_frame_at(&preview.image, self.media_epoch.elapsed().as_millis());
-        if let Some(bitmap) = self.media_bitmap_for(&preview.image, frame) {
-            self.draw_image_contained(&bitmap, image_rect, 0.0);
-        }
-
-        let close = comment_preview_close_rect(layout);
-        let rounded = D2D1_ROUNDED_RECT {
-            rect: to_d2d(close),
-            radiusX: 9.0 * s,
-            radiusY: 9.0 * s,
-        };
-        self.d2d.FillRoundedRectangle(&rounded, &self.toast_bg);
-        self.d2d
-            .DrawRoundedRectangle(&rounded, &self.panel_border, 1.0 * s, None);
-        self.text_centered("脳", close, &self.body_format, &self.sidebar_text);
-
-        let hint = format!(
-            "婊氳疆缂╂斁 路 鎷栧姩骞崇Щ 路 Esc 鍏抽棴 路 {}%",
-            (preview.scale * 100.0).round() as i32
-        );
-        self.text_centered(
-            &hint,
-            Rect {
-                left: layout.width * 0.25,
-                top: layout.height - 46.0 * s,
-                right: layout.width * 0.75,
-                bottom: layout.height - 20.0 * s,
-            },
-            &self.small_format,
-            &self.sidebar_text_dim,
-        );
-    }
-
-
-    unsafe fn draw_comment_menu(&self, model: &UiModel, layout: &Layout) {
-        let Some(menu) = model.comment_menu else {
-            return;
-        };
-        let s = layout.scale;
-        let (panel, rows) = comment_menu_layout(layout, menu.own);
-        self.fill_rounded(panel, 12.0 * s, &self.sidebar_panel_bg);
-        let border = D2D1_ROUNDED_RECT {
-            rect: to_d2d(panel),
-            radiusX: 12.0 * s,
-            radiusY: 12.0 * s,
-        };
-        self.d2d
-            .DrawRoundedRectangle(&border, &self.sidebar_panel_line, 1.0 * s, None);
-        let labels: Vec<&str> = if menu.own {
-            vec!["复制", "回复", "举报", "删除", "取消"]
-        } else {
-            vec!["复制", "回复", "举报", "取消"]
-        };
-        let cancel_index = labels.len() - 1;
-        for (index, rect) in rows.iter().enumerate() {
-            let label = labels[index.min(labels.len() - 1)];
-            if index == cancel_index {
-                self.line(
-                    rect.left,
-                    rect.top,
-                    rect.right,
-                    rect.top,
-                    1.0 * s,
-                    &self.sidebar_line,
-                );
-            }
-            self.text_centered(
-                label,
-                *rect,
-                &self.comment_author_format,
-                if label == "删除" {
-                    &self.info_like
-                } else if label == "取消" {
-                    &self.sidebar_text_faint
-                } else {
-                    &self.sidebar_text
-                },
-            );
-        }
-    }
-
+    /// Mobile CommentsPanel header: 56dp bar, 16dp bold “评论”, and the
+    /// 最新/最热 dock. The selected word is bold/foreground; the other one is
+    /// medium/secondary. There is no pill and no slide animation.
     unsafe fn draw_comments_header(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let header = layout.comments_header;
-        let sort = layout.comments_sort;
-        let hot = model.comments_sort_mix < 0.5;
-        let title = if hot { "热门评论" } else { "最新评论" };
-        let left = header.left + 12.0 * s;
-        let title_top = header.top + 13.0 * s;
-        self.text(
-            title,
-            left,
-            title_top + 1.0 * s,
-            120.0 * s,
-            &self.comment_title_format,
-            &self.sidebar_text,
-        );
-        let title_w = self.text_width(title, &self.comment_title_format);
         self.text_box(
-            &compact_number(model.comments_total.max(0) as u64),
+            "评论",
             Rect {
-                left: left + title_w + 6.0 * s,
-                top: header.top + 8.0 * s,
-                right: sort.left - 8.0 * s,
-                bottom: header.bottom - 8.0 * s,
+                left: header.left + 18.0 * s,
+                top: header.top + 10.0 * s,
+                right: layout.comments_latest.left - 8.0 * s,
+                bottom: header.bottom - 10.0 * s,
             },
-            &self.body_format,
-            &self.sidebar_text_dim,
+            &self.comments_header_format,
+            &self.comments_fg,
             0,
         );
-        // Material 3 text button: 18dp sort glyph + current sort name.
-        let brush = &self.accent_blue;
-        self.draw_sort_icon(sort.left + 8.0 * s, (sort.top + sort.bottom) * 0.5, s, brush);
-        self.text_box(
-            if hot { "热门" } else { "最新" },
-            Rect {
-                left: sort.left + 19.0 * s,
-                top: sort.top,
-                right: sort.right,
-                bottom: sort.bottom,
-            },
-            &self.body_format,
-            brush,
-            0,
+        for (rect, label, selected) in [
+            (layout.comments_latest, "最新", !model.comments_hot),
+            (layout.comments_hot, "最热", model.comments_hot),
+        ] {
+            let (format, ink) = if selected {
+                (&self.comments_sort_format, &self.comments_fg)
+            } else {
+                (&self.comments_sort_idle_format, &self.comments_secondary)
+            };
+            self.text_centered(label, rect, format, ink);
+        }
+        self.line(
+            header.left + 18.0 * s,
+            header.bottom - 0.5 * s,
+            header.right - 18.0 * s,
+            header.bottom - 0.5 * s,
+            (0.75 * s).max(1.0),
+            &self.comments_hairline,
         );
     }
 
-    /// Comments tab: Android-style rows. Each row is avatar + name badges,
-    /// time · IP, body (with inline emotes), pictures, footer actions and an
-    /// optional gray 楼中楼 preview box. The header stays pinned at the top.
+    /// Mobile comment stream: flat rows, no composer, no footer actions.
     unsafe fn draw_comments(&mut self, model: &UiModel, layout: &Layout) {
         self.ensure_comment_layout(model, layout);
         let s = layout.scale;
         let content = layout.sidebar_content;
         let list_top = layout.comments_header.bottom;
-        let list_bottom = layout.comments_compose.top;
+        let list_bottom = content.bottom;
         let viewport = (list_bottom - list_top).max(1.0);
         let scroll = model
             .sidebar_scroll
             .clamp(0.0, (self.comment_list_height - viewport).max(0.0));
-        // BiliPai's comment sheet is an opaque surface, not the wallpaper.
-        self.fill(
-            Rect {
-                left: content.left,
-                top: layout.comments_header.top,
-                right: content.right,
-                bottom: content.bottom,
-            },
-            &self.sidebar_panel_bg,
-        );
+
+        self.fill(content, &self.comments_bg);
         self.draw_comments_header(model, layout);
 
         if model.comments.is_empty() {
-            let text = if model.comments_loading {
+            let status = if let Some(error) = &model.comments_error {
+                error.as_str()
+            } else if model.comments_loading {
                 "正在加载评论…"
             } else {
-                "还没有评论"
+                "还没有评论…"
             };
-            self.text_centered(
-                text,
+            self.text_box(
+                status,
                 Rect {
-                    left: content.left,
-                    top: list_top + 20.0 * s,
-                    right: content.right,
-                    bottom: list_top + 60.0 * s,
+                    left: content.left + 32.0 * s,
+                    top: content.top,
+                    right: content.right - 32.0 * s,
+                    bottom: content.bottom,
                 },
-                &self.comment_meta_format,
-                &self.sidebar_text_dim,
+                &self.comments_status_format,
+                &self.comments_secondary,
+                1,
             );
-            self.draw_comments_compose(model, layout);
-            self.draw_comment_menu(model, layout);
             return;
         }
 
-        let enter = model.comments_enter.clamp(0.0, 1.0);
-        let offset = (1.0 - enter) * 10.0 * s;
-        let list_clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+        let clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
             left: content.left,
             top: list_top,
             right: content.right,
             bottom: list_bottom,
         };
         self.d2d
-            .PushAxisAlignedClip(&list_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        let layer = if enter < 0.995 {
-            unsafe { self.d2d.CreateLayer(None).ok() }
-        } else {
-            None
-        };
-        if let Some(layer) = &layer {
-            let params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1 {
-                contentBounds: to_d2d(Rect {
-                    left: content.left,
-                    top: list_top,
-                    right: content.right,
-                    bottom: content.bottom,
-                }),
-                geometricMask: std::mem::ManuallyDrop::new(None),
-                maskAntialiasMode:
-                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: Matrix3x2::identity(),
-                opacity: enter,
-                opacityBrush: std::mem::ManuallyDrop::new(None),
-                layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
-            };
-            unsafe { self.d2d.PushLayer(&params, layer) };
-        }
+            .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        let row_pad = 12.0 * s;
-        let avatar = 36.0 * s;
-        let text_left = content.left + row_pad + avatar + 8.0 * s;
-        let text_width = (content.right - text_left - row_pad).max(60.0);
-        let name_top_offset = 10.0 * s;
-        let name_h = 18.0 * s;
-        let meta_h = 14.0 * s;
-        let body_line = 21.0 * s;
-        let action_h = 32.0 * s;
-        let right_limit = content.right - row_pad;
-        let menu_limit = right_limit - 40.0 * s;
         let rows = std::mem::take(&mut self.comment_rows);
-        for (row, comment) in rows.iter().zip(model.comments.iter()) {
-            let row_top = list_top + row.top - scroll + offset;
-            let row_bottom = row_top + row.height;
-            if row_bottom < list_top || row_top > list_bottom {
+        for (row_index, row) in rows.iter().enumerate() {
+            let row_top = list_top + row.top - scroll;
+            if row_top > list_bottom || row_top + row.height < list_top {
                 continue;
             }
-            if row_top > list_bottom || row_bottom < list_top {
-                continue;
-            }
-
-            let avatar_rect = Rect {
-                left: content.left + row_pad,
-                top: row_top + name_top_offset,
-                right: content.left + row_pad + avatar,
-                bottom: row_top + name_top_offset + avatar,
-            };
-            let avatar_drawn = comment
-                .avatar
-                .as_ref()
-                .map(|image| self.draw_image_circular(image, avatar_rect))
-                .unwrap_or(false);
-            if !avatar_drawn {
-                self.d2d.FillEllipse(
-                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                        point: Vector2::new(
-                            (avatar_rect.left + avatar_rect.right) * 0.5,
-                            (avatar_rect.top + avatar_rect.bottom) * 0.5,
-                        ),
-                        radiusX: avatar * 0.5,
-                        radiusY: avatar * 0.5,
-                    },
-                    &self.sidebar_avatar_bg,
-                );
-                let initial: String = comment.user.chars().take(1).collect();
-                self.text_centered(
-                    &initial,
-                    avatar_rect,
-                    &self.comment_name_format,
-                    &self.sidebar_text,
-                );
-            }
-
-            let name_top = row_top + name_top_offset;
-            // BiliPai ReplyItemView: author names are the theme accent, while
-            // 大会员 keeps the app's pink VIP tint.
-            let name = ellipsize(&comment.user, 18);
-            let name_w = self
-                .text_width(&name, &self.comment_name_format)
-                .min((text_width - 48.0 * s).max(60.0));
-            let name_brush = if comment.vip_status > 0 {
-                &self.info_like
-            } else {
-                &self.accent_blue
-            };
-            self.text(
-                &name,
-                text_left,
-                name_top,
-                name_w + 2.0 * s,
-                &self.comment_name_format,
-                name_brush,
-            );
-            let mut badge_x = text_left + name_w + 5.0 * s;
-            let badge_y = name_top + 2.0 * s;
-            let badge_h = 14.0 * s;
-            let badge_radius = 3.0 * s;
-            if comment.pinned {
-                let rect = Rect {
-                    left: badge_x,
-                    top: badge_y,
-                    right: badge_x + 28.0 * s,
-                    bottom: badge_y + badge_h,
-                };
-                if rect.right < menu_limit {
-                    self.draw_pill(
-                        rect,
-                        "TOP",
-                        &self.sidebar_chip,
-                        &self.accent_blue,
-                        badge_radius,
-                    );
-                    badge_x = rect.right + 4.0 * s;
-                }
-            }
-            if comment.official_type >= 0 {
-                let rect = Rect {
-                    left: badge_x,
-                    top: badge_y + 1.0 * s,
-                    right: badge_x + 14.0 * s,
-                    bottom: badge_y + badge_h - 1.0 * s,
-                };
-                if rect.right < menu_limit {
-                    self.d2d.FillEllipse(
-                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                            point: Vector2::new(
-                                (rect.left + rect.right) * 0.5,
-                                (rect.top + rect.bottom) * 0.5,
-                            ),
-                            radiusX: rect.width() * 0.5,
-                            radiusY: rect.height() * 0.5,
-                        },
-                        &self.accent_blue,
-                    );
-                    self.line(
-                        rect.left + 4.0 * s,
-                        rect.top + 7.0 * s,
-                        rect.left + 6.5 * s,
-                        rect.bottom - 4.0 * s,
-                        1.4 * s,
-                        &self.accent_fg,
-                    );
-                    self.line(
-                        rect.left + 6.5 * s,
-                        rect.bottom - 4.0 * s,
-                        rect.right - 3.0 * s,
-                        rect.top + 4.0 * s,
-                        1.4 * s,
-                        &self.accent_fg,
-                    );
-                    badge_x = rect.right + 4.0 * s;
-                }
-            }
-            if comment.level > 0 {
-                let label = format!("LV{}", comment.level.clamp(0, 6));
-                let (bg, fg) = match comment.level {
-                    0 | 1 | 2 => (&self.accent_blue, &self.accent_fg),
-                    3 | 4 => (&self.info_share, &self.accent_fg),
-                    5 => (&self.heat_hot, &self.accent_fg),
-                    _ => (&self.info_like, &self.accent_fg),
-                };
-                let rect = Rect {
-                    left: badge_x,
-                    top: badge_y,
-                    right: badge_x + 25.0 * s,
-                    bottom: badge_y + badge_h,
-                };
-                if rect.right < menu_limit {
-                    self.draw_pill(rect, &label, bg, fg, badge_radius);
-                    badge_x = rect.right + 4.0 * s;
-                }
-            }
-            if comment.is_up {
-                let rect = Rect {
-                    left: badge_x,
-                    top: badge_y,
-                    right: badge_x + 20.0 * s,
-                    bottom: badge_y + badge_h,
-                };
-                if rect.right < menu_limit {
-                    self.draw_pill(
-                        rect,
-                        "UP",
-                        &self.info_like,
-                        &self.accent_fg,
-                        badge_radius,
-                    );
-                    badge_x = rect.right + 4.0 * s;
-                }
-            }
-            if !comment.fan_medal_name.trim().is_empty() && comment.fan_medal_level > 0 {
-                let medal = format!(
-                    "{} {}",
-                    ellipsize(comment.fan_medal_name.trim(), 4),
-                    comment.fan_medal_level
-                );
-                let width = (self.text_width(&medal, &self.small_format) + 10.0 * s)
-                    .clamp(28.0 * s, 64.0 * s);
-                let rect = Rect {
-                    left: badge_x,
-                    top: badge_y,
-                    right: badge_x + width,
-                    bottom: badge_y + badge_h,
-                };
-                if rect.right < menu_limit {
-                    self.draw_pill(
-                        rect,
-                        &medal,
-                        &self.sidebar_chip,
-                        &self.sidebar_text_dim,
-                        badge_radius,
-                    );
-                }
-            }
-
-            let meta_top = name_top + name_h;
-            let meta = comment_meta_text(comment);
-            self.text_box(
-                &meta,
-                Rect {
-                    left: text_left,
-                    top: meta_top,
-                    right: menu_limit,
-                    bottom: meta_top + meta_h,
-                },
-                &self.small_format,
-                &self.sidebar_text_dim,
-                0,
-            );
-
-            for (line_index, line) in row.body_lines.iter().enumerate() {
-                let line_y = row_top + row.body_top + line_index as f32 * body_line;
-                let mut x = text_left;
-                for span in &line.spans {
-                    if let Some(index) = span.emote {
-                        if let Some(emote) = comment.emotes.get(index) {
-                            let mut drawn = false;
-                            if let Some(image) = &emote.image {
-                                if let Some(bitmap) = self.alpha_bitmap_for(image) {
-                                    let size = 20.0 * s;
-                                    self.draw_image_contained(
-                                        &bitmap,
-                                        Rect {
-                                            left: x,
-                                            top: line_y + 0.5 * s,
-                                            right: x + size,
-                                            bottom: line_y + 0.5 * s + size,
-                                        },
-                                        0.0,
-                                    );
-                                    drawn = true;
-                                }
-                            }
-                            // A failed emote download must not leave a blank
-                            // hole in the comment; fall back to its token.
-                            if !drawn && !emote.token.is_empty() {
-                                self.text(
-                                    &emote.token,
-                                    x,
-                                    line_y,
-                                    span.width + 14.0 * s,
-                                    &self.comment_text_format,
-                                    &self.sidebar_text_dim,
-                                );
-                            }
-                        }
-                    } else if !span.text.is_empty() {
-                        self.text(
-                            &span.text,
-                            x,
-                            line_y,
-                            span.width + 3.0 * s,
-                            &self.comment_text_format,
-                            &self.sidebar_text,
-                        );
-                    }
-                    x += span.width;
-                }
-            }
-
-            for (rect, index) in &row.picture_hits {
-                let Some(picture) = comment.pictures.get(*index) else {
-                    continue;
-                };
-                let screen = Rect {
-                    top: row_top + rect.top,
-                    bottom: row_top + rect.bottom,
-                    ..*rect
-                };
-                self.fill_rounded(screen, 5.0 * s, &self.sidebar_chip);
-                if let Some(image) = &picture.image {
-                    let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
-                    if let Some(bitmap) = self.media_bitmap_for(image, frame) {
-                        let radius = if comment.pictures.len() == 1 {
-                            8.0 * s
-                        } else {
-                            5.0 * s
-                        };
-                        self.draw_image_fit(&bitmap, screen, radius);
-                    }
-                }
-                if picture.animated {
-                    let badge = Rect {
-                        left: screen.left + 5.0 * s,
-                        top: screen.bottom - 19.0 * s,
-                        right: screen.left + 31.0 * s,
-                        bottom: screen.bottom - 5.0 * s,
-                    };
-                    self.fill_rounded(badge, 4.0 * s, &self.toast_bg);
-                    self.text_centered("GIF", badge, &self.small_format, &self.sidebar_text);
-                }
-                if *index == 8 && comment.pictures.len() > 9 {
-                    self.fill_rounded(screen, 5.0 * s, &self.toast_bg);
-                    self.text_centered(
-                        &format!("+{}", comment.pictures.len() - 9),
-                        screen,
-                        &self.body_format,
-                        &self.sidebar_text,
-                    );
-                }
-            }
-
-            // BiliPai footer: 回复 on the left, like + dislike on the right.
-            let action_y = row_top + row.actions_top;
-            let icon = 16.0 * s;
-            self.text_box(
-                "回复",
-                Rect {
-                    left: text_left,
-                    top: action_y,
-                    right: text_left + 44.0 * s,
-                    bottom: action_y + action_h,
-                },
-                &self.comment_meta_format,
-                &self.sidebar_text_dim,
-                0,
-            );
-            let count = if comment.likes > 0 {
-                compact_number(comment.likes)
-            } else {
-                String::new()
-            };
-            let count_w = if count.is_empty() {
-                0.0
-            } else {
-                self.text_width(&count, &self.small_format)
-            };
-            let hate_left = right_limit - icon;
-            let like_right = hate_left - 10.0 * s;
-            let like_left = like_right
-                - icon
-                - if count_w > 0.0 {
-                    4.0 * s + count_w
-                } else {
-                    0.0
-                };
-            let like_brush = if comment.liked {
-                &self.accent_blue
-            } else {
-                &self.sidebar_text_dim
-            };
-            self.draw_thumb_icon(
-                Rect {
-                    left: like_left,
-                    top: action_y + 8.0 * s,
-                    right: like_left + icon,
-                    bottom: action_y + 24.0 * s,
-                },
-                false,
-                comment.liked,
-                like_brush,
-                s,
-            );
-            if !count.is_empty() {
-                self.text_box(
-                    &count,
-                    Rect {
-                        left: like_left + icon + 4.0 * s,
-                        top: action_y + 6.0 * s,
-                        right: like_left + icon + 4.0 * s + count_w + 2.0 * s,
-                        bottom: action_y + 25.0 * s,
-                    },
-                    &self.small_format,
-                    like_brush,
-                    0,
-                );
-            }
-            let hate_brush = if comment.hated {
-                &self.info_like
-            } else {
-                &self.sidebar_text_dim
-            };
-            self.draw_thumb_icon(
-                Rect {
-                    left: hate_left,
-                    top: action_y + 8.0 * s,
-                    right: hate_left + icon,
-                    bottom: action_y + 24.0 * s,
-                },
-                true,
-                comment.hated,
-                hate_brush,
-                s,
-            );
-            if comment.up_liked {
-                let chip_left = text_left + 44.0 * s + 8.0 * s;
-                let chip = Rect {
-                    left: chip_left,
-                    top: action_y + 6.0 * s,
-                    right: (chip_left + 98.0 * s).min(like_left - 8.0 * s),
-                    bottom: action_y + 26.0 * s,
-                };
-                if chip.right > chip.left + 40.0 * s {
-                    self.fill_rounded(chip, 4.0 * s, &self.sidebar_chip);
-                    self.text_centered(
-                        "UP主觉得很赞",
-                        chip,
-                        &self.small_format,
-                        &self.accent_blue,
-                    );
-                }
-            }
-
-            let more = Rect {
-                left: right_limit - 40.0 * s + 11.0 * s,
-                top: row_top + 2.0 * s + 11.0 * s,
-                right: right_limit - 11.0 * s,
-                bottom: row_top + 2.0 * s + 29.0 * s,
-            };
-            self.draw_more_icon(more, &self.sidebar_text_faint, s);
-
-            let total_replies = comment.reply_count.max(comment.replies.len() as i64);
-            if total_replies > 0 {
-                let box_top = row_top + row.subreplies_top;
-                let box_bottom = box_top + 6.0 * s + row.subreplies_height;
-                let box_rect = Rect {
-                    left: text_left,
-                    right: right_limit,
-                    top: box_top,
-                    bottom: box_bottom,
-                };
-                self.fill_rounded(box_rect, 10.0 * s, &self.sidebar_chip);
-                let inner_left = box_rect.left + 8.0 * s;
-                let inner_right = box_rect.right - 8.0 * s;
-                let mut line_y = box_top + 6.0 * s;
-                for sub in &row.subreplies {
-                    let Some(reply) = comment.replies.get(sub.reply_index) else {
+            match row.kind {
+                CommentRowKind::Comment(index) => {
+                    let Some(comment) = model.comments.get(index) else {
                         continue;
                     };
-                    for (index, line) in sub.lines.iter().enumerate() {
-                        let current_y = line_y + index as f32 * 22.0 * s;
-                        let mut x = inner_left;
-                        for span in &line.spans {
-                            if let Some(emote_index) = span.emote {
-                                if let Some(emote) = reply.emotes.get(emote_index) {
-                                    let mut drawn = false;
-                                    if let Some(image) = &emote.image {
-                                        if let Some(bitmap) = self.alpha_bitmap_for(image) {
-                                            let size = 16.0 * s;
-                                            self.draw_image_contained(
-                                                &bitmap,
-                                                Rect {
-                                                    left: x,
-                                                    top: current_y + 1.0 * s,
-                                                    right: x + size,
-                                                    bottom: current_y + 1.0 * s + size,
-                                                },
-                                                0.0,
-                                            );
-                                            drawn = true;
-                                        }
-                                    }
-                                    if !drawn && !emote.token.is_empty() {
-                                        self.text(
-                                            &emote.token,
-                                            x,
-                                            current_y,
-                                            span.width + 12.0 * s,
-                                            &self.reply_text_format,
-                                            &self.sidebar_text_dim,
-                                        );
-                                    }
-                                }
-                            } else if !span.text.is_empty() {
-                                if index == 0 {
-                                    if let Some((name, rest)) = span.text.split_once(": ") {
-                                        let name_w =
-                                            self.text_width(name, &self.reply_text_format);
-                                        self.text(
-                                            name,
-                                            x,
-                                            current_y,
-                                            name_w + 2.0 * s,
-                                            &self.reply_text_format,
-                                            &self.accent_blue,
-                                        );
-                                        let colon_w = self.text_width(
-                                            ": ",
-                                            &self.reply_text_format,
-                                        );
-                                        self.text(
-                                            ": ",
-                                            x + name_w,
-                                            current_y,
-                                            colon_w + 2.0 * s,
-                                            &self.reply_text_format,
-                                            &self.sidebar_text_dim,
-                                        );
-                                        self.text(
-                                            rest,
-                                            x + name_w + colon_w,
-                                            current_y,
-                                            (span.width - name_w - colon_w + 3.0 * s)
-                                                .max(10.0),
-                                            &self.reply_text_format,
-                                            &self.sidebar_text_dim,
-                                        );
-                                    } else {
-                                        self.text(
-                                            &span.text,
-                                            x,
-                                            current_y,
-                                            span.width + 3.0 * s,
-                                            &self.reply_text_format,
-                                            &self.sidebar_text_dim,
-                                        );
-                                    }
-                                } else {
-                                    self.text(
-                                        &span.text,
-                                        x,
-                                        current_y,
-                                        span.width + 3.0 * s,
-                                        &self.reply_text_format,
-                                        &self.sidebar_text_dim,
-                                    );
-                                }
-                            }
-                            x += span.width;
-                        }
+                    if row_index != 0 {
+                        // The divider sits above the 15.5dp title gap, so it
+                        // never touches the body of the previous row.
+                        self.line(
+                            content.left + 14.0 * s,
+                            row_top + 31.0 * s,
+                            content.right - 14.0 * s,
+                            row_top + 31.0 * s,
+                            (0.75 * s).max(1.0),
+                            &self.comments_separator,
+                        );
                     }
-                    line_y += sub.height;
+                    self.draw_comment_root_row(comment, row, row_top, layout);
                 }
-                let extra = if comment.expanded && !comment.replies_end {
-                    28.0 * s
-                } else {
-                    0.0
-                };
-                let summary_top = box_bottom - 6.0 * s - 28.0 * s - extra;
-                let summary = if comment.expanded {
-                    "收起回复".to_string()
-                } else if !comment.sub_reply_entry_text.trim().is_empty() {
-                    comment.sub_reply_entry_text.trim().to_string()
-                } else {
-                    format!("共 {} 条回复", total_replies)
-                };
-                self.text_box(
-                    &summary,
-                    Rect {
-                        left: inner_left,
-                        top: summary_top,
-                        right: inner_right,
-                        bottom: summary_top + 28.0 * s,
-                    },
-                    &self.reply_text_format,
-                    &self.accent_blue,
-                    0,
-                );
-                if comment.expanded && !comment.replies_end {
-                    self.text_box(
-                        if comment.replies_loading {
-                            "正在加载回复…"
-                        } else {
-                            "查看更多回复"
-                        },
-                        Rect {
-                            left: inner_left,
-                            top: summary_top + 28.0 * s,
-                            right: inner_right,
-                            bottom: summary_top + 56.0 * s,
-                        },
-                        &self.reply_text_format,
-                        &self.accent_blue,
-                        0,
-                    );
+                CommentRowKind::Reply(comment_index, reply_index) => {
+                    let Some(comment) = model.comments.get(comment_index) else {
+                        continue;
+                    };
+                    let Some(reply) = comment.replies.get(reply_index) else {
+                        continue;
+                    };
+                    self.draw_comment_reply_row(reply, row, row_top, layout);
+                }
+                CommentRowKind::More(comment_index) => {
+                    let Some(comment) = model.comments.get(comment_index) else {
+                        continue;
+                    };
+                    self.draw_comment_more_row(comment, row, row_top, layout);
                 }
             }
-
-            self.line(
-                text_left,
-                row_bottom - 2.0 * s,
-                right_limit,
-                row_bottom - 2.0 * s,
-                0.5 * s,
-                &self.sidebar_line,
-            );
         }
         self.comment_rows = rows;
-
-        if layer.is_some() {
-            unsafe { self.d2d.PopLayer() };
-        }
         self.d2d.PopAxisAlignedClip();
-        self.draw_comments_compose(model, layout);
-        self.draw_comment_menu(model, layout);
     }
 
-    /// Pinned comment composer. The input is an Android-style rounded field;
-    /// image/add and send are plain text/icon actions on the right.
-    unsafe fn draw_comments_compose(&mut self, model: &UiModel, layout: &Layout) {
+    unsafe fn draw_comment_root_row(
+        &mut self,
+        comment: &CommentUi,
+        row: &CommentRowLayout,
+        row_top: f32,
+        layout: &Layout,
+    ) {
         let s = layout.scale;
-        let compose = layout.comments_compose;
-        self.fill(compose, &self.sidebar_panel_bg);
-        self.line(
-            compose.left,
-            compose.top,
-            compose.right,
-            compose.top,
-            1.0 * s,
-            &self.sidebar_line,
-        );
-
-        let input = layout.comments_input;
-        self.fill_rounded(input, 19.0 * s, &self.sidebar_chip);
-        let input_round = D2D1_ROUNDED_RECT {
-            rect: to_d2d(input),
-            radiusX: 19.0 * s,
-            radiusY: 19.0 * s,
+        let content = layout.sidebar_content;
+        let title = Rect {
+            left: content.left + 14.0 * s,
+            top: row_top + row.title_top,
+            right: content.right - 14.0 * s,
+            bottom: row_top + row.title_top + 38.0 * s,
         };
-        if model.comment_input_focus {
-            self.d2d.DrawRoundedRectangle(
-                &input_round,
-                &self.accent_blue,
-                1.0 * s,
-                None,
-            );
+        let avatar = Rect {
+            left: title.left,
+            top: title.top,
+            right: title.left + 38.0 * s,
+            bottom: title.top + 38.0 * s,
+        };
+        self.d2d.FillEllipse(
+            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                point: Vector2::new(
+                    (avatar.left + avatar.right) * 0.5,
+                    (avatar.top + avatar.bottom) * 0.5,
+                ),
+                radiusX: avatar.width() * 0.5,
+                radiusY: avatar.height() * 0.5,
+            },
+            &self.comments_avatar_bg,
+        );
+        if let Some(image) = &comment.avatar {
+            let _ = self.draw_image_circular(image, avatar);
         }
 
-        let attach = layout.comments_attach;
-        let attach_rect = Rect {
-            left: attach.left + 9.0 * s,
-            top: attach.top + 12.0 * s,
-            right: attach.right - 9.0 * s,
-            bottom: attach.bottom - 12.0 * s,
-        };
-        self.draw_picture_icon(
-            attach_rect,
-            if model.comment_uploading {
-                &self.accent_blue
+        let title_w = title.width();
+        let left_w = title_w * 4.5 / 10.0;
+        let name_left = avatar.right + 8.0 * s;
+        let name = self.fit_text(
+            if comment.user.trim().is_empty() {
+                "用户"
             } else {
-                &self.sidebar_text_dim
+                comment.user.trim()
             },
+            (title.left + left_w - name_left).max(1.0),
+            &self.comment_author_format,
+        );
+        self.text_box(
+            &name,
+            Rect {
+                left: name_left,
+                top: title.top,
+                right: title.left + left_w,
+                bottom: title.bottom,
+            },
+            &self.comment_author_format,
+            &self.comments_fg,
+            0,
+        );
+
+        let metrics_left = title.left + left_w;
+        let unit = title_w * 0.55 / 5.5;
+        let location = Rect {
+            left: metrics_left,
+            right: metrics_left + unit * 1.4,
+            ..title
+        };
+        let likes = Rect {
+            left: location.right,
+            right: location.right + unit * 1.5,
+            ..title
+        };
+        let replies = Rect {
+            left: likes.right,
+            right: likes.right + unit * 1.3,
+            ..title
+        };
+        let time = Rect {
+            left: replies.right,
+            right: replies.right + unit * 1.3,
+            ..title
+        };
+        self.draw_comment_metric(
+            0,
+            &comment_location(&comment.location),
+            location,
+            &self.comments_location_format,
+            &self.comments_tertiary,
+            &self.comments_tertiary,
+            8.5 * s,
+            s,
+        );
+        self.draw_comment_metric(
+            1,
+            &comment_count(comment.likes),
+            likes,
+            &self.comments_metric_format,
+            &self.comments_accent,
+            &self.comments_tertiary,
+            9.5 * s,
+            s,
+        );
+        let reply_total = comment.reply_count.max(comment.replies.len() as i64).max(0) as u64;
+        if comment.replies_loading {
+            self.draw_comment_spinner(replies, s, &self.comments_nav);
+        } else {
+            self.draw_comment_metric(
+                2,
+                &comment_count(reply_total),
+                replies,
+                &self.comments_metric_format,
+                &self.comments_nav,
+                &self.comments_nav,
+                9.5 * s,
+                s,
+            );
+        }
+        let time_brush = self.comment_fresh_brush(comment.ctime).clone();
+        self.draw_comment_metric(
+            3,
+            &format_comment_short_time(comment.ctime),
+            time,
+            &self.comments_metric_format,
+            &time_brush,
+            &time_brush,
+            9.5 * s,
             s,
         );
 
-        let thumb = comment_attachment_rect(layout);
-        if model.comment_uploading {
-            self.text_centered(
-                "…",
-                thumb,
-                &self.comment_meta_format,
-                &self.sidebar_text_faint,
-            );
-        } else if let Some(image) = &model.comment_attachment {
-            let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
-            if let Some(bitmap) = self.media_bitmap_for(image, frame) {
-                self.draw_image_fit(&bitmap, thumb, 4.0 * s);
-            }
-            let close = Rect {
-                right: thumb.right,
-                top: thumb.top,
-                left: thumb.right - 15.0 * s,
-                bottom: thumb.top + 15.0 * s,
-            };
-            self.fill_rounded(close, 7.0 * s, &self.toast_bg);
-            self.text_centered("×", close, &self.comment_meta_format, &self.sidebar_text);
-        } else if model.comment_has_attachment {
-            self.text_centered(
-                "图",
-                thumb,
-                &self.comment_meta_format,
-                &self.sidebar_text_faint,
-            );
-        }
-        let has_attachment = model.comment_has_attachment || model.comment_uploading;
-        let text_left = input.left + if has_attachment { 40.0 * s } else { 14.0 * s };
-        let placeholder = if model.comment_sending {
-            "正在发送评论…".to_string()
-        } else if model.comment_input.is_empty() {
-            if model.comment_reply_name.trim().is_empty() {
-                "说点什么，直接评论 UP 主和大家".to_string()
-            } else {
-                format!("回复 @{}", ellipsize(model.comment_reply_name.trim(), 14))
-            }
-        } else {
-            String::new()
-        };
-        let text = if model.comment_input.is_empty() {
-            placeholder.as_str()
-        } else {
-            model.comment_input.as_str()
-        };
-        self.text_box(
-            text,
-            Rect {
-                left: text_left,
-                top: input.top,
-                right: attach.left - 6.0 * s,
-                bottom: input.bottom,
-            },
-            &self.comment_meta_format,
-            if model.comment_input.is_empty() {
-                &self.sidebar_text_dim
-            } else {
-                &self.sidebar_text
-            },
-            0,
+        let body_left = content.left + 20.0 * s;
+        let body_top = row_top + row.body_top;
+        let body_format = self.comments_text_format.clone();
+        let body_brush = self.comments_body.clone();
+        self.draw_comment_body(
+            row,
+            body_left,
+            body_top,
+            &body_format,
+            &body_brush,
+            20.0 * s,
+            s,
+            &comment.emotes,
         );
-        if model.comment_input_focus && caret_visible() {
-            let width = if model.comment_input.is_empty() {
-                0.0
-            } else {
-                self.text_width(model.comment_input.as_str(), &self.comment_meta_format)
-            };
-            let x = (text_left + width).min(attach.left - 8.0 * s);
-            self.fill(
-                Rect {
-                    left: x,
-                    top: input.top + 9.0 * s,
-                    right: x + 1.5 * s,
-                    bottom: input.bottom - 9.0 * s,
-                },
-                &self.accent_blue,
-            );
+        self.draw_comment_pictures(&comment.pictures, row, row_top, s);
+    }
+
+    unsafe fn draw_comment_reply_row(
+        &mut self,
+        reply: &ReplyUi,
+        row: &CommentRowLayout,
+        row_top: f32,
+        layout: &Layout,
+    ) {
+        let s = layout.scale;
+        let content = layout.sidebar_content;
+        let indent = content.width() * 0.1;
+        let left = content.left + indent + 14.0 * s;
+        let right = content.right - 14.0 * s;
+        let header = Rect {
+            left,
+            top: row_top + row.title_top,
+            right,
+            bottom: row_top + row.title_top + 28.0 * s,
+        };
+        let avatar = Rect {
+            left: header.left,
+            top: header.top,
+            right: header.left + 28.0 * s,
+            bottom: header.top + 28.0 * s,
+        };
+        self.d2d.FillEllipse(
+            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                point: Vector2::new(
+                    (avatar.left + avatar.right) * 0.5,
+                    (avatar.top + avatar.bottom) * 0.5,
+                ),
+                radiusX: avatar.width() * 0.5,
+                radiusY: avatar.height() * 0.5,
+            },
+            &self.comments_avatar_bg,
+        );
+        if let Some(image) = &reply.avatar {
+            let _ = self.draw_image_circular(image, avatar);
         }
 
-        let can_send = (!model.comment_input.trim().is_empty()
-            || model.comment_has_attachment)
-            && !model.comment_sending
-            && !model.comment_uploading;
-        self.text_centered(
-            if model.comment_sending { "发送中…" } else { "发送" },
-            layout.comments_send,
-            &self.comment_meta_format,
-            if can_send || model.comment_sending {
-                &self.accent_blue
+        let header_w = header.width();
+        let left_w = header_w * 5.0 / 9.0;
+        let name_left = avatar.right + 8.0 * s;
+        let name = self.fit_text(
+            if reply.user.trim().is_empty() {
+                "用户"
             } else {
-                &self.sidebar_text_faint
+                reply.user.trim()
             },
+            (header.left + left_w - name_left).max(1.0),
+            &self.comments_reply_name_format,
         );
+        self.text_box(
+            &name,
+            Rect {
+                left: name_left,
+                top: header.top,
+                right: header.left + left_w,
+                bottom: header.bottom,
+            },
+            &self.comments_reply_name_format,
+            &self.comments_secondary,
+            0,
+        );
+
+        let metrics_left = header.left + left_w;
+        let unit = header_w / 9.0;
+        let location = Rect {
+            left: metrics_left,
+            right: metrics_left + unit * 1.3,
+            ..header
+        };
+        let likes = Rect {
+            left: location.right,
+            right: location.right + unit * 1.3,
+            ..header
+        };
+        let time = Rect {
+            left: likes.right,
+            right: likes.right + unit * 1.4,
+            ..header
+        };
+        self.draw_comment_metric(
+            0,
+            &comment_location(&reply.location),
+            location,
+            &self.comments_reply_location_format,
+            &self.comments_tertiary,
+            &self.comments_tertiary,
+            8.5 * s,
+            s,
+        );
+        self.draw_comment_metric(
+            1,
+            &comment_count(reply.likes),
+            likes,
+            &self.comments_reply_metric_format,
+            &self.comments_accent,
+            &self.comments_tertiary,
+            9.5 * s,
+            s,
+        );
+        let time_brush = self.comment_fresh_brush(reply.ctime).clone();
+        self.draw_comment_metric(
+            3,
+            &format_comment_short_time(reply.ctime),
+            time,
+            &self.comments_reply_metric_format,
+            &time_brush,
+            &time_brush,
+            9.5 * s,
+            s,
+        );
+
+        let body_top = row_top + row.body_top;
+        let body_format = self.comments_reply_text_format.clone();
+        let body_brush = self.comments_reply_body.clone();
+        self.draw_comment_body(
+            row,
+            left,
+            body_top,
+            &body_format,
+            &body_brush,
+            19.0 * s,
+            s,
+            &reply.emotes,
+        );
+        self.draw_comment_pictures(&reply.pictures, row, row_top, s);
+    }
+
+    unsafe fn draw_comment_more_row(
+        &mut self,
+        comment: &CommentUi,
+        row: &CommentRowLayout,
+        row_top: f32,
+        layout: &Layout,
+    ) {
+        let Some(button) = row.more_button else {
+            return;
+        };
+        let s = layout.scale;
+        let rect = Rect {
+            top: row_top + button.top,
+            bottom: row_top + button.bottom,
+            ..button
+        };
+        let loading = comment.replies_loading;
+        let _ = self.comments_nav.SetOpacity(0.34);
+        self.d2d.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: to_d2d(rect),
+                radiusX: 3.5 * s,
+                radiusY: 3.5 * s,
+            },
+            &self.comments_nav,
+            (1.0 * s).max(1.0),
+            None,
+        );
+        let _ = self.comments_nav.SetOpacity(0.62);
+        self.text_centered(
+            if loading { "加载中…" } else { "加载更多回复" },
+            rect,
+            &self.comments_more_format,
+            &self.comments_nav,
+        );
+        let _ = self.comments_nav.SetOpacity(1.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_comment_body(
+        &mut self,
+        row: &CommentRowLayout,
+        left: f32,
+        top: f32,
+        format: &IDWriteTextFormat,
+        brush: &ID2D1SolidColorBrush,
+        emote_size: f32,
+        s: f32,
+        emotes: &[CommentEmoteUi],
+    ) {
+        let line_h = row.body_line_height.max(1.0);
+        for (line_index, line) in row.body_lines.iter().enumerate() {
+            let line_y = top + line_index as f32 * line_h;
+            let mut x = left;
+            for span in &line.spans {
+                if let Some(index) = span.emote {
+                    if let Some(emote) = emotes.get(index) {
+                        let mut drawn = false;
+                        if let Some(image) = &emote.image {
+                            if let Some(bitmap) = self.alpha_bitmap_for(image) {
+                                self.draw_image_contained(
+                                    &bitmap,
+                                    Rect {
+                                        left: x,
+                                        top: line_y + (line_h - emote_size) * 0.5,
+                                        right: x + emote_size,
+                                        bottom: line_y + (line_h + emote_size) * 0.5,
+                                    },
+                                    0.0,
+                                );
+                                drawn = true;
+                            }
+                        }
+                        if !drawn && !emote.token.is_empty() {
+                            self.text(
+                                &emote.token,
+                                x,
+                                line_y,
+                                span.width + 14.0 * s,
+                                format,
+                                &self.comments_tertiary,
+                            );
+                        }
+                    }
+                } else if !span.text.is_empty() {
+                    self.text(
+                        &span.text,
+                        x,
+                        line_y,
+                        span.width + 3.0 * s,
+                        format,
+                        brush,
+                    );
+                }
+                x += span.width;
+            }
+        }
+    }
+
+    unsafe fn draw_comment_pictures(
+        &mut self,
+        pictures: &[CommentPictureUi],
+        row: &CommentRowLayout,
+        row_top: f32,
+        s: f32,
+    ) {
+        for (rect, index) in &row.picture_hits {
+            let Some(picture) = pictures.get(*index) else {
+                continue;
+            };
+            let screen = Rect {
+                top: row_top + rect.top,
+                bottom: row_top + rect.bottom,
+                ..*rect
+            };
+            self.fill_rounded(screen, 9.0 * s, &self.comments_avatar_bg);
+            if let Some(image) = &picture.image {
+                let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
+                if let Some(bitmap) = self.media_bitmap_for(image, frame) {
+                    let _ = self.draw_bitmap_rounded(&bitmap, screen, 9.0 * s);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_comment_metric(
+        &self,
+        icon: u8,
+        value: &str,
+        cell: Rect,
+        format: &IDWriteTextFormat,
+        icon_brush: &ID2D1SolidColorBrush,
+        text_brush: &ID2D1SolidColorBrush,
+        icon_size: f32,
+        s: f32,
+    ) {
+        if cell.width() <= 1.0 {
+            return;
+        }
+        let cy = (cell.top + cell.bottom) * 0.5;
+        self.draw_comment_icon(icon, cell.left + icon_size * 0.5, cy, icon_size, s, icon_brush);
+        let text_left = cell.left + icon_size + 3.0 * s;
+        if text_left >= cell.right {
+            return;
+        }
+        let text = self.fit_text(value, cell.right - text_left, format);
+        self.text_box(
+            &text,
+            Rect {
+                left: text_left,
+                top: cell.top,
+                right: cell.right,
+                bottom: cell.bottom,
+            },
+            format,
+            text_brush,
+            0,
+        );
+    }
+
+    unsafe fn draw_comment_icon(
+        &self,
+        icon: u8,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        s: f32,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        match icon {
+            0 => self.icon_path(
+                "M5 0.3 C2.5 0.3 0.8 2.3 0.8 4.8 C0.8 7.6 3.8 9.7 5 10 C6.2 9.7 9.2 7.6 9.2 4.8 C9.2 2.3 7.5 0.3 5 0.3 Z",
+                10.0,
+                10.0,
+                cx,
+                cy,
+                size / 10.0,
+                brush,
+                0.0,
+                true,
+            ),
+            1 => self.icon_path(
+                "M5 9.2 C5 9.2 0.5 6.4 0.5 3.2 C0.5 1.4 1.7 0.2 3.3 0.2 C4.2 0.2 4.8 0.7 5 1.0 C5.2 0.7 5.8 0.2 6.7 0.2 C8.3 0.2 9.5 1.4 9.5 3.2 C9.5 6.4 5 9.2 5 9.2 Z",
+                10.0,
+                10.0,
+                cx,
+                cy,
+                size / 10.0,
+                brush,
+                0.0,
+                true,
+            ),
+            2 => self.icon_path(
+                "M2 0.8 C1.0 0.8 0.3 1.7 0.3 2.7 L0.3 6.2 C0.3 7.2 1.0 8.1 2.0 8.1 L4.2 8.1 L6.4 9.7 L6.4 8.1 L8.0 8.1 C9.0 8.1 9.7 7.2 9.7 6.2 L9.7 2.7 C9.7 1.7 9.0 0.8 8.0 0.8 Z",
+                10.0,
+                10.0,
+                cx,
+                cy,
+                size / 10.0,
+                brush,
+                0.0,
+                true,
+            ),
+            _ => {
+                self.d2d.DrawEllipse(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                        point: Vector2::new(cx, cy),
+                        radiusX: size * 0.42,
+                        radiusY: size * 0.42,
+                    },
+                    brush,
+                    (1.1 * s).max(1.0),
+                    Some(&self.icon_stroke),
+                );
+                self.line(cx, cy - size * 0.22, cx, cy, (1.1 * s).max(1.0), brush);
+                self.line(cx, cy, cx + size * 0.22, cy + size * 0.12, (1.1 * s).max(1.0), brush);
+            }
+        }
+    }
+
+    /// 900 ms three-quarter arc spinner over the reply counter, matching the
+    /// mobile panel's inline loading state.
+    unsafe fn draw_comment_spinner(
+        &self,
+        cell: Rect,
+        s: f32,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        let cx = cell.left + 4.75 * s;
+        let cy = (cell.top + cell.bottom) * 0.5;
+        let radius = 3.8 * s;
+        let elapsed = self.media_epoch.elapsed().as_millis() % 900;
+        let start = elapsed as f32 / 900.0 * std::f32::consts::TAU;
+        let end = start + std::f32::consts::TAU * 0.75;
+        let point = |angle: f32| {
+            Vector2::new(cx + radius * angle.cos(), cy + radius * angle.sin())
+        };
+        let Ok(geometry) = self._d2d_factory.CreatePathGeometry() else {
+            return;
+        };
+        let Ok(sink) = geometry.Open() else {
+            return;
+        };
+        sink.BeginFigure(point(start), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddArc(&windows::Win32::Graphics::Direct2D::D2D1_ARC_SEGMENT {
+            point: point(end),
+            size: D2D_SIZE_F {
+                width: radius,
+                height: radius,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_SMALL,
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        let _ = sink.Close();
+        let Ok(geometry) = geometry.cast::<ID2D1Geometry>() else {
+            return;
+        };
+        let _ = self.render_target.DrawGeometry(
+            &geometry,
+            brush,
+            (1.15 * s).max(1.0),
+            Some(&self.icon_stroke),
+        );
+    }
+
+    fn fit_text(&self, text: &str, width: f32, format: &IDWriteTextFormat) -> String {
+        if text.is_empty() || width <= 1.0 {
+            return text.to_string();
+        }
+        if self.text_width(text, format) <= width {
+            return text.to_string();
+        }
+        let ellipsis = "…";
+        let ellipsis_w = self.text_width(ellipsis, format);
+        let mut out = String::new();
+        for ch in text.chars() {
+            let mut probe = out.clone();
+            probe.push(ch);
+            if self.text_width(&probe, format) + ellipsis_w > width {
+                break;
+            }
+            out = probe;
+        }
+        out.push('…');
+        out
+    }
+
+    fn comment_fresh_brush(&self, unix: i64) -> &ID2D1SolidColorBrush {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(unix);
+        let age = (now - unix).max(0);
+        let day = 86_400;
+        if unix <= 0 {
+            &self.comments_fresh_none
+        } else if age < day {
+            &self.comments_fresh_today
+        } else if age < 7 * day {
+            &self.comments_fresh_week
+        } else if age < 30 * day {
+            &self.comments_fresh_month
+        } else if age < 90 * day {
+            &self.comments_fresh_quarter
+        } else {
+            &self.comments_fresh_year
+        }
+    }
+
+    unsafe fn draw_bitmap_rounded(
+        &self,
+        bitmap: &ID2D1Bitmap1,
+        dest: Rect,
+        radius: f32,
+    ) -> bool {
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(dest),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let Ok(geometry) = self._d2d_factory.CreateRoundedRectangleGeometry(&rounded) else {
+            return self.draw_image_fit(bitmap, dest, 0.0);
+        };
+        let Ok(mask) = geometry.cast::<windows::Win32::Graphics::Direct2D::ID2D1Geometry>() else {
+            return self.draw_image_fit(bitmap, dest, 0.0);
+        };
+        let Ok(layer) = self.d2d.CreateLayer(None) else {
+            return self.draw_image_fit(bitmap, dest, 0.0);
+        };
+        let params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1 {
+            contentBounds: to_d2d(dest),
+            geometricMask: ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode:
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
+        };
+        self.d2d.PushLayer(&params, &layer);
+        let drawn = self.draw_image_fit(bitmap, dest, 0.0);
+        self.d2d.PopLayer();
+        drawn
     }
 
     unsafe fn draw_history(&mut self, model: &UiModel, layout: &Layout) {
@@ -12332,8 +11982,8 @@ fn caret_visible() -> bool {
     (millis / 500) % 2 == 0
 }
 
-/// Relative comment time for the row's second header line.
-fn format_comment_time(unix: i64) -> String {
+/// Mobile comment time: m/h/d/m only, no Chinese unit words.
+fn format_comment_short_time(unix: i64) -> String {
     if unix <= 0 {
         return String::new();
     }
@@ -12341,28 +11991,50 @@ fn format_comment_time(unix: i64) -> String {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(unix);
-    let delta = (now - unix).max(0);
-    if delta < 60 {
-        "刚刚".to_string()
-    } else if delta < 3_600 {
-        format!("{} 分钟前", delta / 60)
-    } else if delta < 86_400 {
-        format!("{} 小时前", delta / 3_600)
-    } else if delta < 172_800 {
-        "昨天".to_string()
-    } else if delta < 604_800 {
-        format!("{} 天前", delta / 86_400)
+    let age = (now - unix).max(0);
+    if age < 3_600 {
+        format!("{}m", (age / 60).max(1))
+    } else if age < 86_400 {
+        format!("{}h", age / 3_600)
+    } else if age < 86_400 * 30 {
+        format!("{}d", age / 86_400)
     } else {
-        // Mobile-style short date: month-day within this year, full date for
-        // older comments. This keeps the meta line short enough for the IP
-        // region on the same row.
-        let (year, month, day) = o11a1::civil_from_days(unix / 86_400);
-        let (now_year, _, _) = o11a1::civil_from_days(now / 86_400);
-        if year == now_year {
-            format!("{month:02}-{day:02}")
-        } else {
-            format!("{year:04}-{month:02}-{day:02}")
+        format!("{}m", (age / (86_400 * 30)).max(1))
+    }
+}
+
+/// `IP属地：上海` -> `上海`; an empty control reads `IP未知`, exactly like
+/// both mobile clients.
+fn comment_location(raw: &str) -> String {
+    let mut value = raw.trim();
+    for prefix in ["IP属地：", "IP属地:", "IP：", "IP:"] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            value = rest.trim();
+            break;
         }
+    }
+    if value.is_empty() {
+        "IP未知".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+/// Mobile count formatter: 1.2万 / 3亿, trimming a trailing `.0`.
+fn comment_count(value: u64) -> String {
+    fn trim(value: f64) -> String {
+        if value >= 100.0 {
+            format!("{value:.0}")
+        } else {
+            format!("{value:.1}").trim_end_matches(".0").to_string()
+        }
+    }
+    if value >= 100_000_000 {
+        format!("{}亿", trim(value as f64 / 100_000_000.0))
+    } else if value >= 10_000 {
+        format!("{}万", trim(value as f64 / 10_000.0))
+    } else {
+        value.to_string()
     }
 }
 
@@ -12439,20 +12111,6 @@ fn freshness_color(unix: i64) -> D2D1_COLOR_F {
     }
 }
 
-/// Android-style metadata line: relative time followed by the IP region.
-fn comment_meta_text(comment: &CommentUi) -> String {
-    let mut text = format_comment_time(comment.ctime);
-    let location = comment.location.trim();
-    if !location.is_empty() {
-        if !text.is_empty() {
-            text.push_str("  ");
-        }
-        text.push_str("IP属地：");
-        text.push_str(location);
-    }
-    text
-}
-
 /// Fallback wrap for a machine where the GDI mask could not be created. It
 /// keeps CJK at roughly one em and Latin at roughly half an em.
 fn wrap_text_estimate(text: &str, width: f32, size: f32) -> Vec<String> {
@@ -12483,68 +12141,6 @@ fn wrap_text_estimate(text: &str, width: f32, size: f32) -> Vec<String> {
         lines.push(line);
     }
     lines
-}
-
-fn comment_text_without_emotes(message: &str, emotes: &[CommentEmoteUi]) -> String {
-    let mut text = message.to_string();
-    for emote in emotes {
-        if !emote.token.is_empty() {
-            text = text.replace(&emote.token, "");
-        }
-    }
-    text.trim().to_string()
-}
-
-/// Thumbnail slot at the left of the comment composer input.
-pub fn comment_attachment_rect(layout: &Layout) -> Rect {
-    let s = layout.scale.max(0.75);
-    let input = layout.comments_input;
-    let size = (input.bottom - input.top - 6.0 * s).clamp(18.0 * s, 32.0 * s);
-    Rect {
-        left: input.left + 3.0 * s,
-        top: input.top + 3.0 * s,
-        right: input.left + 3.0 * s + size,
-        bottom: input.top + 3.0 * s + size,
-    }
-}
-
-/// Floating comment action menu above the composer. Row order is
-/// 复制 / 回复 / 举报 / [删除] / 取消.
-pub fn comment_menu_layout(layout: &Layout, own: bool) -> (Rect, Vec<Rect>) {
-    let s = layout.scale.max(0.75);
-    let content = layout.sidebar_content;
-    let count = if own { 5.0 } else { 4.0 };
-    let row_h = 44.0 * s;
-    let panel_h = count * row_h + 12.0 * s;
-    let bottom = (layout.comments_compose.top - 8.0 * s).max(content.top + panel_h);
-    let panel = Rect {
-        left: content.left + 10.0 * s,
-        right: content.right - 10.0 * s,
-        top: bottom - panel_h,
-        bottom,
-    };
-    let mut rows = Vec::with_capacity(count as usize);
-    for index in 0..count as usize {
-        let top = panel.top + 6.0 * s + index as f32 * row_h;
-        rows.push(Rect {
-            left: panel.left + 6.0 * s,
-            right: panel.right - 6.0 * s,
-            top,
-            bottom: top + row_h,
-        });
-    }
-    (panel, rows)
-}
-
-/// Close target for the full-window comment preview, in client pixels.
-pub fn comment_preview_close_rect(layout: &Layout) -> Rect {
-    let s = layout.scale.max(0.75);
-    Rect {
-        left: layout.width - 52.0 * s,
-        top: 14.0 * s,
-        right: layout.width - 18.0 * s,
-        bottom: 48.0 * s,
-    }
 }
 
 fn ellipsize(text: &str, max_chars: usize) -> String {
@@ -12789,14 +12385,13 @@ mod tests {
     }
 
     #[test]
-    fn comments_composer_and_danmaku_send_row_have_room() {
+    fn comments_header_and_danmaku_send_row_have_room() {
         for (width, height, external) in [(1000.0, 700.0, true), (1200.0, 800.0, false)] {
             let layout = Layout::new(width, height, 1.0, true, false, external);
-            assert!(layout.comments_compose.bottom <= layout.sidebar_content.bottom + 0.01);
-            assert!(layout.comments_compose.top > layout.comments_header.bottom);
-            assert!(layout.comments_input.right > layout.comments_input.left + 80.0);
-            assert!(layout.comments_attach.left > layout.comments_input.right);
-            assert!(layout.comments_send.left > layout.comments_attach.right);
+            assert!((layout.comments_header.height() - 56.0).abs() < 0.01);
+            assert!(layout.comments_latest.left > layout.comments_header.left);
+            assert!(layout.comments_hot.left > layout.comments_latest.right);
+            assert!(layout.comments_hot.right <= layout.comments_header.right - 8.0);
             assert!(layout.popup_time.right > layout.popup_time.left);
             assert!(layout.popup_text.right > layout.popup_text.left + 80.0);
             assert!(layout.popup_send.left > layout.popup_text.right);
