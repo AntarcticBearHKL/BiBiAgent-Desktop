@@ -67,7 +67,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "watch_clip",
             label: "分段切片",
-            description: "按间隔抽帧并固定填满 30 帧（6×5）；结束时间自动推导，只有片尾不足才截断。",
+            description: "独立查看任意视频：bvid + 间隔抽帧，固定填满 30 帧（6×5）；结束时间自动推导，只有片尾不足才截断。",
             timeout_s: 600,
         },
         AgentToolSpec {
@@ -227,30 +227,6 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 30,
         },
         AgentToolSpec {
-            name: "player_now",
-            label: "播放状态",
-            description: "读取当前绑定的播放窗口、视频和播放头。",
-            timeout_s: 15,
-        },
-        AgentToolSpec {
-            name: "cue_plan",
-            label: "时间轴打点",
-            description: "为绑定窗口预置说话、提问和跳过提议的时间点。",
-            timeout_s: 30,
-        },
-        AgentToolSpec {
-            name: "watch_bootstrap",
-            label: "开局礼包",
-            description: "一次返回视频信息、当前窗口字幕/弹幕和 30 帧拼图；一起看开始时先调用。",
-            timeout_s: 600,
-        },
-        AgentToolSpec {
-            name: "cue_clear",
-            label: "清除打点",
-            description: "清除绑定窗口的时间轴打点。",
-            timeout_s: 15,
-        },
-        AgentToolSpec {
             name: "my_followings",
             label: "我的关注",
             description: "关注了多少个 UP 主，并按页返回关注列表（每页 20 个）。",
@@ -378,13 +354,13 @@ pub fn tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "watch_clip",
-                "description": "看指定视频的一段：只给 start_s 和 interval_s。工具自动取满 30 帧（6×5 联系表），结束时间 = start_s + interval_s × 30；只有视频剩余长度不足时才截到片尾。不要再传 end_s，也不要请求少于 30 帧的片段。",
+                "description": "独立查看任意视频的一段：传 bvid + start_s + interval_s。工具自动取满 30 帧（6×5 联系表），结束时间 = start_s + interval_s × 30；只有视频剩余长度不足时才截到片尾。不需要先 open_video，也不依赖当前打开或正在播放的视频。不要再传 end_s，也不要请求少于 30 帧的片段。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "bvid": {
                             "type": "string",
-                            "description": "当前正在看的 bvid；省略时使用 open_video 打开的视频。"
+                            "description": "要看的视频 bvid；可以是任意视频，不需要和当前播放器或 open_video 相同。"
                         },
                         "start_s": {
                             "type": "integer",
@@ -401,7 +377,7 @@ pub fn tool_definitions() -> serde_json::Value {
                             "description": "这一段你最想确认什么，用一句话写下来。"
                         }
                     },
-                    "required": ["start_s"]
+                    "required": ["bvid", "start_s"]
                 }
             }
         },
@@ -471,7 +447,7 @@ pub fn chat_tool_definitions() -> serde_json::Value {
             let description = match name.as_str() {
                 "list_videos" => "读取一批首页推荐视频。用户也可以直接给 BV 号，不一定要用这个。",
                 "open_video" => "打开一个视频，读取完整信息：简介、UP、分区、时长、分P、合集、字幕概览和播放/弹幕/点赞/投币/收藏/评论/分享数据。评论请用 comments 工具。",
-                "watch_clip" => "看一个视频的某一段：只给 start_s 和 interval_s，固定填满 30 帧（6×5），结束时间自动推导；只有片尾不足 30 帧时才截断。",
+                "watch_clip" => "看任意视频的某一段：传 bvid + start_s + interval_s，固定填满 30 帧（6×5），结束时间自动推导；只有片尾不足 30 帧时才截断。独立工具，不依赖 open_video 或正在播放的视频。",
                 _ => continue,
             };
             function.insert(
@@ -1124,79 +1100,6 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "player_now",
-                "description": "读取一起看面板当前绑定的播放窗口：player_id、bvid、标题、当前播放头、总时长、是否暂停，以及已有打点。用户问“现在看到哪了”或准备预看/打点时先调用它。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "cue_plan",
-                "description": "为当前绑定的播放窗口追加时间轴打点。每看完一个时间窗口就立即调用一次，不要等整片看完；播放器到点由一起看面板触发。player_id 必须来自 player_now。kind=skip_offer 只弹确认卡，不会自动跳转。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "player_id": { "type": "string", "description": "当前播放窗口编号，来自 player_now。" },
-                        "mode": { "type": "string", "enum": ["append", "replace"], "description": "append 追加（默认），replace 替换该窗口的旧打点。" },
-                        "cues": {
-                            "type": "array",
-                            "maxItems": 100,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "at_s": { "type": "number", "minimum": 0, "description": "触发时间，秒。" },
-                                    "kind": { "type": "string", "enum": ["comment", "ask", "skip_offer", "highlight"] },
-                                    "text": { "type": "string", "description": "到点显示给用户的话。" },
-                                    "start_s": { "type": "number", "minimum": 0, "description": "skip_offer 的片段起点。" },
-                                    "end_s": { "type": "number", "minimum": 0, "description": "skip_offer 的片段终点。" },
-                                    "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
-                                },
-                                "required": ["at_s", "kind", "text"]
-                            }
-                        }
-                    },
-                    "required": ["player_id", "cues"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "watch_bootstrap",
-                "description": "一起看开局礼包：一次返回视频信息、当前时间窗口的字幕、弹幕和 30 帧拼图。开始一起看后第一步调用它，不要再逐个调用 player_now / open_video / subtitles / danmaku / watch_clip。拿到结果后直接 cue_plan。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "start_s": { "type": "integer", "minimum": 0, "description": "从哪一秒开始，省略时用当前播放头。" },
-                        "interval_s": { "type": "integer", "enum": [1, 5, 10, 20, 30, 60], "description": "抽帧间隔，默认 5 秒；固定取 30 帧。" },
-                        "focus": { "type": "string", "description": "这一窗口最想确认什么。" }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "cue_clear",
-                "description": "清除当前绑定窗口的全部时间轴打点。只有用户要求取消预看计划或重新打点时调用。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "player_id": { "type": "string", "description": "当前播放窗口编号。" }
-                    },
-                    "required": ["player_id"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "my_followings",
                 "description": "读取当前账号关注了多少个 UP 主，并按页返回关注列表。page 从 1 开始，每页 20 个。",
                 "parameters": {
@@ -1283,7 +1186,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
 - 只有用户明确要求点赞、投币、收藏、改收藏夹、关注或发私信时，才执行对应操作，不要替用户做决定。\n\
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
-- 一起看：开局第一件事只调用 watch_bootstrap，一次拿到视频信息、当前窗口字幕/弹幕和 30 帧拼图，不要再逐个调用 player_now / open_video / subtitles / danmaku / watch_clip。把计划用 cue_plan 写到同一个 player_id。必须边看边打点：每看完一个时间窗口就立即 cue_plan 提交该窗口，不要等整部视频看完再一次性输出。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
+- 与视频播放完全无关：不要读取、控制、打点或假设任何正在播放/打开的播放器窗口。watch_clip 是独立工具，直接传目标 bvid + start_s + interval_s，可以看任意视频。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 画报：用 make_poster。只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 必须同时有至少 1 张图和 1 段短视频（共 1–3 个，不要再加 text 块）。另外必须写 2–3 道旁敲侧击选择题（probe_questions），每题 2–4 个选项，全部是选择，用来判断用户喜欢看什么、供之后推荐；不要问视频内容细节，不要让用户输入文字。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。\n\
 - 用户要「每 10 秒关键词 / 关键字 / 记忆标签 / 匹配标签」时，用 video_keywords；interval_s 默认 10，直接把它返回的 JSON 给用户，不要改写，也不要再总结成表格。如果用户给了关注点（例如「有什么」「是什么」「适合谁」），原样放进 focus 数组，返回会按关注点分组。\n\
@@ -1303,7 +1206,7 @@ pub const SYSTEM_PROMPT: &str = "你是 O11A1「养鱼」栏目里的看片 agen
 工作流程：\n\
 1. 先获取推荐视频，从首页推荐里按标题、UP 主、时长和播放量挑一个最有意思的。不要随机挑，说明你为什么选它。\n\
 2. 打开视频，读取视频信息、完整简介和评论。看标题与内容是否一致、评论区在争什么；如果一眼就是标题党、广告或完全不感兴趣，可以直接给低分结束。\n\
-3. 决定继续看时，分段看。默认先用 1 秒间隔；只有确认是纯口播、动作慢或只需要看节奏时，才放宽到 5/10/20/30/60 秒。每次只传 start_s 和 interval_s，工具会固定取满 30 帧（6×5 联系表），结束时间自动推导；只有视频剩余长度不足 30 帧时才截到片尾，不要传 end_s，也不要主动要求半张图。先看开头，再根据兴趣看中段/高潮/结尾，最多看 4 段。\n\
+3. 决定继续看时，分段看。默认先用 1 秒间隔；只有确认是纯口播、动作慢或只需要看节奏时，才放宽到 5/10/20/30/60 秒。watch_clip 是独立工具：每次传目标 bvid + start_s + interval_s，不需要先打开视频，也不依赖当前播放器；工具会固定取满 30 帧（6×5 联系表），结束时间自动推导；只有视频剩余长度不足 30 帧时才截到片尾，不要传 end_s，也不要主动要求半张图。先看开头，再根据兴趣看中段/高潮/结尾，最多看 4 段。\n\
 4. 任何时候觉得够了，给出评分卡。把分数、看/不看、一句话结论、依据、标签和一句原话写清楚。\n\n\
 规则：\n\
 - 只依据实际获取到的材料判断，不编造剧情、数据或评论。\n\
@@ -1769,10 +1672,6 @@ mod tests {
             "dm_sessions",
             "dm_thread",
             "dm_send",
-            "player_now",
-            "watch_bootstrap",
-            "cue_plan",
-            "cue_clear",
             "my_followings",
             "collect",
             "follow",
@@ -1786,11 +1685,40 @@ mod tests {
             assert!(chat.iter().any(|item| item == name), "chat schema misses {name}");
             assert!(!watch.iter().any(|item| item == name), "watch schema gained {name}");
         }
-        for removed in ["rate_video", "my_bilibili", "compare_videos", "open_up"] {
+        for removed in [
+            "rate_video",
+            "my_bilibili",
+            "compare_videos",
+            "open_up",
+            "player_now",
+            "watch_bootstrap",
+            "cue_plan",
+            "cue_clear",
+        ] {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
+        let clip = chat_tool_definitions()
+            .as_array()
+            .and_then(|items| {
+                items.iter().find(|tool| {
+                    tool.get("function")
+                        .and_then(|value| value.get("name"))
+                        .and_then(|value| value.as_str())
+                        == Some("watch_clip")
+                })
+            })
+            .cloned()
+            .expect("watch_clip schema");
+        let required = clip
+            .get("function")
+            .and_then(|value| value.get("parameters"))
+            .and_then(|value| value.get("required"))
+            .and_then(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert!(required.iter().any(|value| value.as_str() == Some("bvid")));
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 43);
+        assert_eq!(chat.len(), 39);
         assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("make_poster"), "生成画报");
         assert_eq!(tool_label("knowledge_add"), "新增知识");

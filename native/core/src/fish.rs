@@ -1410,6 +1410,9 @@ struct AgentClipRecord {
 struct AgentRunState {
     opened: Option<OpenedVideo>,
     movie: Option<MovieSource>,
+    /// BVID the cached full movie belongs to. `watch_clip` is an independent
+    /// tool, so switching its target must never reuse another video's file.
+    movie_bvid: String,
     work_dir: PathBuf,
     clip_count: usize,
     clips: Vec<AgentClipRecord>,
@@ -2038,25 +2041,6 @@ impl FishEngine {
             .map_err(|_| anyhow!("打点状态锁被污染"))?;
         cues.retain(|cue| cue.player_id != player_id.trim());
         Ok(())
-    }
-
-    fn watch_context_text(&self) -> Option<String> {
-        let binding = self.watch_binding()?;
-        let total = if binding.duration_ms > 0 {
-            mmss(binding.duration_ms / 1000)
-        } else {
-            "--:--".to_string()
-        };
-        Some(format!(
-            "【一起看上下文】\n播放窗口: player_id={}；视频: {}《{}》；当前 {:02}:{:02} / {}；{}\n规则：预看可直接用这个 bvid 调用 subtitles / danmaku / watch_clip；所有打点必须调用 cue_plan 并带 player_id；skip_offer 只提案，等用户点确认，绝不能直接控制播放器。",
-            binding.player_id,
-            binding.bvid,
-            binding.title,
-            binding.position_ms / 60_000,
-            (binding.position_ms / 1_000) % 60,
-            total,
-            if binding.paused { "已暂停" } else { "播放中" },
-        ))
     }
 
     fn clear_agent_images(&self) {
@@ -2806,6 +2790,7 @@ impl FishEngine {
                 tools: AgentRunState {
                     opened: None,
                     movie: None,
+                    movie_bvid: String::new(),
                     work_dir: work_dir.clone(),
                     clip_count: 0,
                     clips: Vec::new(),
@@ -2831,13 +2816,9 @@ impl FishEngine {
         };
         drop(guard);
 
-        let wire_text = match self.watch_context_text() {
-            Some(context) => format!("{context}\n\n用户：{text}"),
-            None => text.clone(),
-        };
         chat.messages.push(serde_json::json!({
             "role": "user",
-            "content": wire_text,
+            "content": text,
         }));
         self.agent_push(AgentStepView {
             id: self.agent_next_id("msg"),
@@ -3024,6 +3005,7 @@ impl FishEngine {
             tools: AgentRunState {
                 opened: saved.opened,
                 movie: None,
+                movie_bvid: String::new(),
                 work_dir: work_dir.clone(),
                 clip_count: 0,
                 clips: Vec::new(),
@@ -4460,6 +4442,7 @@ impl FishEngine {
         let mut state = AgentRunState {
             opened: None,
             movie: None,
+            movie_bvid: String::new(),
             work_dir,
             clip_count: 0,
             clips: Vec::new(),
@@ -6265,6 +6248,7 @@ impl FishEngine {
         let mut state = AgentRunState {
             opened: None,
             movie: None,
+            movie_bvid: String::new(),
             work_dir: work_dir.clone(),
             clip_count: 0,
             clips: Vec::new(),
@@ -7021,6 +7005,7 @@ impl FishEngine {
             // clips and scores from the previous video never leak into this one.
             state.opened = None;
             state.movie = None;
+            state.movie_bvid.clear();
             state.clip_count = 0;
             state.clips.clear();
             state.rate = None;
@@ -7658,31 +7643,42 @@ impl FishEngine {
         state: &mut AgentRunState,
         args: &serde_json::Value,
     ) -> Result<AgentToolOutcome> {
-        let (opened_bvid, opened_cid, opened_duration_s, opened_cues) = match state.opened.as_ref() {
-            Some(opened) => (
-                opened.bvid.clone(),
-                opened.cid,
-                opened.duration_s,
-                opened.cues.clone(),
-            ),
-            None => bail!("先调用 open_video 选择视频，再调用 watch_clip"),
-        };
         let bvid = args
             .get("bvid")
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .trim()
             .to_string();
-        if !bvid.is_empty() && bvid != opened_bvid {
-            bail!("watch_clip 只能看当前打开的 {opened_bvid}，不能看 {bvid}");
+        if bvid.is_empty() {
+            bail!("watch_clip 需要 bvid；它是独立工具，可以直接看任意视频，不依赖当前打开或正在播放的视频");
         }
+        // The target video owns this clip. An `open_video` context is only a
+        // cache when it happens to be the same BVID; any other target gets its
+        // own metadata and must never inherit the opened video's cid/cues.
+        let (cid, duration_s, cues) = match state
+            .opened
+            .as_ref()
+            .filter(|opened| opened.bvid == bvid)
+        {
+            Some(opened) => (
+                opened.cid,
+                opened.duration_s,
+                if state.chat { Vec::new() } else { opened.cues.clone() },
+            ),
+            None => {
+                let meta = runtime()
+                    .block_on(session.fish_meta(&bvid))
+                    .with_context(|| format!("watch_clip 读取视频信息失败：{bvid}"))?;
+                (meta.cid, meta.duration_s, Vec::new())
+            }
+        };
         let start_s = args
             .get("start_s")
             .and_then(|value| value.as_u64().or_else(|| value.as_f64().map(|f| f.max(0.0) as u64)))
             .unwrap_or(0);
-        let duration_s = opened_duration_s.max(1);
+        let duration_s = duration_s.max(1);
         if start_s >= duration_s {
-            bail!("start_s 超出视频时长 {}", mmss(opened_duration_s));
+            bail!("start_s 超出视频时长 {}", mmss(duration_s));
         }
         let interval_s = args
             .get("interval_s")
@@ -7709,7 +7705,7 @@ impl FishEngine {
             bail!("这段视频没有可看的画面");
         }
 
-        let clip_cues = if state.chat { Vec::new() } else { opened_cues };
+        let clip_cues = cues;
         let clip_dir = state
             .work_dir
             .join(format!("clip-{:02}", state.clip_count + 1));
@@ -7720,7 +7716,7 @@ impl FishEngine {
             mmss(start_s),
             mmss(end_s)
         ));
-        match runtime().block_on(lab::remote_source(session, &opened_bvid, opened_cid)) {
+        match runtime().block_on(lab::remote_source(session, &bvid, cid)) {
             Ok(source) => match lab::build_range_sheets_url(
                 &watch,
                 &source,
@@ -7738,7 +7734,7 @@ impl FishEngine {
                     });
                     match runtime().block_on(agent_tools::clip_from_sheets(
                         session,
-                        opened_cid,
+                        cid,
                         start_s,
                         end_s,
                         &clip_cues,
@@ -7747,41 +7743,45 @@ impl FishEngine {
                     )) {
                         Ok(data) => clip = Some(data),
                         Err(err) => crate::debug_log(&format!(
-                            "fish agent remote clip post bvid={opened_bvid} failed: {err:#}"
+                            "fish agent remote clip post bvid={bvid} failed: {err:#}"
                         )),
                     }
                 }
                 Err(err) => crate::debug_log(&format!(
-                    "fish agent remote clip bvid={opened_bvid} start={start_s} failed: {err:#}"
+                    "fish agent remote clip bvid={bvid} start={start_s} failed: {err:#}"
                 )),
             },
             Err(err) => crate::debug_log(&format!(
-                "fish agent remote source bvid={opened_bvid} failed: {err:#}"
+                "fish agent remote source bvid={bvid} failed: {err:#}"
             )),
         }
         if clip.is_none() {
             // Fallback for a CDN/ffmpeg combination that refuses ranged reads:
-            // download the whole 720P movie once, then cut locally.
+            // download the whole 720P movie once, then cut locally. The cache
+            // is keyed by target BVID so an independent clip never reuses a
+            // different video's movie.
             self.progress_note("远端切片失败，下载整片后重试…".to_string());
-            if state.movie.is_none() {
-                let movie_dir = state.work_dir.join("video");
+            if state.movie.is_none() || state.movie_bvid != bvid {
+                state.movie = None;
+                let movie_dir = state.work_dir.join(format!("video-{bvid}"));
                 let movie = runtime().block_on(lab::download_movie(
                     &watch,
                     session,
-                    &opened_bvid,
-                    opened_cid,
+                    &bvid,
+                    cid,
                     &movie_dir,
                     None,
                     self.cancel_current.clone(),
                 ))?;
                 state.network_bytes = state.network_bytes.saturating_add(movie.bytes);
                 state.movie = Some(movie);
+                state.movie_bvid = bvid.clone();
             }
             clip = Some(runtime().block_on(agent_tools::build_clip(
                 &watch,
                 session,
                 state.movie.as_ref().expect("movie cached"),
-                opened_cid,
+                cid,
                 &clip_dir,
                 start_s,
                 end_s,
@@ -7838,7 +7838,7 @@ impl FishEngine {
             format!("{trim_note}；{image_note}")
         };
         let mut output = serde_json::json!({
-            "bvid": opened_bvid,
+            "bvid": bvid,
             "start_s": clip.start_s,
             "end_s": clip.end_s,
             "requested_span_s": requested_span,
@@ -9492,6 +9492,7 @@ impl FishEngine {
             session,
             state,
             &serde_json::json!({
+                "bvid": binding.bvid,
                 "start_s": start_s,
                 "interval_s": interval_s,
                 "focus": if focus.is_empty() { "一起看开局窗口" } else { focus },
@@ -12154,7 +12155,7 @@ fn ranking_prompt(
 }
 
 const ACTIVE_AGENT_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent，只分析用户给的一个 BV。\
-你有工具，自己决定先看什么、看多少：open_video 读视频信息和字幕概览，subtitles/danmaku 按时间窗读字幕和弹幕，comments 读评论，video_peaks 找弹幕高能段，search_in_video 在字幕/弹幕/评论里搜关键词，watch_clip 抽帧看纯画面段落。\
+你有工具，自己决定先看什么、看多少：open_video 读视频信息和字幕概览，subtitles/danmaku 按时间窗读字幕和弹幕，comments 读评论，video_peaks 找弹幕高能段，search_in_video 在字幕/弹幕/评论里搜关键词，watch_clip 是独立工具：直接传任意 bvid 抽帧看纯画面段落，不需要也不依赖当前打开/播放的视频。\
 先用 open_video 打开视频，再根据材料决定下一步；不要假设一定有字幕或弹幕。\
 材料足够时，按讲解逻辑单元分段，每段给时间范围、核心内容、0-10 分和理由；时间段可以不连续，跳过寒暄、广告、重复和空镜。尽量覆盖整支视频。\
 不要给整支视频一个总分；用知识性、乐趣、信息密度、实用性、可信度五个维度分别打 0-10 分，再把 dimensions 和 verdict 一起提交。\
@@ -13801,6 +13802,7 @@ mod tests {
             tools: AgentRunState {
                 opened: None,
                 movie: None,
+                movie_bvid: String::new(),
                 work_dir: work_dir.clone(),
                 clip_count: 0,
                 clips: Vec::new(),

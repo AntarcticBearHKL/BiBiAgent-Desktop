@@ -3,7 +3,7 @@
 更新：2026-12-14
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.169\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.170\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.170 Agent 与视频播放彻底解绑，watch_clip 独立**：
+  - 普通对话不再注入「一起看上下文」，不再携带当前 `player_id`、播放视频、播放头或打点规则；Agent 与播放器是两套完全独立的系统。
+  - Agent 界面删除「一起看」tab 与 `WatchCompanion`；聊天工具表删除 `player_now`、`watch_bootstrap`、`cue_plan`、`cue_clear`，提示词删除一起看规则。
+  - `watch_clip` 改为独立工具：必须传目标 `bvid`，可看任意视频；不再要求先 `open_video`，也不再拒绝与当前打开 / 播放视频不同的 BVID。目标视频通过 `fish_meta` 单独解析 cid / 时长。
+  - 整片下载缓存按目标 BVID 分开（`movie_bvid` + `video-<bvid>` 目录），切视频不会复用上一部的整片文件或字幕上下文。
 - **0.9.169 评论区去掉独立背景并占满车道**：
   - 删除评论区自己的纯黑 / 纯白背景填充，评论内容直接铺在侧栏车道背景上，浅色主题不再出现一块单独的白色面板。
   - 新增 `Layout::comments_area`：从车道左缘到右缘、从 tab 下方到窗口底部；头部、排序 dock、行宽、图片流、分隔线和「加载更多回复」按钮全部改用这个区域，左右各只保留 14px 文字内边距。
@@ -976,8 +981,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.169.exe`（228,216,151 字节，SHA-256 `4F3FEB1E10D6E3889845CC7054CB2158A9D2E1271EBAD496291BED6A358E4087`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.169/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/O11A1 Setup 0.9.170.exe`（228,179,215 字节，SHA-256 `07B433E226D4A5AD1286CB5DF16547013520C9B8016A8A79FA7EC25F52A08E7C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.170/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.170 验证：Agent 对话不再注入一起看上下文；聊天工具表移除 `player_now` / `watch_bootstrap` / `cue_plan` / `cue_clear`；`watch_clip` schema 必填 `bvid`，实现不再要求或比对当前打开的视频，独立目标用 `fish_meta` 解析 cid / 时长，整片缓存按 BVID 隔离；`o11a1-core` 300 项测试、TypeScript typecheck 和 renderer 构建通过。
 - 0.9.169 实测（native QA，1920×1080 全屏 360px 侧栏，深色 / 浅色）：评论背景与侧栏车道完全一致，浅色下没有独立白色面板；头部与列表从车道左缘铺到右缘，列表一直延伸到窗口底部；头像、136px 图片、位置 / 点赞 / 回复 / 时间、最新 / 最热排序均正常。
 - 0.9.168 实测（native QA，1920×1080 全屏 360px 侧栏）：头部「评论」+ 最新 / 最热，最热选中加粗；首条 38px 圆头像、名称、IP / 27 赞 / 6 回复 / 1m 时间、16.5px 正文；点击展开 1 条内联回复并出现「加载更多回复」，点击后请求第 1 页拉回 6 条、全部展开且按钮消失；点头像行展开 / 收起、切换最新排序重载列表均正常；无输入条、点赞/踩、更多菜单。
 - 0.9.167 实测（native QA，窗口 1180×720 + 右侧 360px 评论区）：头部为「热门评论 25 + 排序图标/热门」；行内 12dp 内边距、36px 头像、蓝色昵称、等级/UP 标识、时间 IP、14px 正文、「回复」左侧、「赞 27 / 踩」右侧、楼中楼灰盒在操作行下方；头像与表情在加载完成后正常显示，加载前显示 token 文本。
