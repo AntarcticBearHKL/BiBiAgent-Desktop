@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.179\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.180\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,10 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.180 汇总应用全部变更并重新打包**：
+  - 合并共享仓库中 0.9.179 之后播放器端的全部改动，统一构建 renderer / sidecar engine / native player，解决测试期间免安装目录 `runtime\o11a1-engine.exe` 被单独构建的 `native_player.exe` 覆盖导致的引擎通信冲突（主界面停留在启动引擎、播放器自动打开默认视频）。
+  - 播放器侧新增：评论回复每次加载 5 条；性能页移入设置并移除工具栏按钮；单 P 视频隐藏分 P 标签与工具栏按钮；倍速滚轮并入精准定位面板底行；赛博松树按钮移到设置旁边；工具栏新增 AI 区域与独立侧栏占位。
+  - 保留 0.9.179 的预取 / 左键替换表示统一、悬停热通道、普通预取并发 2、视口预热 6 张卡和 180 秒解析缓存。
 - **0.9.179 修复预取与左键替换画质不一致，预热真正命中**：
   - 根因：首页/悬停预取通过 `prefetch_media` 套用了 `player_state` 的画质 / 编码 / 音轨偏好（如 HEVC），但左键 `player.replace` 没有套用而走自动编码（AV1），两者缓存 key 不同；4K 视频预热完成后点击仍冷启动，实测约 1.8s。
   - 统一 `fill_saved_stream_prefs` / `apply_saved_stream_prefs`：`Player::open`、`player.replace`、`prefetch_media` 三处使用完全相同的流选择；实测 4K HEVC 预取完成后左键替换到起播约 121ms（解析 0ms、会话 44ms、音频等待 32ms）。
@@ -1024,6 +1028,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.180.exe`（228,289,775 字节，SHA-256 `DD1FC9FFD9B37920C130FD9D5E0D12F9DDFF3B9D8EA4F32245792D56AE396581`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.180/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步；`resources/runtime/o11a1-engine.exe` 为 26,253,824 字节 sidecar（SHA-256 `12BB1BA01614A6C365B8D41BAA36661644E1260B36ACCA67C1EE24CCE3BFD31A`），已恢复为可响应 `O11A1-ENGINE READY` / `player.open` RPC 的引擎。
+- 0.9.180 验证：`native_player` 122 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过；打包后的免安装版隔离 profile 冒烟返回 `version=0.9.180`、`engineStatus.ready=true`；安装包与 `release/win-unpacked` 引擎二进制一致。
 - 产物：`release/O11A1 Setup 0.9.179.exe`（228,095,506 字节，SHA-256 `08E02F0C06D4959A0622FE48E7890348376CD5EF106AA3F4919109F8B8559155`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.179/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.179 验证：隔离 `O11A1_HOME` 冷缓存实测 4K HEVC 预取完成后 `player.replace` 起播 121ms；未预热冷打开剩余耗时拆解：解析 0–500ms、CDN 探测+首块 ~0.8–1.4s、会话/解码/音频 ~50–200ms、新窗口创建 ~200–230ms；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
