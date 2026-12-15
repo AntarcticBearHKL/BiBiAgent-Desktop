@@ -857,10 +857,11 @@ impl Layout {
         let bar_sep_w = s;
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
-        // Compact row: loop, precision, speed | mute, danmaku, clip | info,
-        // related, comments [, series] | settings. No performance button, play
-        // cell (spacebar), clock column or volume slider. Single-part videos
-        // drop the 选集 cell and the row tightens around the remaining cells.
+        // Compact row: loop, precision, speed | mute, danmaku | info,
+        // related, comments [, series] | 赛博松树, settings. No performance
+        // button, play cell (spacebar), clock column or volume slider.
+        // Single-part videos drop the 选集 cell and the row tightens around
+        // the remaining cells.
         let visible_buttons = if has_episodes { 10usize } else { 9usize };
         let bar_content_w = bar_cell * (1.0 + visible_buttons as f32)
             + bar_gap * (visible_buttons as f32 - 3.0)
@@ -890,7 +891,20 @@ impl Layout {
         let mut toolbar_buttons = [Rect::default(); 10];
         let mut x = loop_btn.right + bar_gap;
         let last_before_settings = if has_episodes { TB_SERIES } else { TB_COMMENTS };
-        for index in 0..10 {
+        // 赛博松树 sits in the settings group, directly before 设置.
+        let order = [
+            TB_PRECISION,
+            TB_SPEED,
+            TB_MUTE,
+            TB_DANMAKU,
+            TB_INFO,
+            TB_RELATED,
+            TB_COMMENTS,
+            TB_SERIES,
+            TB_CLIP,
+            TB_SETTINGS,
+        ];
+        for &index in &order {
             if index == TB_SERIES && !has_episodes {
                 continue;
             }
@@ -901,7 +915,7 @@ impl Layout {
                 bottom: row_top + bar_cell,
             };
             let gap = match index {
-                TB_SPEED | TB_CLIP => bar_sep,
+                TB_SPEED | TB_DANMAKU => bar_sep,
                 _ if index == last_before_settings => bar_sep,
                 _ => bar_gap,
             };
@@ -920,9 +934,9 @@ impl Layout {
             bottom: divider1.bottom,
         };
         let divider3 = Rect {
-            left: toolbar_buttons[TB_CLIP].right + bar_sep_pad,
+            left: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad,
             top: divider1.top,
-            right: toolbar_buttons[TB_CLIP].right + bar_sep_pad + bar_sep_w,
+            right: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad + bar_sep_w,
             bottom: divider1.bottom,
         };
         let menu_row_h = 34.0 * s;
@@ -12568,16 +12582,22 @@ mod tests {
         assert!((layout.panel.width() - 539.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
         assert_eq!(layout.toolbar_buttons.len(), 10);
-        // Cell order: precision, speed | mute, danmaku, 赛博松树
-        // | info, related, comments, series | settings. Play, performance and
-        // the clock column are gone.
-        for pair in layout.toolbar_buttons.windows(2) {
+        // Cell order: precision, speed | mute, danmaku
+        // | info, related, comments, series | 赛博松树, settings. Play,
+        // performance and the clock column are gone.
+        let mut cells = layout.toolbar_buttons.to_vec();
+        cells.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
+        for pair in cells.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
+        assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.toolbar_buttons[TB_INFO].left);
+        assert!(layout.toolbar_buttons[TB_SERIES].right <= layout.toolbar_buttons[TB_CLIP].left);
+        assert!(layout.toolbar_buttons[TB_CLIP].right <= layout.toolbar_buttons[TB_SETTINGS].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
-        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_SETTINGS].left);
-        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_CLIP].right);
+        assert!(layout.divider2.left >= layout.toolbar_buttons[TB_SERIES].right);
+        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_CLIP].left);
+        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
         assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!((layout.precision.width() - 760.0).abs() < 0.01);
         assert!((layout.precision.height() - 170.0).abs() < 0.01);
@@ -12664,6 +12684,7 @@ mod tests {
                 .copied()
                 .filter(|rect| rect.width() > 0.0),
         );
+        cells.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
         assert_eq!(cells.len(), 10);
         for pair in cells.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
@@ -12671,10 +12692,13 @@ mod tests {
         assert!((cells[0].width() - 36.0).abs() < 0.01);
         assert!((cells.last().unwrap().right - (layout.panel.right - 12.0)).abs() < 0.01);
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
+        assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.toolbar_buttons[TB_INFO].left);
+        assert!(layout.toolbar_buttons[TB_COMMENTS].right <= layout.toolbar_buttons[TB_CLIP].left);
+        assert!(layout.toolbar_buttons[TB_CLIP].right <= layout.toolbar_buttons[TB_SETTINGS].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
         assert!(layout.divider2.left >= layout.toolbar_buttons[TB_COMMENTS].right);
-        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_SETTINGS].left);
-        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_CLIP].right);
+        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_CLIP].left);
+        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
         assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
     }
 }
