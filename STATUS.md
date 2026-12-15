@@ -1005,9 +1005,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.175.exe`（待构建）。
+- 产物：`release/O11A1 Setup 0.9.175.exe`（228,249,202 字节，SHA-256 `7C27BD8426C96609F17EF595018721551F2C78F42ED1D74C4462A50909F930EC`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.175/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.175 验证：`o11a1-core` 301 项测试通过（新增推荐组 / 点开 / 观看时长同步与口味存储测试），TypeScript typecheck 通过；聊天工具表 41 项（新增 `recommend_videos` / `analyze_taste`），对话推荐卡、推荐统计面板与口味分析按钮已接入。
+- 0.9.175 验证：`o11a1-core` 301 项测试通过（新增推荐组 / 点开 / 观看时长同步与口味存储测试），TypeScript typecheck 通过；聊天工具表 41 项（新增 `recommend_videos` / `analyze_taste`），对话推荐卡、推荐统计面板与口味分析按钮已接入；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回空记录结构 `{groups:[], summary:{...}, taste:null}`。
 - 0.9.174 验证：隔离 `O11A1_HOME` 冷缓存实测 1080p 新窗 1.65–1.72s、无 cid 悬停预热后解析 0ms / 点击到起播 1.25–1.46s、4K HEVC 冷缓存续播 2.99–3.59s、连接池预热后的替换打开 1.06s；音频在首帧前就绪；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
 - 0.9.173 验证：`o11a1-core` 300 项测试通过（覆盖对话 `model_ms` 持久化与恢复）；标题栏本对话用量显示用时 / token / 费用，对话列表每项显示用时并在顶部汇总合计；TypeScript typecheck 通过。
 - 0.9.172 验证（native QA，评论 3 条，侧栏）：修复前 `ui_draw_us≈40,000`，修复后 `ui_draw_us≈1,800`，60/120Hz 视频、弹幕和面板恢复正常；`native_player` 120 项测试、TypeScript 检查通过。
