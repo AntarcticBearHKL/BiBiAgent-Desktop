@@ -1915,10 +1915,9 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             }))
         }
         "knowledge.list" => {
-            // 0.9.124 stored raw feedback reports here. The knowledge page is
-            // fact-only now; drop those legacy rows the first time it opens.
-            let _ = o11a1::knowledge::remove_prefix("画报反馈 · ");
-            rv(o11a1::knowledge::list().map_err(e)?)
+            let scope = o11a1::knowledge::KnowledgeScope::parse(&text(&params, "scope"))
+                .ok_or_else(|| "knowledge.list 需要 scope：profile 或 video".to_string())?;
+            rv(o11a1::knowledge::list(scope).map_err(e)?)
         }
         "fish.agent.chats" => {
             let engine = fish_engine(app).await?;
@@ -2042,19 +2041,9 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 _ => "一般",
             };
             let mut warnings = Vec::new();
-            // 0.9.124 wrote a raw feedback report under this prefix. The
-            // knowledge base is now fact-only; drop the old report when the
-            // user saves a new evaluation.
-            let report_prefix = format!(
-                "画报反馈 · {}",
-                if poster.bvid.trim().is_empty() {
-                    poster.id.as_str()
-                } else {
-                    poster.bvid.trim()
-                }
-            );
-            let _ = o11a1::knowledge::remove_prefix(&report_prefix);
             let mut facts: Vec<o11a1::fish::KnowledgeFact> = Vec::new();
+            let mut profile_fact_count = 0usize;
+            let mut video_fact_count = 0usize;
             if let Ok(engine) = fish_engine(app).await {
                 // Topic tags move likes/dislikes; the finer reason tags and
                 // comment go through the note + extracted facts so a later
@@ -2122,13 +2111,35 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .await
                 {
                     Ok(Ok(extracted)) => {
-                        facts = extracted;
-                        let prefix = format!("画报知识 · {} · ", poster.id);
-                        let _ = o11a1::knowledge::remove_prefix(&prefix);
-                        for (index, fact) in facts.iter().enumerate() {
-                            let key = format!("{prefix}{:02}", index + 1);
+                        profile_fact_count = extracted.profile.len();
+                        video_fact_count = extracted.video.len();
+                        // Remove this poster's previous facts from both the
+                        // pre-split key space and the new scoped key spaces so
+                        // re-evaluating a poster never leaves stale duplicates.
+                        let old_prefix = format!("画报知识 · {} · ", poster.id);
+                        let _ = o11a1::knowledge::remove_prefix(
+                            o11a1::knowledge::KnowledgeScope::Profile,
+                            &old_prefix,
+                        );
+                        let _ = o11a1::knowledge::remove_prefix(
+                            o11a1::knowledge::KnowledgeScope::Video,
+                            &old_prefix,
+                        );
+                        let profile_prefix = format!("用户画像 · {} · ", poster.id);
+                        let _ = o11a1::knowledge::remove_prefix(
+                            o11a1::knowledge::KnowledgeScope::Profile,
+                            &profile_prefix,
+                        );
+                        let video_prefix = format!("视频知识 · {} · ", poster.id);
+                        let _ = o11a1::knowledge::remove_prefix(
+                            o11a1::knowledge::KnowledgeScope::Video,
+                            &video_prefix,
+                        );
+                        for (index, fact) in extracted.profile.iter().enumerate() {
+                            let key = format!("{profile_prefix}{:02}", index + 1);
                             let value = json!({
                                 "type": "fact",
+                                "scope": "profile",
                                 "title": fact.title,
                                 "fact": fact.fact,
                                 "note": fact.note,
@@ -2137,10 +2148,37 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                                 "bvid": poster.bvid,
                                 "updated_at": feedback.updated_at,
                             });
-                            if let Err(error) = o11a1::knowledge::upsert(&key, value) {
-                                warnings.push(format!("知识写入失败：{error:#}"));
+                            if let Err(error) = o11a1::knowledge::upsert(
+                                o11a1::knowledge::KnowledgeScope::Profile,
+                                &key,
+                                value,
+                            ) {
+                                warnings.push(format!("用户画像知识写入失败：{error:#}"));
                             }
                         }
+                        for (index, fact) in extracted.video.iter().enumerate() {
+                            let key = format!("{video_prefix}{:02}", index + 1);
+                            let value = json!({
+                                "type": "fact",
+                                "scope": "video",
+                                "title": fact.title,
+                                "fact": fact.fact,
+                                "note": fact.note,
+                                "source": "画报评价",
+                                "poster_title": poster.title,
+                                "bvid": poster.bvid,
+                                "updated_at": feedback.updated_at,
+                            });
+                            if let Err(error) = o11a1::knowledge::upsert(
+                                o11a1::knowledge::KnowledgeScope::Video,
+                                &key,
+                                value,
+                            ) {
+                                warnings.push(format!("视频知识写入失败：{error:#}"));
+                            }
+                        }
+                        facts.extend(extracted.profile);
+                        facts.extend(extracted.video);
                     }
                     Ok(Err(error)) => warnings.push(format!("知识提取失败：{error:#}")),
                     Err(_) => warnings.push("知识提取超时，评价已保存".to_string()),
@@ -2149,7 +2187,13 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 warnings.push("口味记忆暂未写入".to_string());
                 warnings.push("知识提取暂不可用".to_string());
             }
-            Ok(json!({ "feedback": feedback, "facts": facts, "warnings": warnings }))
+            Ok(json!({
+                "feedback": feedback,
+                "facts": facts,
+                "profile_fact_count": profile_fact_count,
+                "video_fact_count": video_fact_count,
+                "warnings": warnings,
+            }))
         }
         "poster.prefer" => {
             let id = text(&params, "id");

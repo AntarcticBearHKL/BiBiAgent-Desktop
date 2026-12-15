@@ -1140,13 +1140,122 @@ pub struct KnowledgeExtractionInput {
     pub comment: String,
 }
 
-/// One fact extracted for 知识库. `title` is the card heading, `fact` the
-/// standalone statement, `note` the evidence / explanation.
+/// One fact extracted for knowledge bases. `title` is the card heading,
+/// `fact` the standalone statement, `note` the evidence / explanation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KnowledgeFact {
     pub title: String,
     pub fact: String,
     pub note: String,
+}
+
+/// Facts extracted from one poster evaluation, already separated into the two
+/// knowledge bases: `profile` is user preference knowledge, `video` is
+/// reusable video-content knowledge.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct KnowledgeFacts {
+    #[serde(default)]
+    pub profile: Vec<KnowledgeFact>,
+    #[serde(default)]
+    pub video: Vec<KnowledgeFact>,
+}
+
+impl KnowledgeFacts {
+    pub fn is_empty(&self) -> bool {
+        self.profile.is_empty() && self.video.is_empty()
+    }
+
+    pub fn total(&self) -> usize {
+        self.profile.len() + self.video.len()
+    }
+}
+
+fn parse_extracted_knowledge(value: &serde_json::Value) -> Result<KnowledgeFacts> {
+    let mut seen = HashSet::new();
+    let mut facts = KnowledgeFacts {
+        profile: parse_knowledge_fact_array(value.get("profile"), 4, &mut seen),
+        video: parse_knowledge_fact_array(value.get("video"), 6, &mut seen),
+    };
+    // Older extraction prompts returned one mixed `facts` array. Keep that
+    // shape usable and classify each fact into the right knowledge base.
+    if facts.is_empty() {
+        if let Some(items) = value.get("facts").and_then(|facts| facts.as_array()) {
+            for item in items {
+                let Some(fact) = knowledge_fact_from_json(item) else {
+                    continue;
+                };
+                if !seen.insert(fact.fact.clone()) {
+                    continue;
+                }
+                if crate::knowledge::looks_like_profile_text(&fact.title, &fact.fact) {
+                    if facts.profile.len() < 4 {
+                        facts.profile.push(fact);
+                    }
+                } else if facts.video.len() < 6 {
+                    facts.video.push(fact);
+                }
+            }
+        }
+    }
+    if facts.is_empty() {
+        bail!("模型没有提取出可用的事实知识");
+    }
+    Ok(facts)
+}
+
+fn parse_knowledge_fact_array(
+    items: Option<&serde_json::Value>,
+    limit: usize,
+    seen: &mut HashSet<String>,
+) -> Vec<KnowledgeFact> {
+    let mut facts = Vec::new();
+    let Some(items) = items.and_then(|value| value.as_array()) else {
+        return facts;
+    };
+    for item in items {
+        let Some(fact) = knowledge_fact_from_json(item) else {
+            continue;
+        };
+        if !seen.insert(fact.fact.clone()) {
+            continue;
+        }
+        facts.push(fact);
+        if facts.len() >= limit {
+            break;
+        }
+    }
+    facts
+}
+
+fn knowledge_fact_from_json(item: &serde_json::Value) -> Option<KnowledgeFact> {
+    let fact = item
+        .get("fact")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .trim();
+    if fact.is_empty() {
+        return None;
+    }
+    let fact = clip(fact, 140);
+    let title = item
+        .get("title")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .trim();
+    let note = item
+        .get("note")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .trim();
+    Some(KnowledgeFact {
+        title: if title.is_empty() {
+            clip(&fact, 24)
+        } else {
+            clip(title, 40)
+        },
+        fact,
+        note: clip(note, 200),
+    })
 }
 
 /// One manual tool invocation, as the 养鱼 工具台 renders it.
@@ -7302,9 +7411,36 @@ impl FishEngine {
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
             "make_poster" => self.tool_make_poster(session, state, &args),
             "video_keywords" => self.tool_video_keywords(config, session, state, &args),
-            "knowledge_add" => self.tool_knowledge_add(&args),
-            "knowledge_update" => self.tool_knowledge_update(&args),
-            "knowledge_delete" => self.tool_knowledge_delete(&args),
+            "profile_knowledge_add" => self.tool_knowledge_add(
+                crate::knowledge::KnowledgeScope::Profile,
+                "profile_knowledge_add",
+                &args,
+            ),
+            "profile_knowledge_update" => self.tool_knowledge_update(
+                crate::knowledge::KnowledgeScope::Profile,
+                "profile_knowledge_update",
+                &args,
+            ),
+            "profile_knowledge_delete" => self.tool_knowledge_delete(
+                crate::knowledge::KnowledgeScope::Profile,
+                "profile_knowledge_delete",
+                &args,
+            ),
+            "video_knowledge_add" => self.tool_knowledge_add(
+                crate::knowledge::KnowledgeScope::Video,
+                "video_knowledge_add",
+                &args,
+            ),
+            "video_knowledge_update" => self.tool_knowledge_update(
+                crate::knowledge::KnowledgeScope::Video,
+                "video_knowledge_update",
+                &args,
+            ),
+            "video_knowledge_delete" => self.tool_knowledge_delete(
+                crate::knowledge::KnowledgeScope::Video,
+                "video_knowledge_delete",
+                &args,
+            ),
             "workspace_list" => self.tool_workspace_list(&args),
             "workspace_read" => self.tool_workspace_read(&args),
             "workspace_write" => self.tool_workspace_write(&args),
@@ -7815,7 +7951,12 @@ impl FishEngine {
         ))
     }
 
-    fn tool_knowledge_add(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+    fn tool_knowledge_add(
+        &self,
+        scope: crate::knowledge::KnowledgeScope,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
         let key = args
             .get("key")
             .and_then(|value| value.as_str())
@@ -7827,19 +7968,32 @@ impl FishEngine {
             .unwrap_or_default()
             .trim();
         if key.is_empty() {
-            bail!("knowledge_add 需要 key");
+            bail!("{tool} 需要 key");
         }
         if value.is_empty() {
-            bail!("knowledge_add 需要 value");
+            bail!("{tool} 需要 value");
         }
-        let item = crate::knowledge::add(key, serde_json::Value::String(value.to_string()))?;
+        let item = crate::knowledge::add(
+            scope,
+            key,
+            serde_json::Value::String(value.to_string()),
+        )?;
         Ok(plain_tool_outcome(
-            serde_json::json!({ "action": "add", "key": item.key }),
-            format!("已新增知识：{}", item.key),
+            serde_json::json!({
+                "action": "add",
+                "scope": scope.as_str(),
+                "key": item.key,
+            }),
+            format!("已新增{}：{}", scope.item_label(), item.key),
         ))
     }
 
-    fn tool_knowledge_update(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+    fn tool_knowledge_update(
+        &self,
+        scope: crate::knowledge::KnowledgeScope,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
         let key = args
             .get("key")
             .and_then(|value| value.as_str())
@@ -7851,32 +8005,48 @@ impl FishEngine {
             .unwrap_or_default()
             .trim();
         if key.is_empty() {
-            bail!("knowledge_update 需要 key");
+            bail!("{tool} 需要 key");
         }
         if value.is_empty() {
-            bail!("knowledge_update 需要 value");
+            bail!("{tool} 需要 value");
         }
-        let item =
-            crate::knowledge::update(key, serde_json::Value::String(value.to_string()))?;
+        let item = crate::knowledge::update(
+            scope,
+            key,
+            serde_json::Value::String(value.to_string()),
+        )?;
         Ok(plain_tool_outcome(
-            serde_json::json!({ "action": "update", "key": item.key }),
-            format!("已修改知识：{}", item.key),
+            serde_json::json!({
+                "action": "update",
+                "scope": scope.as_str(),
+                "key": item.key,
+            }),
+            format!("已修改{}：{}", scope.item_label(), item.key),
         ))
     }
 
-    fn tool_knowledge_delete(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+    fn tool_knowledge_delete(
+        &self,
+        scope: crate::knowledge::KnowledgeScope,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
         let key = args
             .get("key")
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .trim();
         if key.is_empty() {
-            bail!("knowledge_delete 需要 key");
+            bail!("{tool} 需要 key");
         }
-        crate::knowledge::delete(key)?;
+        crate::knowledge::delete(scope, key)?;
         Ok(plain_tool_outcome(
-            serde_json::json!({ "action": "delete", "key": key }),
-            format!("已删除知识：{key}"),
+            serde_json::json!({
+                "action": "delete",
+                "scope": scope.as_str(),
+                "key": key,
+            }),
+            format!("已删除{}：{key}", scope.item_label()),
         ))
     }
 
@@ -10869,12 +11039,13 @@ impl FishEngine {
     }
 
     /// Turn a finished poster + its evaluation into standalone facts for the
-    /// knowledge base. This is deliberately not a summary: each item must read
-    /// like "用户喜欢…", "X 的原因是…", "X 会…" or "X 是 Y".
+    /// two knowledge bases: user Profile preferences (`profile`) and reusable
+    /// video content facts (`video`). This is deliberately not a summary: each
+    /// item must read like "用户喜欢…", "X 的原因是…", "X 会…" or "X 是 Y".
     pub async fn extract_knowledge_facts(
         &self,
         input: &KnowledgeExtractionInput,
-    ) -> Result<Vec<KnowledgeFact>> {
+    ) -> Result<KnowledgeFacts> {
         let settings = settings::load();
         let config = EngineConfig::from_settings(&settings);
         if config.key.trim().is_empty() {
@@ -10911,16 +11082,19 @@ impl FishEngine {
             clip(input.comment.trim(), 600)
         };
         let system = "你是 O11A1 的知识库整理器。用户刚读完一份赛博画报并做了评价。\
-你要把画报内容和评价提炼成可复用的事实性知识，不要写读后感、摘要或报表。\
+你要把评价和画报内容分别提炼成两个知识库的可复用事实，不要写读后感、摘要或报表。\
+知识库一：用户 Profile 知识库（profile），只写用户本人的长期偏好、口味、喜欢/不喜欢、评分理由和对之后推荐有用的注意事项。\
+知识库二：视频知识库（video），只写从画报正文里得到的可复用事实、概念、步骤、数字、结论和风险，不写用户偏好。\
 规则：\
 1. 每条事实必须独立成立，脱离这篇画报也能读懂，用陈述句。\
-2. 优先提取这些形式：用户喜欢…；用户不喜欢…；X 是什么；X 的原因/导致…；X 会…；X 是 Y。\
-3. 用户偏好只根据评价里的结论、评分、优点、缺点和文字；内容事实只根据画报正文，不要编造。\
-4. 如果内容类型是 performance（舞蹈/音乐/纯欣赏），只提取用户偏好事实（喜欢哪种风格、氛围、节奏），不要强行编造内容知识。\
-5. 如果内容类型是 recipe / game / knowledge，要优先把菜谱、游戏教程、关键步骤、数字和结论写成事实。\
-6. 每条事实有 title（短标题，最多 20 字）、fact（事实句，最多 80 字）、note（依据或解释，最多 80 字，可空）。\
-7. 最多 6 条，按对以后推荐和理解用户的价值排序；合并重复事实。\
-8. 只输出 JSON：{\"facts\":[{\"title\":\"...\",\"fact\":\"...\",\"note\":\"...\"}]}。不要 Markdown、不要解释。";
+2. profile 只根据用户评价（结论、评分、优点、缺点、文字）以及画报里明确的偏好线索；video 只根据画报正文，不要编造。\
+3. profile 常见句式：用户喜欢…；用户不喜欢…；用户偏好…；用户更看重…。不要写成视频内容概述。\
+4. video 常见句式：X 是什么；X 的原因/导致…；X 会…；X 是 Y；做 X 的步骤是…。不要写成用户偏好。\
+5. 如果内容类型是 performance（舞蹈/音乐/纯欣赏），video 必须为空数组，只从评价里提取 profile 偏好事实。\
+6. 如果内容类型是 recipe / game / knowledge，video 要优先写菜谱、游戏教程、关键步骤、数字和结论。\
+7. 每条事实有 title（短标题，最多 20 字）、fact（事实句，最多 80 字）、note（依据或解释，最多 80 字，可空）。\
+8. profile 最多 4 条，video 最多 6 条；各按对以后推荐/理解的价值排序；合并重复事实；没有就给空数组。\
+9. 只输出 JSON：{\"profile\":[{\"title\":\"...\",\"fact\":\"...\",\"note\":\"...\"}],\"video\":[{\"title\":\"...\",\"fact\":\"...\",\"note\":\"...\"}]}。不要 Markdown、不要解释。";
         let content_type = match input.content_type.trim() {
             "recipe" => "recipe（菜谱）",
             "game" => "game（游戏教程/攻略）",
@@ -10946,7 +11120,7 @@ impl FishEngine {
             comment,
         );
         let asked = self
-            .ask(&config, &config.model, system, &user, 1_800)
+            .ask(&config, &config.model, system, &user, 2_400)
             .await?;
         let raw = extract_json_object(&asked.content).ok_or_else(|| {
             anyhow!(
@@ -10956,51 +11130,7 @@ impl FishEngine {
         })?;
         let value: serde_json::Value =
             serde_json::from_str(raw).context("知识提取 JSON 解析失败")?;
-        let Some(items) = value.get("facts").and_then(|facts| facts.as_array()) else {
-            bail!("知识提取结果缺少 facts 数组");
-        };
-        let mut facts = Vec::new();
-        let mut seen = HashSet::new();
-        for item in items {
-            let fact = item
-                .get("fact")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default()
-                .trim();
-            if fact.is_empty() {
-                continue;
-            }
-            let fact = clip(fact, 140);
-            if !seen.insert(fact.clone()) {
-                continue;
-            }
-            let title = item
-                .get("title")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default()
-                .trim();
-            let note = item
-                .get("note")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default()
-                .trim();
-            facts.push(KnowledgeFact {
-                title: if title.is_empty() {
-                    clip(&fact, 24)
-                } else {
-                    clip(title, 40)
-                },
-                fact,
-                note: clip(note, 200),
-            });
-            if facts.len() >= 6 {
-                break;
-            }
-        }
-        if facts.is_empty() {
-            bail!("模型没有提取出可用的事实知识");
-        }
-        Ok(facts)
+        parse_extracted_knowledge(&value)
     }
 
     /// Read the video as pictures: sample frames into contact sheets and ask
@@ -17986,4 +18116,48 @@ mod tests {
         assert_eq!(draft.blocks.len(), 3);
     }
 
+    #[test]
+    fn extracted_knowledge_splits_profile_and_video() {
+        let value = serde_json::json!({
+            "profile": [
+                {"title": "用户偏好信息密度", "fact": "用户喜欢信息量大、讲得清楚的科技解读。", "note": "5/5"}
+            ],
+            "video": [
+                {"title": "Skydive 的核心卖点", "fact": "Skydive 是一款能实时操控电脑的 AI 代理。", "note": "画报正文"},
+                {"title": "", "fact": "Skydive 强调过程可控。"}
+            ]
+        });
+        let facts = parse_extracted_knowledge(&value).expect("parse");
+        assert_eq!(facts.profile.len(), 1);
+        assert_eq!(facts.video.len(), 2);
+        assert_eq!(facts.total(), 3);
+        assert_eq!(facts.video[1].title, "Skydive 强调过程可控。");
+    }
+
+    #[test]
+    fn extracted_knowledge_accepts_empty_video_for_performance() {
+        let value = serde_json::json!({
+            "profile": [
+                {"title": "用户喜欢舞台氛围", "fact": "用户喜欢氛围感强的舞台表演。"}
+            ],
+            "video": []
+        });
+        let facts = parse_extracted_knowledge(&value).expect("parse");
+        assert_eq!(facts.profile.len(), 1);
+        assert!(facts.video.is_empty());
+        assert!(!facts.is_empty());
+    }
+
+    #[test]
+    fn extracted_knowledge_falls_back_to_old_mixed_facts_shape() {
+        let value = serde_json::json!({
+            "facts": [
+                {"title": "用户偏好信息量大的科技解读", "fact": "用户喜欢有信息量、讲得清楚的科技资讯解读。"},
+                {"title": "权限风险", "fact": "该画报指出，代理可能替用户登录、转账或发邮件。"}
+            ]
+        });
+        let facts = parse_extracted_knowledge(&value).expect("parse");
+        assert_eq!(facts.profile.len(), 1);
+        assert_eq!(facts.video.len(), 1);
+    }
 }

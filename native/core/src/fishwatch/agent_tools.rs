@@ -77,21 +77,39 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 30,
         },
         AgentToolSpec {
-            name: "knowledge_add",
-            label: "新增知识",
-            description: "向本地 JSON 知识库新增一条 key → value 知识；key 必须唯一。",
+            name: "profile_knowledge_add",
+            label: "新增用户画像知识",
+            description: "向用户 Profile 知识库新增一条 key → value 知识；只放用户本人的长期偏好、口味、喜欢/不喜欢和推荐注意事项，key 必须唯一。",
             timeout_s: 30,
         },
         AgentToolSpec {
-            name: "knowledge_update",
-            label: "修改知识",
-            description: "修改知识库里已存在 key 的内容。",
+            name: "profile_knowledge_update",
+            label: "修改用户画像知识",
+            description: "修改用户 Profile 知识库里已存在 key 的内容。",
             timeout_s: 30,
         },
         AgentToolSpec {
-            name: "knowledge_delete",
-            label: "删除知识",
-            description: "按 key 删除一条知识。",
+            name: "profile_knowledge_delete",
+            label: "删除用户画像知识",
+            description: "按 key 删除用户 Profile 知识库里的一条知识。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "video_knowledge_add",
+            label: "新增视频知识",
+            description: "向视频知识库新增一条 key → value 知识；只放从视频内容里得到的可复用事实、步骤和结论，key 必须唯一。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "video_knowledge_update",
+            label: "修改视频知识",
+            description: "修改视频知识库里已存在 key 的内容。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "video_knowledge_delete",
+            label: "删除视频知识",
+            description: "按 key 删除视频知识库里的一条知识。",
             timeout_s: 30,
         },
         AgentToolSpec {
@@ -281,9 +299,12 @@ pub fn tool_label(name: &str) -> &'static str {
         "watch_clip" => "分段切片",
         "make_poster" => "生成画报",
     "video_keywords" => "视频关键字",
-        "knowledge_add" => "新增知识",
-        "knowledge_update" => "修改知识",
-        "knowledge_delete" => "删除知识",
+        "profile_knowledge_add" => "新增用户画像知识",
+        "profile_knowledge_update" => "修改用户画像知识",
+        "profile_knowledge_delete" => "删除用户画像知识",
+        "video_knowledge_add" => "新增视频知识",
+        "video_knowledge_update" => "修改视频知识",
+        "video_knowledge_delete" => "删除视频知识",
         "workspace_list" => "工作区列表",
         "workspace_read" => "读取文件",
         "workspace_write" => "写入文件",
@@ -498,9 +519,12 @@ pub fn active_tool_definitions() -> serde_json::Value {
         "search_in_video",
         "watch_clip",
         "make_poster",
-        "knowledge_add",
-        "knowledge_update",
-        "knowledge_delete",
+        "profile_knowledge_add",
+        "profile_knowledge_update",
+        "profile_knowledge_delete",
+        "video_knowledge_add",
+        "video_knowledge_update",
+        "video_knowledge_delete",
     ];
     if let Some(items) = tools.as_array_mut() {
         items.retain(|tool| {
@@ -696,13 +720,13 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "knowledge_add",
-                "description": "向本地 JSON 知识库新增一条 key → value 知识；key 必须唯一。",
+                "name": "profile_knowledge_add",
+                "description": "向用户 Profile 知识库新增一条 key → value 知识。只放用户本人的长期偏好、口味、喜欢/不喜欢、推荐注意事项；不要把视频内容事实写进来。key 必须在用户 Profile 知识库内唯一。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "key": { "type": "string", "description": "唯一 key" },
-                        "value": { "type": "string", "description": "知识内容" }
+                        "key": { "type": "string", "description": "用户 Profile 知识库内的唯一 key" },
+                        "value": { "type": "string", "description": "用户画像知识内容" }
                     },
                     "required": ["key", "value"]
                 }
@@ -711,13 +735,13 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "knowledge_update",
-                "description": "修改知识库里已存在 key 的内容。",
+                "name": "profile_knowledge_update",
+                "description": "修改用户 Profile 知识库中已存在 key 的内容。只用于用户长期偏好、口味和推荐注意事项。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "key": { "type": "string", "description": "要修改的 key" },
-                        "value": { "type": "string", "description": "新的知识内容" }
+                        "key": { "type": "string", "description": "要修改的用户画像知识 key" },
+                        "value": { "type": "string", "description": "新的用户画像知识内容" }
                     },
                     "required": ["key", "value"]
                 }
@@ -726,12 +750,56 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "knowledge_delete",
-                "description": "按 key 删除一条知识。",
+                "name": "profile_knowledge_delete",
+                "description": "按 key 删除用户 Profile 知识库里的一条用户画像知识。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "key": { "type": "string", "description": "要删除的 key" }
+                        "key": { "type": "string", "description": "要删除的用户画像知识 key" }
+                    },
+                    "required": ["key"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "video_knowledge_add",
+                "description": "向视频知识库新增一条 key → value 知识。只放从视频内容里学到的可复用事实、步骤和结论；不要写用户偏好。key 必须在视频知识库内唯一。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "视频知识库内的唯一 key" },
+                        "value": { "type": "string", "description": "视频知识内容" }
+                    },
+                    "required": ["key", "value"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "video_knowledge_update",
+                "description": "修改视频知识库中已存在 key 的内容。只用于视频内容事实、步骤和结论。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "要修改的视频知识 key" },
+                        "value": { "type": "string", "description": "新的视频知识内容" }
+                    },
+                    "required": ["key", "value"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "video_knowledge_delete",
+                "description": "按 key 删除视频知识库里的一条视频知识。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "要删除的视频知识 key" }
                     },
                     "required": ["key"]
                 }
@@ -1291,6 +1359,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 连续调用 B 站接口比较密集时，先用 wait 等 1–5 秒；wait 单次最多 5 秒，需要更久就重复调用，不要用一次超长等待。\n\
 - 需要站外资料时用 web_search 搜网页；引用结果时给出标题和链接，不要把摘要当原文，也不要编造搜索结果。\n\
 - 工作区：用户让你保存、读取或整理文件时，用 workspace_list / workspace_read / workspace_write / workspace_mkdir，所有 path 都必须是工作区内的相对路径；不要使用绝对路径、盘符或 ..，也不要尝试绕过工作区限制。\n\
+- 知识库分两个，不要混写：用户 Profile 知识库只记用户本人的长期偏好、口味、好恶和推荐注意事项，用 profile_knowledge_add / profile_knowledge_update / profile_knowledge_delete；视频知识库只记从视频内容里学到的可复用事实、步骤和结论，用 video_knowledge_add / video_knowledge_update / video_knowledge_delete。key 在各自知识库内唯一。\n\
 - 工具并行：一轮回复可以一次发出任意多个工具调用，没有数量上限；相互独立的查询、读取和操作请全部放在同一轮里批量调用，系统会并行执行它们，不要把独立调用拆成多轮。只有确实依赖前一个工具结果的调用才等下一轮。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
@@ -1788,9 +1857,12 @@ mod tests {
         let watch = names(&tool_definitions());
         for name in [
             "make_poster",
-            "knowledge_add",
-            "knowledge_update",
-            "knowledge_delete",
+            "profile_knowledge_add",
+            "profile_knowledge_update",
+            "profile_knowledge_delete",
+            "video_knowledge_add",
+            "video_knowledge_update",
+            "video_knowledge_delete",
             "subtitles",
             "danmaku",
             "comments",
@@ -1835,6 +1907,9 @@ mod tests {
             "watch_bootstrap",
             "cue_plan",
             "cue_clear",
+            "knowledge_add",
+            "knowledge_update",
+            "knowledge_delete",
         ] {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
@@ -1859,7 +1934,7 @@ mod tests {
             .unwrap_or_default();
         assert!(required.iter().any(|value| value.as_str() == Some("bvid")));
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 41);
+        assert_eq!(chat.len(), 44);
         assert!(!chat.iter().any(|item| item == "recommend_videos"));
         assert!(chat.iter().any(|item| item == "analyze_taste"));
         assert!(chat.iter().any(|item| item == "watch_stats"));
@@ -1867,7 +1942,12 @@ mod tests {
         assert_eq!(tool_label("watch_stats"), "观看统计");
         assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("make_poster"), "生成画报");
-        assert_eq!(tool_label("knowledge_add"), "新增知识");
+        assert_eq!(tool_label("profile_knowledge_add"), "新增用户画像知识");
+        assert_eq!(tool_label("profile_knowledge_update"), "修改用户画像知识");
+        assert_eq!(tool_label("profile_knowledge_delete"), "删除用户画像知识");
+        assert_eq!(tool_label("video_knowledge_add"), "新增视频知识");
+        assert_eq!(tool_label("video_knowledge_update"), "修改视频知识");
+        assert_eq!(tool_label("video_knowledge_delete"), "删除视频知识");
         assert_eq!(tool_label("workspace_list"), "工作区列表");
         assert_eq!(tool_label("workspace_read"), "读取文件");
         assert_eq!(tool_label("workspace_write"), "写入文件");
@@ -1894,5 +1974,35 @@ mod tests {
         assert_eq!(tool_label("comments"), "评论");
         assert_eq!(tool_label("up_info"), "UP信息");
         assert_eq!(tool_label("up_videos"), "UP视频");
+    }
+
+    #[test]
+    fn tool_catalog_separates_profile_and_video_knowledge_tools() {
+        let catalog = tool_catalog();
+        for (name, label) in [
+            ("profile_knowledge_add", "新增用户画像知识"),
+            ("profile_knowledge_update", "修改用户画像知识"),
+            ("profile_knowledge_delete", "删除用户画像知识"),
+            ("video_knowledge_add", "新增视频知识"),
+            ("video_knowledge_update", "修改视频知识"),
+            ("video_knowledge_delete", "删除视频知识"),
+        ] {
+            let tool = catalog
+                .iter()
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("tool catalog misses {name}"));
+            assert_eq!(tool.label, label);
+            assert!(
+                !tool.description.trim().is_empty(),
+                "tool {name} has no description"
+            );
+        }
+        for removed in ["knowledge_add", "knowledge_update", "knowledge_delete"] {
+            assert!(
+                !catalog.iter().any(|tool| tool.name == removed),
+                "tool catalog kept {removed}"
+            );
+        }
+        assert_eq!(catalog.len(), 43);
     }
 }

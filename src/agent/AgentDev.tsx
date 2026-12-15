@@ -1678,6 +1678,8 @@ function PosterFeedbackCard({
       const data = await call<{
         feedback?: PosterFeedback;
         facts?: Array<{ title?: string; fact?: string; note?: string }>;
+        profile_fact_count?: number;
+        video_fact_count?: number;
         warnings?: string[];
       }>(
         'poster.feedback',
@@ -1701,11 +1703,17 @@ function PosterFeedbackCard({
       onSaved(feedback);
       const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
       const factCount = Array.isArray(data?.facts) ? data.facts.length : 0;
+      const profileCount = Number(data?.profile_fact_count || 0);
+      const videoCount = Number(data?.video_fact_count || 0);
+      const extracted: string[] = [];
+      if (profileCount > 0) extracted.push(`${profileCount} 条用户画像知识`);
+      if (videoCount > 0) extracted.push(`${videoCount} 条视频知识`);
+      if (!extracted.length && factCount > 0) extracted.push(`${factCount} 条事实知识`);
       setNotice(
         warnings.length
           ? `已保存；${warnings.join('；')}`
-          : factCount > 0
-            ? `已记录，并提取了 ${factCount} 条事实知识，会用于之后的推荐。`
+          : extracted.length
+            ? `已记录，并提取了 ${extracted.join('、')}，会用于之后的推荐。`
             : '已记录，会用于之后的推荐。',
       );
     } catch (reason: any) {
@@ -2347,25 +2355,79 @@ function knowledgeFact(value: any): KnowledgeFactView | null {
   };
 }
 
-/// 养鱼 › 知识库: a read-only, parsed view of the JSON knowledge file. The
-/// Agent owns add/update/delete; this page never exposes raw JSON.
+type KnowledgeScopeKey = 'profile' | 'video';
+
+const KNOWLEDGE_SCOPES: Array<{
+  id: KnowledgeScopeKey;
+  label: string;
+  kicker: string;
+  description: string;
+  empty: string;
+  emptyHint: string;
+}> = [
+  {
+    id: 'profile',
+    label: '用户 Profile 知识库',
+    kicker: '用户 Profile',
+    description:
+      '只放用户本人的长期偏好、口味、喜欢 / 不喜欢和推荐注意事项，由 profile_knowledge_* 工具维护。',
+    empty: '用户 Profile 知识库还是空的。',
+    emptyHint: '在对话里评价画报，或让 Agent 用 profile_knowledge_add 写入用户偏好。',
+  },
+  {
+    id: 'video',
+    label: '视频知识库',
+    kicker: '视频知识',
+    description:
+      '只放从视频内容里提炼的可复用事实、步骤和结论，由 video_knowledge_* 工具维护。',
+    empty: '视频知识库还是空的。',
+    emptyHint: '让 Agent 用 video_knowledge_add 保存从视频里学到的事实、步骤或结论。',
+  },
+];
+
+/// 养鱼 › 知识库: a read-only, parsed view of the two JSON knowledge files
+/// (user Profile and video knowledge). The Agent owns add/update/delete via
+/// separate tools; this page never exposes raw JSON.
 function KnowledgePane() {
-  const [items, setItems] = useState<any[]>([]);
+  const [scope, setScope] = useState<KnowledgeScopeKey>('profile');
+  const [items, setItems] = useState<Record<KnowledgeScopeKey, any[]>>({
+    profile: [],
+    video: [],
+  });
+  const [errors, setErrors] = useState<Record<KnowledgeScopeKey, string>>({
+    profile: '',
+    video: '',
+  });
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
-    try {
-      const data = await call<any[]>('knowledge.list');
-      setItems(Array.isArray(data) ? data : []);
-      setError('');
-    } catch (reason: any) {
-      if (!quiet) setError(reason?.message || String(reason));
-    } finally {
-      if (!quiet) setLoading(false);
-    }
+    const results = await Promise.allSettled([
+      call<any[]>('knowledge.list', { scope: 'profile' }),
+      call<any[]>('knowledge.list', { scope: 'video' }),
+    ]);
+    setItems((current) => ({
+      profile:
+        results[0].status === 'fulfilled' && Array.isArray(results[0].value)
+          ? results[0].value
+          : current.profile,
+      video:
+        results[1].status === 'fulfilled' && Array.isArray(results[1].value)
+          ? results[1].value
+          : current.video,
+    }));
+    setErrors({
+      profile:
+        results[0].status === 'rejected'
+          ? results[0].reason?.message || String(results[0].reason)
+          : '',
+      video:
+        results[1].status === 'rejected'
+          ? results[1].reason?.message || String(results[1].reason)
+          : '',
+    });
+    if (!quiet) setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -2374,9 +2436,13 @@ function KnowledgePane() {
     return () => window.clearInterval(timer);
   }, [load]);
 
+  const activeMeta = KNOWLEDGE_SCOPES.find((entry) => entry.id === scope) || KNOWLEDGE_SCOPES[0];
+  const activeItems = items[scope];
+  const activeError = errors[scope];
+  const totalCount = items.profile.length + items.video.length;
   const term = filter.trim().toLowerCase();
   const visible = term
-    ? items.filter((item) => {
+    ? activeItems.filter((item) => {
         if (String(item.key || '').toLowerCase().includes(term)) return true;
         try {
           return JSON.stringify(item.value || '').toLowerCase().includes(term);
@@ -2384,17 +2450,36 @@ function KnowledgePane() {
           return false;
         }
       })
-    : items;
+    : activeItems;
 
   return (
     <main className="agent-knowledge">
       <section className="agent-lake-head">
         <div>
           <h2>知识库</h2>
-          <p>Agent 维护的事实知识；每条显示标题、事实和注释。</p>
+          <p>{activeMeta.description}</p>
         </div>
-        <span className="agent-lake-count">{items.length} 条</span>
+        <span className="agent-lake-count">{totalCount} 条</span>
       </section>
+
+      <div className="agent-knowledge-scopes" role="tablist" aria-label="知识库分类">
+        {KNOWLEDGE_SCOPES.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            role="tab"
+            aria-selected={scope === entry.id}
+            className={scope === entry.id ? 'on' : ''}
+            onClick={() => {
+              setScope(entry.id);
+              setFilter('');
+            }}
+          >
+            <span>{entry.label}</span>
+            <em>{items[entry.id].length}</em>
+          </button>
+        ))}
+      </div>
 
       <section className="agent-knowledge-toolbar">
         <input
@@ -2408,10 +2493,14 @@ function KnowledgePane() {
         </button>
       </section>
 
-      {error ? <div className="agent-lake-error">{error}</div> : null}
+      {activeError ? <div className="agent-lake-error">{activeError}</div> : null}
 
       <section className="agent-knowledge-list">
-        {visible.length ? (
+        {loading && !totalCount && !activeError ? (
+          <div className="agent-lake-empty">
+            <p>正在读取知识库…</p>
+          </div>
+        ) : visible.length ? (
           visible.map((item) => {
             const fact = knowledgeFact(item.value);
             const updated = item.updated_at
@@ -2423,7 +2512,7 @@ function KnowledgePane() {
               return (
                 <article className="agent-knowledge-card agent-knowledge-fact" key={item.key}>
                   <header>
-                    <span className="agent-knowledge-fact-kicker">事实知识</span>
+                    <span className="agent-knowledge-fact-kicker">{activeMeta.kicker}</span>
                     <span>{updated}</span>
                   </header>
                   <h3>{fact.title || fact.fact}</h3>
@@ -2449,8 +2538,8 @@ function KnowledgePane() {
           })
         ) : (
           <div className="agent-lake-empty">
-            <p>{term ? '没有匹配的知识。' : '知识库还是空的。'}</p>
-            <p>{term ? '换个关键词试试。' : '让 Agent 用 knowledge_add 新增第一条知识。'}</p>
+            <p>{term ? '没有匹配的知识。' : activeMeta.empty}</p>
+            <p>{term ? '换个关键词试试。' : activeMeta.emptyHint}</p>
           </div>
         )}
       </section>

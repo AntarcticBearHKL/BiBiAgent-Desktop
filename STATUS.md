@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.194 知识库拆分为用户 Profile 知识库与视频知识库**：
+  - 存储拆成 `profile-knowledge.json`（用户画像 / 长期偏好）与 `video-knowledge.json`（视频内容知识）；旧 `knowledge.json` 首次访问自动迁移，含用户偏好语句的事实进 Profile、其余进视频知识，旧 `画报反馈 ·` 报表行丢弃，迁移后删除旧文件。
+  - 画报评价知识提取改为分别输出 `profile`（最多 4 条）与 `video`（最多 6 条）；performance 只写 profile、video 为空；重复评价先清理旧 `画报知识` 键和两个新前缀再分别写入；评价卡提示分开显示提取数量。
+  - 知识工具拆成 `profile_knowledge_add` / `update` / `delete` 与 `video_knowledge_add` / `update` / `delete` 六个，工具页与调用标题分别标为「新增 / 修改 / 删除用户画像知识」和「新增 / 修改 / 删除视频知识」；系统提示要求按库使用、不混写；`knowledge.list` RPC 需传 `scope: profile | video`。
+  - 知识库页新增「用户 Profile 知识库」/「视频知识库」两个子标签、独立计数、空态与说明，分别显示各自条目和搜索筛选。
 - **0.9.193 画报恢复完整文字内容**：
   - `make_poster` schema 与系统提示恢复 `text` 正文块以及 `content_type`、`title`、`value_note`、`take`、`tags`、`takeaways`、`actionables`、`appreciation`、`next_question`、`next_options` 字段，要求至少 1 个正文 text 块（200–800 字，可分多段）并保留至少 1 张图 + 1 段短视频及 2–3 道旁敲侧击选择题；`blocks` 上限恢复为 12（clip 最多 5 段、image 最多 6 张）。
   - `ensure_poster_visuals` 不再丢弃 text 块；模型漏写正文时自动用 `take` / `summary` / `takeaways` / 视频简介补出正文块，并只为缺失的视觉块补 clip / image；`poster.rs` 恢复正文 4000 字、summary 600 字、clip 说明 800 字、图注 400 字与「画报标题 → 视频标题 + 画报」标题规则。
