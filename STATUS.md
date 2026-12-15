@@ -1027,9 +1027,9 @@
 - 产物：`release/O11A1 Setup 0.9.179.exe`（待构建）。
 - `release-0.9.179/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.179 验证：隔离 `O11A1_HOME` 冷缓存实测 4K HEVC 预取完成后 `player.replace` 起播 121ms；未预热冷打开剩余耗时拆解：解析 0–500ms、CDN 探测+首块 ~0.8–1.4s、会话/解码/音频 ~50–200ms、新窗口创建 ~200–230ms；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
-- 产物：`release/O11A1 Setup 0.9.178.exe`（待构建）。
+- 产物：`release/O11A1 Setup 0.9.178.exe`（228,293,739 字节，SHA-256 `1442B1B27F790A2CD7D500E7B7367F95A0CDB15D6D1DE4F1A9D7700979CB47CA`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.178/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.178 验证：`o11a1-core` 301 项测试通过（推荐组测试改为 `home_initial` 批次并验证旧 `chat` 组不计入首页统计），TypeScript typecheck 通过；首页批次记录 / 点击回写 / 观看进度 / AI 分析流程已接入。
+- 0.9.178 验证：`o11a1-core` 301 项测试通过（推荐组测试改为 `home_initial` 批次并验证旧 `chat` 组不计入首页统计），TypeScript typecheck 通过；打包后的 `o11a1-engine.exe` 经 RPC 冒烟：`fish.feed.record` 记 2 个视频、`fish.rec.open` 点开 1 个、`fish.rec.list` 返回 1 组 / 2 个 / 已点开 1 个。
 - 0.9.177 验证：隔离 `O11A1_HOME` 冷缓存实测首页前缀预热完成后点击到起播 0.44–0.45s，预热进行中提前点击 1.03s，无 cid 视频预热同样可复用；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
 - 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `o11a1-engine.exe` 对 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
 - 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调用 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
