@@ -1009,9 +1009,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.176.exe`（待构建）。
+- 产物：`release/O11A1 Setup 0.9.176.exe`（228,247,973 字节，SHA-256 `B2A5BACE677AA5B032BEDCB20B1F6563AB72956AA94B1354194D9FF0B1C8A9AC`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.176/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调用 `analyze_taste` 并查看 AI 输入与原始回答。
+- 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调用 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
 - 0.9.175 验证：`o11a1-core` 301 项测试通过（新增推荐组 / 点开 / 观看时长同步与口味存储测试），TypeScript typecheck 通过；聊天工具表 41 项（新增 `recommend_videos` / `analyze_taste`），对话推荐卡、推荐统计面板与口味分析按钮已接入；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回空记录结构 `{groups:[], summary:{...}, taste:null}`。
 - 0.9.174 验证：隔离 `O11A1_HOME` 冷缓存实测 1080p 新窗 1.65–1.72s、无 cid 悬停预热后解析 0ms / 点击到起播 1.25–1.46s、4K HEVC 冷缓存续播 2.99–3.59s、连接池预热后的替换打开 1.06s；音频在首帧前就绪；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
 - 0.9.173 验证：`o11a1-core` 300 项测试通过（覆盖对话 `model_ms` 持久化与恢复）；标题栏本对话用量显示用时 / token / 费用，对话列表每项显示用时并在顶部汇总合计；TypeScript typecheck 通过。
