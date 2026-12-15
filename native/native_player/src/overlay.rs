@@ -2040,6 +2040,11 @@ pub const HEAT_BUCKETS: usize = 120;
 /// keeps its existing design.
 const SEEK_BAR_HEIGHT: f32 = 6.0;
 
+/// Comment body line boxes: the bundled face's natural 1.4em rhythm
+/// (14px → 20, 13.5px → 19) so wrapped text lines, replies and the gap above
+/// the first picture all share one line spacing.
+const COMMENT_ROOT_LINE_H: f32 = 20.0;
+const COMMENT_REPLY_LINE_H: f32 = 19.0;
 
 /// Height of the 设置 › 性能 subpage, in logical pixels. The draw and the
 /// engine scroll clamp share it.
@@ -2829,16 +2834,17 @@ impl Overlay {
             {
                 style.line_height = 13.5 * s * 1.55;
             }
-            // Compact body rhythm: 14/22 for root comments, 13.5/21 for replies.
+            // Body rhythm follows the text face's natural line height: 14/20
+            // for root comments, 13.5/19 for replies.
             if let Some(style) = styles
                 .get_mut(&(windows::core::Interface::as_raw(&comments_text_format) as usize))
             {
-                style.line_height = 22.0 * s;
+                style.line_height = COMMENT_ROOT_LINE_H * s;
             }
             if let Some(style) = styles
                 .get_mut(&(windows::core::Interface::as_raw(&comments_reply_text_format) as usize))
             {
-                style.line_height = 21.0 * s;
+                style.line_height = COMMENT_REPLY_LINE_H * s;
             }
             let text_ok = player_font_available();
             let gdi = std::cell::RefCell::new(
@@ -5425,11 +5431,10 @@ impl Overlay {
         let gap = 6.0 * s;
         let root_tile_h = 136.0 * s;
         let reply_tile_h = 92.0 * s;
-        let root_line_h = 22.0 * s;
-        let reply_line_h = 21.0 * s;
+        let root_line_h = COMMENT_ROOT_LINE_H * s;
+        let reply_line_h = COMMENT_REPLY_LINE_H * s;
         let title_h = 38.0 * s;
         let body_gap = 8.0 * s;
-        let strip_gap = 31.0 * s;
         let row_pad = 14.0 * s;
         // Equal breathing room above the divider, below it before the next
         // title, and above the first comment. Comments and replies share the
@@ -5463,7 +5468,9 @@ impl Overlay {
             }
             let (strip, strip_h) =
                 self.comment_picture_strip(&comment.pictures, image_width, root_tile_h, gap);
-            let pictures_top = body_top + body_height + if strip.is_empty() { 0.0 } else { strip_gap };
+            // Pictures start on the next text line: no extra strip padding, so
+            // the space above the first image equals the text line rhythm.
+            let pictures_top = body_top + body_height;
             let height = pictures_top + strip_h;
             let picture_hits = strip
                 .into_iter()
@@ -5517,8 +5524,7 @@ impl Overlay {
                         reply_tile_h,
                         gap,
                     );
-                    let pictures_top =
-                        body_top + body_height + if strip.is_empty() { 0.0 } else { strip_gap };
+                    let pictures_top = body_top + body_height;
                     let height = pictures_top + strip_h;
                     let picture_hits = strip
                         .into_iter()

@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.182\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.183\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,9 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.183 评论图片与正文行距统一**：
+  - 删除评论 / 回复图片上方额外的 31px `strip_gap`，第一张图片从正文下一行开始，图片上方间距与文字行距一致。
+  - 评论正文行高 22 → 20（14px × 1.4），回复正文行高 21 → 19（13.5px × 1.4），与字体自然行距一致；正文换行、回复和图片共用同一行距节奏。
 - **0.9.182 播放器工具栏精简、赛博松树移入设置、新图标**：
   - 工具栏移除「播放速度」按钮（进阶精度面板底部已有播放速度滚轮）与「赛博松树」按钮；同步收紧工具栏宽度与间距，仅保留 AI 两侧两条分割线。
   - 「设置」移到「评论」（有分P时在选集之后）紧邻位置，不再单独占一个分割线区域；「进阶进度条」后的分割线删除，precision / mute / danmaku 合并为一组。
@@ -1038,6 +1041,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.183.exe`（待构建）。
+- `release-0.9.183/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.183 验证：`native_player` 122 项测试通过；1920×1080 全屏评论区（`BV1VBs76qE16`）实拍确认评论 / 回复行距收紧、正文多行行距一致（图片间距由布局常量 `strip_gap=0` 与正文行盒衔接）。
 - 产物：`release/O11A1 Setup 0.9.182.exe`（228,299,665 字节，SHA-256 `2E7698BCFB291B440B2F7F3F0092A1F4F088F139C37EB3B02E4E60D134794A4C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.182/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.182 验证：`native_player` 122 项测试通过（工具栏宽度 / 单元格顺序 / 移除速度与赛博松树按钮 / 仅 AI 两侧分割线断言，窗口宽 1600 居中位置更新为 541），TypeScript typecheck 通过；打包后的 `release/win-unpacked` 与安装包引擎二进制一致。
