@@ -149,7 +149,7 @@ function inlineText(text: string): React.ReactNode[] {
 /// headings, bullet/numbered lists, quotes and fenced code. The layout is big
 /// enough to read without leaning in, and it deliberately renders text nodes
 /// instead of HTML.
-function RichText({ text }: { text: string }) {
+function RichText({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
   let paragraph: string[] = [];
@@ -224,7 +224,7 @@ function RichText({ text }: { text: string }) {
   flushCode();
   flush();
   if (!blocks.length) return null;
-  return <div className="agent-rich">{blocks}</div>;
+  return <div className={`agent-rich${streaming ? ' streaming' : ''}`}>{blocks}</div>;
 }
 
 function FactList({ data }: { data: any }) {
@@ -350,6 +350,46 @@ function RawToolResult({ step }: { step: FishAgentStep }) {
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/// Arguments of one tool call, shown inside its own 工具调用 block.
+function ToolCallBody({ step, raw = false }: { step: FishAgentStep; raw?: boolean }) {
+  const text = String(step.arguments || '').trim();
+  if (!text) {
+    return (
+      <div className="agent-tool-preview">
+        <div className="agent-tool-empty">没有调用参数</div>
+      </div>
+    );
+  }
+  let parsed: any = null;
+  let pretty = text;
+  try {
+    parsed = JSON.parse(text);
+    pretty = JSON.stringify(parsed, null, 2);
+  } catch {
+    /* keep the raw arguments */
+  }
+  const simple =
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    Object.values(parsed).every(
+      (value) =>
+        value == null || ['string', 'number', 'boolean'].includes(typeof value),
+    );
+  if (raw || !simple) {
+    return (
+      <div className="agent-tool-preview">
+        <pre className="agent-raw-output">{pretty}</pre>
+      </div>
+    );
+  }
+  return (
+    <div className="agent-tool-preview">
+      <FactList data={parsed} />
     </div>
   );
 }
@@ -554,92 +594,159 @@ function AgentArgs({ step }: { step: FishAgentStep }) {
   );
 }
 
+function formatCallTime(at?: number): string {
+  const value = Number(at || 0);
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay
+    ? `${hh}:${mm}:${ss}`
+    : `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${hh}:${mm}`;
+}
+
 /// One conversational bubble. User text stays plain; the Agent's answer is a
 /// foldable card so long replies collapse into the same header style as the
-/// system prompt.
+/// system prompt. Every block prints its call time.
 function ChatMessage({
   step,
   index,
   defaultOpen = false,
+  foldAll = false,
+  fallbackAt = 0,
 }: {
   step: FishAgentStep;
   index: number;
   defaultOpen?: boolean;
+  foldAll?: boolean;
+  fallbackAt?: number;
 }) {
   const user = step.kind === 'user';
   const text = String(step.thinking || step.detail || '').trim();
+  const at = step.at > 0 ? step.at : fallbackAt;
+  const time = formatCallTime(at);
   if (!user) {
     return (
       <div className="agent-chat-msg assistant" data-step-index={index}>
-        <AgentReplyFold text={text || '（空回复）'} defaultOpen={defaultOpen} />
+        <AgentReplyFold
+          step={step}
+          defaultOpen={defaultOpen}
+          foldAll={foldAll}
+          fallbackAt={fallbackAt}
+        />
       </div>
     );
   }
   return (
     <div className="agent-chat-msg user" data-step-index={index}>
-      <div className="agent-chat-bubble">{text}</div>
+      <div className="agent-chat-msg-stack">
+        <div className="agent-chat-bubble">{text}</div>
+        {time ? <span className="agent-msg-time" title="发送时间">{time}</span> : null}
+      </div>
     </div>
   );
 }
 
 /// The Agent's reply as a fold: dot, title, character count and chevron. The
-/// latest reply opens; older replies fold when a newer answer arrives.
-function AgentReplyFold({ text, defaultOpen }: { text: string; defaultOpen: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
+/// latest reply opens; while it streams the block stays open with a blinking
+/// cursor at the end of the text.
+function AgentReplyFold({
+  step,
+  defaultOpen,
+  foldAll = false,
+  fallbackAt = 0,
+}: {
+  step: FishAgentStep;
+  defaultOpen: boolean;
+  foldAll?: boolean;
+  fallbackAt?: number;
+}) {
+  const running = step.state === 'running';
+  const text = String(step.thinking || step.detail || '').trim();
+  const at = step.at > 0 ? step.at : fallbackAt;
+  const time = formatCallTime(at);
+  const autoOpen = defaultOpen || (running && !foldAll);
+  const [open, setOpen] = useState(autoOpen);
+  const wasAuto = useRef(autoOpen);
   useEffect(() => {
-    setOpen(defaultOpen);
-  }, [defaultOpen]);
+    if (autoOpen && !wasAuto.current) setOpen(true);
+    if (!autoOpen && wasAuto.current) setOpen(false);
+    wasAuto.current = autoOpen;
+  }, [autoOpen]);
   return (
-    <section className={`agent-fold agent-reply-fold ${open ? 'open' : ''}`}>
+    <section className={`agent-fold agent-reply-fold ${open ? 'open' : ''}${running ? ' streaming' : ''}`}>
       <button
         className="agent-fold-head"
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="agent-fold-dot" />
+        <span className={`agent-fold-dot${running ? ' running' : ''}`} />
         <span className="agent-fold-title">Agent</span>
+        {running ? <span className="agent-fold-state">正在生成</span> : null}
         <span className="agent-fold-meta">{text.length} 字符</span>
+        {time ? <span className="agent-call-time" title="调用时间">{time}</span> : null}
+        {step.ms ? <span className="agent-timing">{formatMs(step.ms)}</span> : null}
         <Chevron open={open} />
       </button>
       {open ? (
         <div className="agent-fold-body">
-          <RichText text={text} />
+          {running && !text ? (
+            <div className="agent-stream-wait">
+              <span>正在生成回复…</span>
+              <span className="agent-cursor" />
+            </div>
+          ) : (
+            <RichText text={text || '（空回复）'} streaming={running} />
+          )}
         </div>
       ) : null}
     </section>
   );
 }
 
-/// One thinking or tool row. Thinking is painted as prose; a tool shows its
-/// parsed result. Raw request/response JSON is never rendered.
+/// One thinking, tool-call, tool-result or error block. Thinking is painted as
+/// streaming prose; a tool call prints its arguments and its result sits in a
+/// separate block with its own call time.
 function AgentStepRow({
   step,
   index,
+  fallbackAt = 0,
   rawTools = false,
   foldAll = false,
 }: {
   step: FishAgentStep;
   index: number;
+  fallbackAt?: number;
   rawTools?: boolean;
   foldAll?: boolean;
 }) {
   const state = STATE_LABEL[step.state] || STATE_LABEL.running;
   const thinking = step.kind === 'thinking';
   const error = step.kind === 'error';
+  const call = step.kind === 'tool_call';
+  const result = step.kind === 'tool_result';
+  const running = step.state === 'running';
   const thought = String(step.thinking || (thinking ? step.detail : '') || '').trim();
   const errorText = step.thinking || step.detail || '未知错误';
-  // Both thinking and tool rows start folded; only an error row opens itself
-  // unless the caller asks every block to stay folded.
-  const autoOpen = error && !foldAll;
+  // Errors and live blocks (thinking / tool result) open themselves unless
+  // the caller asks every block to stay folded. Once opened they stay open so
+  // the finished answer does not vanish the moment streaming stops.
+  const autoOpen = !foldAll && (error || (running && (thinking || result)));
   const [open, setOpen] = useState(autoOpen);
+  const wasAuto = useRef(autoOpen);
 
   useEffect(() => {
-    // A live row opens while it runs; when it settles it folds back into the
-    // compact transcript. A row the owner opened manually has `autoOpen`
-    // false, so this never fights an explicit toggle.
-    setOpen(autoOpen);
+    if (autoOpen && !wasAuto.current) setOpen(true);
+    wasAuto.current = autoOpen;
   }, [autoOpen]);
+
+  const at = step.at > 0 ? step.at : fallbackAt;
+  const time = formatCallTime(at);
+  const label = step.title || step.tool || '';
 
   if (!thinking && !error && step.tool === 'recommend_videos' && step.state === 'ok') {
     const data = parseJson(step.output);
@@ -667,6 +774,7 @@ function AgentStepRow({
           <span className="agent-badge failed">失败</span>
           {!open ? <span className="agent-preview">{textOf(errorText, 180)}</span> : null}
           <span className="agent-tail">
+            {time ? <span className="agent-call-time" title="调用时间">{time}</span> : null}
             {step.ms ? <span className="agent-timing">{formatMs(step.ms)}</span> : null}
             <Chevron open={open} />
           </span>
@@ -680,6 +788,14 @@ function AgentStepRow({
     );
   }
 
+  const titleText = thinking
+    ? '思考'
+    : call
+      ? `工具调用：${label}`
+      : result
+        ? `工具调用结果：${label}`
+        : `工具调用：${step.tool || label}`;
+
   return (
     <div className={`agent-card agent-step ${step.kind} ${step.state} ${open ? 'open' : ''}`} data-step-index={index}>
       <button
@@ -689,9 +805,7 @@ function AgentStepRow({
         aria-expanded={open}
       >
         <span className={`agent-dot ${step.kind} ${step.state}`} />
-        <span className="agent-title">
-          {thinking ? '思考' : `工具调用：${step.tool || step.title}`}
-        </span>
+        <span className="agent-title">{titleText}</span>
         <span className={`agent-badge ${state.tone}`}>{state.label}</span>
         {thinking
           ? step.meta && step.meta !== state.label
@@ -700,10 +814,13 @@ function AgentStepRow({
           : <span className="agent-meta">{step.title || step.id}</span>}
         {!open ? (
           <span className="agent-preview">
-            {thinking ? textOf(thought || '（这一轮没有文字）', 180) : step.detail}
+            {thinking
+              ? textOf(thought || (running ? '正在思考…' : '（这一轮没有思考文本）'), 180)
+              : step.detail}
           </span>
         ) : null}
         <span className="agent-tail">
+          {time ? <span className="agent-call-time" title="调用时间">{time}</span> : null}
           {step.ms ? <span className="agent-timing">{formatMs(step.ms)}</span> : null}
           {step.bytes ? <span className="agent-usage">{formatBytes(step.bytes)}</span> : null}
           {step.tokens ? <span className="agent-usage">{formatCount(step.tokens)} tok</span> : null}
@@ -714,8 +831,28 @@ function AgentStepRow({
       {open ? (
         thinking ? (
           <div className="agent-thinking-body">
-            <RichText text={thought || '（这一轮没有文字）'} />
+            {running && !thought ? (
+              <div className="agent-stream-wait">
+                <span>{step.detail || '正在思考…'}</span>
+                <span className="agent-cursor" />
+              </div>
+            ) : (
+              <RichText text={thought || '（这一轮没有思考文本）'} streaming={running} />
+            )}
           </div>
+        ) : call ? (
+          <ToolCallBody step={step} raw={rawTools} />
+        ) : result ? (
+          running && !step.output ? (
+            <div className="agent-tool-preview">
+              <div className="agent-tool-empty agent-stream-wait">
+                <span>{step.detail || '等待工具返回…'}</span>
+                <span className="agent-cursor" />
+              </div>
+            </div>
+          ) : (
+            <ToolPreview step={step} expanded raw={rawTools} />
+          )
         ) : (
           <>
             <ToolPreview step={step} expanded raw={rawTools} />
@@ -780,6 +917,47 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+function rawArgsPreview(text?: string): string {
+  const compact = String(text || '').replace(/\s+/g, ' ').trim();
+  return compact.length > 180 ? `${compact.slice(0, 179)}…` : compact;
+}
+
+type RenderRow = { key: string; step: FishAgentStep; index: number };
+
+/// Split legacy combined tool rows (`kind: "tool"` carrying both arguments and
+/// output) into a 工具调用 block and a 工具调用结果 block so old saved chats and
+/// the legacy watch transcript read the same as new streaming turns.
+function expandTranscriptSteps(steps: FishAgentStep[]): RenderRow[] {
+  const rows: RenderRow[] = [];
+  steps.forEach((step, index) => {
+    if (step.kind === 'tool') {
+      const callStep: FishAgentStep = {
+        ...step,
+        id: `${step.id}-call`,
+        kind: 'tool_call',
+        state: 'ok',
+        detail: rawArgsPreview(step.arguments),
+        output: '',
+        images: [],
+        ms: 0,
+        bytes: 0,
+        tokens: 0,
+      };
+      rows.push({ key: callStep.id, step: callStep, index });
+      const resultStep: FishAgentStep = {
+        ...step,
+        id: `${step.id}-result`,
+        kind: 'tool_result',
+        images: step.images || [],
+      };
+      rows.push({ key: resultStep.id, step: resultStep, index });
+      return;
+    }
+    rows.push({ key: step.id, step, index });
+  });
+  return rows;
+}
+
 /// 养鱼 · Agent 看片过程.
 ///
 /// A flat transcript: each model turn is readable prose, each tool call paints
@@ -824,11 +1002,23 @@ export function AgentTrace({
   );
   const systemText = agent?.system_prompt || systemPrompt || '';
   const userText = agent?.user_prompt || userPrompt || '';
+  const fallbackAt = Number(agent?.started_at || 0) * 1000;
+  const rows = expandTranscriptSteps(steps);
+  const hasLiveBlock = rows.some(
+    (row) =>
+      row.step.state === 'running' &&
+      (row.step.kind === 'thinking' ||
+        row.step.kind === 'assistant' ||
+        row.step.kind === 'tool_result'),
+  );
   const waiting = Boolean(agent && (agent.state === 'running' || agent.state === 'waiting'));
-  // A cheap signature that changes when a row's state/detail moves, so the
-  // tail keeps following even when several updates land in the same second.
+  // A cheap signature that changes when a row's state/detail/text moves, so
+  // the tail keeps following while the model streams into a block.
   const signature = steps
-    .map((step) => `${step.id}:${step.state}:${step.detail}:${step.ms}:${step.images?.length || 0}`)
+    .map(
+      (step) =>
+        `${step.id}:${step.state}:${step.detail}:${step.ms}:${step.thinking?.length || 0}:${step.output?.length || 0}:${step.images?.length || 0}`,
+    )
     .join('|');
 
   useEffect(() => {
@@ -882,12 +1072,30 @@ export function AgentTrace({
             />
           </div>
         ) : null}
-        {steps.map((step, index) => (
+        {rows.map(({ key, step, index }) => (
           step.kind === 'user' || step.kind === 'assistant'
-            ? <ChatMessage key={step.id} step={step} index={index} defaultOpen={foldAll ? false : index === lastAssistant} />
-            : <AgentStepRow key={step.id} step={step} index={index} rawTools={rawTools} foldAll={foldAll} />
+            ? (
+              <ChatMessage
+                key={key}
+                step={step}
+                index={index}
+                fallbackAt={fallbackAt}
+                defaultOpen={foldAll ? false : index === lastAssistant}
+                foldAll={foldAll}
+              />
+            )
+            : (
+              <AgentStepRow
+                key={key}
+                step={step}
+                index={index}
+                fallbackAt={fallbackAt}
+                rawTools={rawTools}
+                foldAll={foldAll}
+              />
+            )
         ))}
-        {waiting ? (
+        {waiting && !hasLiveBlock ? (
           <div className="agent-waiting">
             <span className="agent-dot thinking running" />
             <span className="agent-waiting-text">{agent?.note || '正在思考…'}</span>

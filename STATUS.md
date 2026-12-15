@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.185\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.186\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.186 Agent 对话流式生成、块调用时间与工具调用 / 结果拆分**：
+  - 工具调用拆成「工具调用」与「工具调用结果」两个独立折叠块：调用块显示参数，结果块显示输出 / 图片 / 错误；工具执行期间结果块先建立并显示等待光标；旧历史中的合并工具行在渲染时自动拆分兼容。
+  - 所有对话块（用户消息、思考、工具调用、工具调用结果、回复、错误）都显示调用时间（本地 `HH:MM:SS`，跨天带日期）与耗时；`AgentStepView.at` 记录 Unix 毫秒创建时间，更新时保留原始调用时间。
+  - 对话模型请求改为 SSE 流式（`stream: true` + `stream_options.include_usage`）：每轮先建立「思考」块再发请求，推理与回复增量实时写入块中；运行中的思考 / 回复 / 结果块默认展开并带闪烁光标，回复块在首个正文增量到达时自动建立并流式填充。
+  - 对话进行中前端轮询加快到 100ms，流式增量后端约 60ms 合并刷新一次；非流式 JSON 响应仍可回退解析；新增内部 QA 覆盖 `O11A1_MODEL_ENDPOINT`。
 - **0.9.185 Agent 顶栏精简、历史记录与工具改为独立标签页**：
   - 顶栏右上角移除与「统计」标签重复的统计按钮，以及对话记录、工具两个图标入口；对话标签下只保留「新对话」+。
   - 新增「历史记录」标签页：展示全部已保存对话（条数、更新时间、用时 / token / 费用）、单个删除、新对话，并提供两段确认的「清空」按钮；新增 engine RPC `fish.agent.chat.clear` 清空全部对话记录及工作目录并开启新对话。
@@ -1048,6 +1053,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.186.exe`（待构建）。
+- `release-0.9.186/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.186 验证：`o11a1-core` 306 项测试通过（新增 SSE 流式解析 / 回调、流式请求返回 JSON 回退、块调用时间与删除测试）；`native_player` 122 项测试通过；`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测思考 / 回复流式、闪烁光标、工具调用与结果拆分、全部块调用时间、完成后历史重载恢复。
 - 产物：`release/O11A1 Setup 0.9.185.exe`（228,330,149 字节，SHA-256 `006111A2448132C0318980D9CA625F534A7D76F61EE0BC62201FC28184AA735C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.185/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.185 验证：`o11a1-core` 303 项测试通过（新增 `clear_chats_removes_every_saved_chat`）；`native_player` 122 项测试通过；`npm run typecheck` 通过；Electron 隔离 profile 实测历史记录列表、两段确认清空（数据库清零并回到空聊天）、工具页及顶栏仅剩「新对话」按钮。

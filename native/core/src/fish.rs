@@ -1025,7 +1025,12 @@ impl EngineConfig {
     fn from_settings(settings: &Settings) -> Self {
         let model = settings::normalise_fish_model(&settings.fish_model);
         let key = settings.deepseek_key.trim().to_string();
-        let endpoint = OPENCODE_GO_URL.to_string();
+        // Internal QA/proxy override; normal builds talk to OpenCode Go.
+        let endpoint = std::env::var("O11A1_MODEL_ENDPOINT")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| OPENCODE_GO_URL.to_string());
         EngineConfig {
             key: key.clone(),
             model: model.clone(),
@@ -1409,11 +1414,17 @@ struct AgentAsk {
     response: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct AgentToolCall {
     id: String,
     name: String,
     arguments: String,
+}
+
+/// Streaming callbacks for one model request. The callback receives the raw
+/// reasoning / content deltas as they arrive from the SSE stream.
+struct AskStream<'a> {
+    on_delta: &'a mut dyn FnMut(&str, &str),
 }
 
 /// One watched segment, kept for the verdict's evidence.
@@ -4582,6 +4593,7 @@ impl FishEngine {
                 &messages,
                 &tools,
                 &gateway_session,
+                None,
             )) {
                 Ok(asked) => asked,
                 Err(error) => {
@@ -6236,6 +6248,10 @@ impl FishEngine {
         self.agent_with(|agent| agent.update_step(step));
     }
 
+    fn agent_remove(&self, id: &str) {
+        self.agent_with(|agent| agent.remove_step(id));
+    }
+
     fn agent_set_video(&self, opened: &OpenedVideo) {
         self.agent_with(|agent| {
             agent.set_video(
@@ -6374,6 +6390,7 @@ impl FishEngine {
                 config,
                 &messages_for_display(&messages),
                 &tools,
+                false,
             );
             let request_json = clip(&pretty_json(&request), 24_000);
             let think_id = self.agent_next_id("think");
@@ -6392,7 +6409,7 @@ impl FishEngine {
 
             let ask_started = Instant::now();
             let asked = runtime().block_on(async {
-                let ask = self.ask_agent_with_retry(config, &messages, &tools, &gateway_session);
+                let ask = self.ask_agent_with_retry(config, &messages, &tools, &gateway_session, None);
                 let cancel = wait_cancel(self.cancel_current.clone());
                 tokio::pin!(ask);
                 tokio::pin!(cancel);
@@ -6653,8 +6670,16 @@ impl FishEngine {
                 bail!("已取消");
             }
             self.progress_note(format!("Agent 第 {} 轮思考…", turn + 1));
-            self.agent_with(|agent| {
-                agent.note = format!("第 {} 轮 · 正在思考…", turn + 1);
+            let think_id = self.agent_next_id("think");
+            self.agent_push(AgentStepView {
+                id: think_id.clone(),
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: config.model.clone(),
+                state: "running".to_string(),
+                detail: format!("第 {} 轮 · 等待 DeepSeek…", turn + 1),
+                tool: "deepseek".to_string(),
+                ..AgentStepView::default()
             });
             let mut system_content = agent_tools::CHAT_SYSTEM_PROMPT.to_string();
             let taste = self.rec_taste_block();
@@ -6685,16 +6710,85 @@ impl FishEngine {
             });
 
             let ask_started = Instant::now();
-            let ask_result = runtime().block_on(async {
-                let ask = self.ask_agent_with_retry(config, &chat.messages, &tools, &chat.session);
-                let cancel = wait_cancel(self.cancel_current.clone());
-                tokio::pin!(ask);
-                tokio::pin!(cancel);
-                match futures::future::select(ask, cancel).await {
-                    futures::future::Either::Left((result, _)) => result,
-                    futures::future::Either::Right((_, _)) => Err(anyhow!("已取消")),
+            let mut reply_id: Option<String> = None;
+            let mut live_reasoning = String::new();
+            let mut live_content = String::new();
+            let mut last_stream_flush = Instant::now();
+            let mut on_delta = |reasoning_delta: &str, content_delta: &str| {
+                if !reasoning_delta.is_empty() {
+                    live_reasoning.push_str(reasoning_delta);
                 }
-            });
+                if !content_delta.is_empty() {
+                    live_content.push_str(content_delta);
+                    if reply_id.is_none() {
+                        let id = self.agent_next_id("reply");
+                        reply_id = Some(id.clone());
+                        self.agent_push(AgentStepView {
+                            id,
+                            kind: "assistant".to_string(),
+                            title: "Agent".to_string(),
+                            state: "running".to_string(),
+                            detail: clip(&collapse_ws(&live_content), 180),
+                            thinking: clip(&live_content, 12_000),
+                            tool: "assistant".to_string(),
+                            ..AgentStepView::default()
+                        });
+                        last_stream_flush = Instant::now();
+                        return;
+                    }
+                }
+                if last_stream_flush.elapsed() < Duration::from_millis(60) {
+                    return;
+                }
+                last_stream_flush = Instant::now();
+                if !live_reasoning.is_empty() {
+                    self.agent_update(AgentStepView {
+                        id: think_id.clone(),
+                        kind: "thinking".to_string(),
+                        title: "思考".to_string(),
+                        meta: config.model.clone(),
+                        state: "running".to_string(),
+                        detail: clip(&collapse_ws(&live_reasoning), 180),
+                        thinking: clip(&live_reasoning, 12_000),
+                        tool: "deepseek".to_string(),
+                        ..AgentStepView::default()
+                    });
+                }
+                if let Some(id) = reply_id.clone() {
+                    self.agent_update(AgentStepView {
+                        id,
+                        kind: "assistant".to_string(),
+                        title: "Agent".to_string(),
+                        state: "running".to_string(),
+                        detail: clip(&collapse_ws(&live_content), 180),
+                        thinking: clip(&live_content, 12_000),
+                        tool: "assistant".to_string(),
+                        ..AgentStepView::default()
+                    });
+                }
+            };
+            let ask_result = {
+                let mut sink = AskStream {
+                    on_delta: &mut on_delta,
+                };
+                runtime().block_on(async {
+                    let ask = self.ask_agent_with_retry(
+                        config,
+                        &chat.messages,
+                        &tools,
+                        &chat.session,
+                        Some(&mut sink),
+                    );
+                    let cancel = wait_cancel(self.cancel_current.clone());
+                    tokio::pin!(ask);
+                    tokio::pin!(cancel);
+                    match futures::future::select(ask, cancel).await {
+                        futures::future::Either::Left((result, _)) => result,
+                        futures::future::Either::Right((_, _)) => Err(anyhow!("已取消")),
+                    }
+                })
+            };
+            drop(on_delta);
             // Count every model call that actually consumed time, including
             // cancelled or failed requests, in both the persisted conversation
             // and the live usage header.
@@ -6703,7 +6797,47 @@ impl FishEngine {
             self.agent_with(|agent| {
                 agent.model_ms = agent.model_ms.saturating_add(ask_ms);
             });
-            let asked = ask_result?;
+            let asked = match ask_result {
+                Ok(asked) => asked,
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    let row_state = if message.contains("已取消") {
+                        "skipped"
+                    } else {
+                        "failed"
+                    };
+                    self.agent_update(AgentStepView {
+                        id: think_id.clone(),
+                        kind: "thinking".to_string(),
+                        title: "思考".to_string(),
+                        meta: config.model.clone(),
+                        state: row_state.to_string(),
+                        detail: clip(&message, 240),
+                        thinking: clip(&live_reasoning, 12_000),
+                        tool: "deepseek".to_string(),
+                        ms: ask_ms,
+                        ..AgentStepView::default()
+                    });
+                    if let Some(id) = reply_id.take() {
+                        if live_content.trim().is_empty() {
+                            self.agent_remove(&id);
+                        } else {
+                            self.agent_update(AgentStepView {
+                                id,
+                                kind: "assistant".to_string(),
+                                title: "Agent".to_string(),
+                                state: row_state.to_string(),
+                                detail: clip(&collapse_ws(&live_content), 180),
+                                thinking: clip(&live_content, 12_000),
+                                tool: "assistant".to_string(),
+                                ms: ask_ms,
+                                ..AgentStepView::default()
+                            });
+                        }
+                    }
+                    return Err(error);
+                }
+            };
             if self.stale_or_cancelled(generation) {
                 bail!("已取消");
             }
@@ -6718,21 +6852,36 @@ impl FishEngine {
                 asked.cost_cny,
             );
 
-            if !asked.reasoning.trim().is_empty() {
-                self.agent_push(AgentStepView {
-                    id: self.agent_next_id("think"),
-                    kind: "thinking".to_string(),
-                    title: "思考".to_string(),
-                    meta: config.model.clone(),
-                    state: "ok".to_string(),
-                    detail: clip(&collapse_ws(&asked.reasoning), 180),
-                    thinking: clip(&asked.reasoning, 12_000),
-                    tool: "deepseek".to_string(),
-                    ms: ask_ms,
-                    tokens: asked.tokens_in.saturating_add(asked.tokens_out),
-                    ..AgentStepView::default()
-                });
-            }
+            let thought_preview = if !asked.reasoning.trim().is_empty() {
+                clip(&collapse_ws(&asked.reasoning), 180)
+            } else if !asked.tool_calls.is_empty() {
+                format!(
+                    "决定调用：{}",
+                    asked
+                        .tool_calls
+                        .iter()
+                        .map(|call| call.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else if !asked.content.trim().is_empty() {
+                clip(&collapse_ws(&asked.content), 180)
+            } else {
+                "本轮没有返回思考文本".to_string()
+            };
+            self.agent_update(AgentStepView {
+                id: think_id.clone(),
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: config.model.clone(),
+                state: "ok".to_string(),
+                detail: thought_preview,
+                thinking: clip(&asked.reasoning, 12_000),
+                tool: "deepseek".to_string(),
+                ms: ask_ms,
+                tokens: asked.tokens_in.saturating_add(asked.tokens_out),
+                ..AgentStepView::default()
+            });
 
             let mut assistant = serde_json::json!({
                 "role": "assistant",
@@ -6763,8 +6912,12 @@ impl FishEngine {
             compact_image_messages(&mut chat.messages);
 
             if !asked.content.trim().is_empty() {
-                self.agent_push(AgentStepView {
-                    id: self.agent_next_id("reply"),
+                let had_placeholder = reply_id.is_some();
+                let reply_step_id = reply_id
+                    .take()
+                    .unwrap_or_else(|| self.agent_next_id("reply"));
+                let step = AgentStepView {
+                    id: reply_step_id,
                     kind: "assistant".to_string(),
                     title: "Agent".to_string(),
                     state: "ok".to_string(),
@@ -6773,7 +6926,14 @@ impl FishEngine {
                     tool: "assistant".to_string(),
                     ms: ask_ms,
                     ..AgentStepView::default()
-                });
+                };
+                if had_placeholder {
+                    self.agent_update(step);
+                } else {
+                    self.agent_push(step);
+                }
+            } else if let Some(id) = reply_id.take() {
+                self.agent_remove(&id);
             }
 
             if asked.tool_calls.is_empty() {
@@ -6786,6 +6946,7 @@ impl FishEngine {
                     bail!("已取消");
                 }
                 let tool_step_id = self.agent_next_id("tool");
+                let tool_result_id = self.agent_next_id("result");
                 let label = agent_tools::tool_label(&call.name);
                 let args_pretty = clip(
                     &pretty_json(
@@ -6794,13 +6955,25 @@ impl FishEngine {
                     ),
                     12_000,
                 );
+                let args_preview = clip(&collapse_ws(&call.arguments), 180);
                 self.agent_push(AgentStepView {
                     id: tool_step_id.clone(),
-                    kind: "tool".to_string(),
+                    kind: "tool_call".to_string(),
+                    title: label.to_string(),
+                    meta: call.name.clone(),
+                    state: "ok".to_string(),
+                    detail: args_preview,
+                    arguments: args_pretty.clone(),
+                    tool: call.name.clone(),
+                    ..AgentStepView::default()
+                });
+                self.agent_push(AgentStepView {
+                    id: tool_result_id.clone(),
+                    kind: "tool_result".to_string(),
                     title: label.to_string(),
                     meta: call.name.clone(),
                     state: "running".to_string(),
-                    detail: format!("调用 {}", call.name),
+                    detail: "等待工具返回…".to_string(),
                     arguments: args_pretty.clone(),
                     tool: call.name.clone(),
                     ..AgentStepView::default()
@@ -6842,8 +7015,8 @@ impl FishEngine {
                             image_messages.push(serde_json::json!({ "role": "user", "content": parts }));
                         }
                         self.agent_update(AgentStepView {
-                            id: tool_step_id,
-                            kind: "tool".to_string(),
+                            id: tool_result_id,
+                            kind: "tool_result".to_string(),
                             title: label.to_string(),
                             meta: call.name.clone(),
                             state: "ok".to_string(),
@@ -6861,8 +7034,8 @@ impl FishEngine {
                         let message = format!("{error:#}");
                         let error_json = pretty_json(&serde_json::json!({ "error": message }));
                         self.agent_update(AgentStepView {
-                            id: tool_step_id,
-                            kind: "tool".to_string(),
+                            id: tool_result_id,
+                            kind: "tool_result".to_string(),
                             title: label.to_string(),
                             meta: call.name.clone(),
                             state: "failed".to_string(),
@@ -10346,6 +10519,7 @@ impl FishEngine {
         messages: &[serde_json::Value],
         tools: &serde_json::Value,
         session: &str,
+        mut stream: Option<&mut AskStream<'_>>,
     ) -> Result<AgentAsk> {
         let mut last_error = None;
         let mut retried = 0u32;
@@ -10353,7 +10527,10 @@ impl FishEngine {
             if self.cancel_current.load(Ordering::SeqCst) {
                 bail!("已取消");
             }
-            match self.ask_agent(config, messages, tools, session).await {
+            match self
+                .ask_agent(config, messages, tools, session, stream.as_deref_mut())
+                .await
+            {
                 Ok(ask) => return Ok(ask),
                 Err(error) => {
                     if attempt >= 2
@@ -10395,8 +10572,10 @@ impl FishEngine {
         messages: &[serde_json::Value],
         tools: &serde_json::Value,
         session: &str,
+        stream: Option<&mut AskStream<'_>>,
     ) -> Result<AgentAsk> {
-        let body = agent_request(config, messages, tools);
+        let streaming_requested = stream.is_some();
+        let body = agent_request(config, messages, tools, streaming_requested);
         let response = self
             .http
             .post(&config.endpoint)
@@ -10407,66 +10586,28 @@ impl FishEngine {
             .await
             .context("请求模型 API 失败")?;
         let status = response.status();
-        let text = response.text().await.context("读取模型 API 响应失败")?;
         if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
             return Err(anyhow!(
                 "模型 API 返回 HTTP {}：{}",
                 status.as_u16(),
                 clip(&text, 300)
             ));
         }
-        let parsed: ChatResp =
-            serde_json::from_str(&text).map_err(|err| anyhow!("模型 API 响应解析失败：{err}"))?;
-        let usage = parsed.usage.unwrap_or_default();
-        let tokens_cached = usage.cached_tokens();
-        let cost_cny = deepseek_cost_cny(
-            tokens_cached,
-            usage.prompt_tokens.saturating_sub(tokens_cached),
-            usage.completion_tokens,
-            deepseek_is_peak(SystemTime::now()),
-        );
-        let choice = parsed
-            .choices
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow!("模型没有返回 choice"))?;
-        let finish_reason = choice.finish_reason;
-        let message = choice
-            .message
-            .ok_or_else(|| anyhow!("模型没有返回 message"))?;
-        let reasoning_chars = message.reasoning_content.chars().count();
-        let tool_calls = message
-            .tool_calls
-            .into_iter()
-            .map(|call| AgentToolCall {
-                id: call.id,
-                name: call.function.name,
-                arguments: call.function.arguments,
-            })
-            .collect::<Vec<_>>();
-        let content = message.content.unwrap_or_default();
-        if content.trim().is_empty() && tool_calls.is_empty() {
-            crate::debug_log(&format!(
-                "model empty response finish_reason={finish_reason} reasoning_chars={reasoning_chars}"
-            ));
-            return Err(anyhow!(
-                "模型返回了空内容（finish_reason={finish_reason}，reasoning {reasoning_chars} 字符）。可能是输出上限用尽，请重试或把任务拆小。"
-            ));
+        let is_event_stream = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_ascii_lowercase().contains("text/event-stream"))
+            .unwrap_or(false);
+        if streaming_requested && is_event_stream {
+            return read_stream_ask(config, response, stream).await;
         }
-        let response = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|value| serde_json::to_string_pretty(&value).ok())
-            .unwrap_or_else(|| clip(&text, 24_000));
-        Ok(AgentAsk {
-            content,
-            reasoning: message.reasoning_content,
-            tool_calls,
-            tokens_in: usage.prompt_tokens,
-            tokens_out: usage.completion_tokens,
-            tokens_cached,
-            cost_cny,
-            response,
-        })
+        let text = response.text().await.context("读取模型 API 响应失败")?;
+        if streaming_requested && text.trim_start().starts_with("data:") {
+            return parse_stream_text_ask(config, &text, stream);
+        }
+        parse_ask_response(&text)
     }
 
     // -- signals -----------------------------------------------------------
@@ -12710,16 +12851,299 @@ fn agent_request(
     config: &EngineConfig,
     messages: &[serde_json::Value],
     tools: &serde_json::Value,
+    stream: bool,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "model": config.model,
         "messages": messages,
         "tools": tools,
         "tool_choice": "auto",
         "temperature": 0.4,
         "max_tokens": 384_000,
-        "stream": false,
+        "stream": stream,
+    });
+    if stream {
+        body["stream_options"] = serde_json::json!({ "include_usage": true });
+    }
+    body
+}
+
+/// Parsed answer for a non-streamed (JSON) model response.
+fn parse_ask_response(text: &str) -> Result<AgentAsk> {
+    let parsed: ChatResp =
+        serde_json::from_str(text).map_err(|err| anyhow!("模型 API 响应解析失败：{err}"))?;
+    let usage = parsed.usage.unwrap_or_default();
+    let tokens_cached = usage.cached_tokens();
+    let cost_cny = deepseek_cost_cny(
+        tokens_cached,
+        usage.prompt_tokens.saturating_sub(tokens_cached),
+        usage.completion_tokens,
+        deepseek_is_peak(SystemTime::now()),
+    );
+    let choice = parsed
+        .choices
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("模型没有返回 choice"))?;
+    let finish_reason = choice.finish_reason;
+    let message = choice
+        .message
+        .ok_or_else(|| anyhow!("模型没有返回 message"))?;
+    let reasoning_chars = message.reasoning_content.chars().count();
+    let tool_calls = message
+        .tool_calls
+        .into_iter()
+        .map(|call| AgentToolCall {
+            id: call.id,
+            name: call.function.name,
+            arguments: call.function.arguments,
+        })
+        .collect::<Vec<_>>();
+    let content = message.content.unwrap_or_default();
+    if content.trim().is_empty() && tool_calls.is_empty() {
+        crate::debug_log(&format!(
+            "model empty response finish_reason={finish_reason} reasoning_chars={reasoning_chars}"
+        ));
+        return Err(anyhow!(
+            "模型返回了空内容（finish_reason={finish_reason}，reasoning {reasoning_chars} 字符）。可能是输出上限用尽，请重试或把任务拆小。"
+        ));
+    }
+    let response = serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|value| serde_json::to_string_pretty(&value).ok())
+        .unwrap_or_else(|| clip(text, 24_000));
+    Ok(AgentAsk {
+        content,
+        reasoning: message.reasoning_content,
+        tool_calls,
+        tokens_in: usage.prompt_tokens,
+        tokens_out: usage.completion_tokens,
+        tokens_cached,
+        cost_cny,
+        response,
     })
+}
+
+/// Folds OpenAI-compatible `chat.completion.chunk` events into one AgentAsk.
+#[derive(Default)]
+struct AgentStreamAccum {
+    id: String,
+    model: String,
+    content: String,
+    reasoning: String,
+    tool_calls: Vec<AgentToolCall>,
+    finish_reason: String,
+    usage: Option<ChatUsage>,
+    done: bool,
+}
+
+impl AgentStreamAccum {
+    /// Apply one SSE JSON payload and return the reasoning / content deltas
+    /// that arrived in this chunk so the UI can stream them.
+    fn feed(&mut self, chunk: ChatStreamChunk) -> Result<(String, String)> {
+        if let Some(error) = chunk.error.as_ref() {
+            let message = error
+                .get("message")
+                .and_then(|value| value.as_str())
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| error.to_string());
+            bail!("模型流式响应出错：{message}");
+        }
+        if !chunk.id.is_empty() {
+            self.id = chunk.id;
+        }
+        if !chunk.model.is_empty() {
+            self.model = chunk.model;
+        }
+        if let Some(usage) = chunk.usage {
+            self.usage = Some(usage);
+        }
+        let mut reasoning_delta = String::new();
+        let mut content_delta = String::new();
+        for choice in chunk.choices {
+            if !choice.finish_reason.is_empty() {
+                self.finish_reason = choice.finish_reason;
+            }
+            let delta = choice.delta;
+            let reasoning = if !delta.reasoning_content.is_empty() {
+                delta.reasoning_content
+            } else {
+                delta.reasoning
+            };
+            if !reasoning.is_empty() {
+                self.reasoning.push_str(&reasoning);
+                reasoning_delta.push_str(&reasoning);
+            }
+            if !delta.content.is_empty() {
+                self.content.push_str(&delta.content);
+                content_delta.push_str(&delta.content);
+            }
+            for call in delta.tool_calls {
+                let index = call.index;
+                if index >= 128 {
+                    continue;
+                }
+                while self.tool_calls.len() <= index {
+                    self.tool_calls.push(AgentToolCall::default());
+                }
+                let slot = &mut self.tool_calls[index];
+                if !call.id.is_empty() {
+                    slot.id = call.id;
+                }
+                if !call.function.name.is_empty() {
+                    slot.name = call.function.name;
+                }
+                if !call.function.arguments.is_empty() {
+                    slot.arguments.push_str(&call.function.arguments);
+                }
+            }
+        }
+        Ok((reasoning_delta, content_delta))
+    }
+
+    fn into_ask(self, config: &EngineConfig) -> Result<AgentAsk> {
+        let AgentStreamAccum {
+            id,
+            model,
+            content,
+            reasoning,
+            tool_calls,
+            finish_reason,
+            usage,
+            done: _,
+        } = self;
+        let tool_calls: Vec<AgentToolCall> = tool_calls
+            .into_iter()
+            .filter(|call| !call.name.trim().is_empty() || !call.arguments.trim().is_empty())
+            .collect();
+        let reasoning_chars = reasoning.chars().count();
+        if content.trim().is_empty() && tool_calls.is_empty() {
+            crate::debug_log(&format!(
+                "model empty stream response finish_reason={finish_reason} reasoning_chars={reasoning_chars}"
+            ));
+            return Err(anyhow!(
+                "模型返回了空内容（finish_reason={finish_reason}，reasoning {reasoning_chars} 字符）。可能是输出上限用尽，请重试或把任务拆小。"
+            ));
+        }
+        let usage = usage.unwrap_or_default();
+        let tokens_cached = usage.cached_tokens();
+        let cost_cny = deepseek_cost_cny(
+            tokens_cached,
+            usage.prompt_tokens.saturating_sub(tokens_cached),
+            usage.completion_tokens,
+            deepseek_is_peak(SystemTime::now()),
+        );
+        let response_value = serde_json::json!({
+            "id": &id,
+            "object": "chat.completion",
+            "model": if model.is_empty() { config.model.clone() } else { model },
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": &content,
+                    "reasoning_content": &reasoning,
+                    "tool_calls": tool_calls.iter().map(|call| serde_json::json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": { "name": call.name, "arguments": call.arguments }
+                    })).collect::<Vec<_>>(),
+                },
+                "finish_reason": &finish_reason,
+            }],
+            "usage": {
+                "prompt_tokens": usage.prompt_tokens,
+                "completion_tokens": usage.completion_tokens,
+                "total_tokens": usage.prompt_tokens.saturating_add(usage.completion_tokens),
+                "prompt_cache_hit_tokens": usage.prompt_cache_hit_tokens,
+                "prompt_tokens_details": { "cached_tokens": usage.prompt_tokens_details.cached_tokens },
+                "opencode": { "tokens": { "cache_read": usage.opencode.tokens.cache_read } },
+            },
+        });
+        let response =
+            serde_json::to_string_pretty(&response_value).unwrap_or_else(|_| "{}".to_string());
+        Ok(AgentAsk {
+            content,
+            reasoning,
+            tool_calls,
+            tokens_in: usage.prompt_tokens,
+            tokens_out: usage.completion_tokens,
+            tokens_cached,
+            cost_cny,
+            response,
+        })
+    }
+}
+
+/// Consume one SSE line. Returns true on `[DONE]`.
+fn apply_sse_line(
+    line: &str,
+    acc: &mut AgentStreamAccum,
+    stream: &mut Option<&mut AskStream<'_>>,
+) -> Result<bool> {
+    let Some(data) = line.trim_start().strip_prefix("data:") else {
+        return Ok(false);
+    };
+    let data = data.trim();
+    if data.is_empty() {
+        return Ok(false);
+    }
+    if data == "[DONE]" {
+        return Ok(true);
+    }
+    let chunk: ChatStreamChunk =
+        serde_json::from_str(data).map_err(|err| anyhow!("模型流式响应解析失败：{err}"))?;
+    let (reasoning_delta, content_delta) = acc.feed(chunk)?;
+    if let Some(sink) = stream.as_deref_mut() {
+        if !reasoning_delta.is_empty() || !content_delta.is_empty() {
+            (sink.on_delta)(&reasoning_delta, &content_delta);
+        }
+    }
+    Ok(false)
+}
+
+async fn read_stream_ask(
+    config: &EngineConfig,
+    response: reqwest::Response,
+    stream: Option<&mut AskStream<'_>>,
+) -> Result<AgentAsk> {
+    use futures::StreamExt;
+    let mut acc = AgentStreamAccum::default();
+    let mut stream = stream;
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut body = response.bytes_stream();
+    'outer: while let Some(chunk) = body.next().await {
+        let chunk = chunk.context("读取模型流式响应失败")?;
+        buffer.extend_from_slice(&chunk);
+        while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+            let raw: Vec<u8> = buffer.drain(..=position).collect();
+            let line = String::from_utf8_lossy(&raw[..raw.len().saturating_sub(1)]);
+            let line = line.trim_end_matches('\r');
+            if apply_sse_line(line, &mut acc, &mut stream)? {
+                acc.done = true;
+                break 'outer;
+            }
+        }
+    }
+    if !acc.done && !buffer.is_empty() {
+        let line = String::from_utf8_lossy(&buffer);
+        let _ = apply_sse_line(line.trim_end_matches('\r'), &mut acc, &mut stream)?;
+    }
+    acc.into_ask(config)
+}
+
+fn parse_stream_text_ask(
+    config: &EngineConfig,
+    text: &str,
+    mut stream: Option<&mut AskStream<'_>>,
+) -> Result<AgentAsk> {
+    let mut acc = AgentStreamAccum::default();
+    for line in text.lines() {
+        if apply_sse_line(line, &mut acc, &mut stream)? {
+            break;
+        }
+    }
+    acc.into_ask(config)
 }
 
 /// The transcript must not store megabytes of base64 contact sheets. Keep the
@@ -14267,6 +14691,50 @@ struct ChatChoice {
     finish_reason: String,
 }
 
+#[derive(Deserialize, Default)]
+struct ChatStreamChunk {
+    #[serde(default, deserialize_with = "null_as_default")]
+    id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    model: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    choices: Vec<ChatStreamChoice>,
+    #[serde(default)]
+    usage: Option<ChatUsage>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize, Default)]
+struct ChatStreamChoice {
+    #[serde(default, deserialize_with = "null_as_default")]
+    delta: ChatStreamDelta,
+    #[serde(default, deserialize_with = "null_as_default")]
+    finish_reason: String,
+}
+
+#[derive(Deserialize, Default)]
+struct ChatStreamDelta {
+    #[serde(default, deserialize_with = "null_as_default")]
+    content: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    reasoning_content: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    reasoning: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    tool_calls: Vec<ChatToolCallDelta>,
+}
+
+#[derive(Deserialize, Default)]
+struct ChatToolCallDelta {
+    #[serde(default, deserialize_with = "null_as_default")]
+    index: usize,
+    #[serde(default, deserialize_with = "null_as_default")]
+    id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    function: ChatFunction,
+}
+
 #[derive(Deserialize)]
 struct ChatMessage {
     #[serde(default)]
@@ -14381,6 +14849,19 @@ mod tests {
     fn cleanup(path: &Path) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    fn test_engine_config(endpoint: &str) -> EngineConfig {
+        EngineConfig {
+            key: "sk-test-key".to_string(),
+            model: "deepseek-v4.1-flash".to_string(),
+            instruction: TEST_INSTRUCTION.to_string(),
+            budget_videos: 1,
+            interval_ms: 10,
+            autofill: false,
+            endpoint: endpoint.to_string(),
+            watch: WatchConfig::default(),
         }
     }
 
@@ -15108,6 +15589,109 @@ mod tests {
         let agent = snapshot.agent.expect("fresh agent");
         assert_eq!(agent.state, "idle");
         assert_eq!(agent.steps.len(), 0);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn streamed_ask_emits_deltas_and_builds_tool_calls() {
+        let sse = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"先看\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"评论\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"结论\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"如下\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"open_video\",\"arguments\":\"{\\\"bvid\\\":\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"BV1demo\\\"}\"}}]}}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let server = SseMockServer::start(sse);
+        let path = temp_db("sse");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let config = test_engine_config(&format!(
+            "http://127.0.0.1:{}/chat/completions",
+            server.port
+        ));
+        let mut reasoning = String::new();
+        let mut content = String::new();
+        let mut chunks = 0usize;
+        let mut on_delta = |reasoning_delta: &str, content_delta: &str| {
+            reasoning.push_str(reasoning_delta);
+            content.push_str(content_delta);
+            chunks += 1;
+        };
+        let asked = {
+            let mut sink = AskStream {
+                on_delta: &mut on_delta,
+            };
+            runtime()
+                .block_on(engine.ask_agent_with_retry(
+                    &config,
+                    &[],
+                    &serde_json::json!([]),
+                    "qa",
+                    Some(&mut sink),
+                ))
+                .expect("streamed ask")
+        };
+        drop(on_delta);
+        assert_eq!(reasoning, "先看评论");
+        assert_eq!(content, "结论如下");
+        assert_eq!(chunks, 4);
+        assert_eq!(asked.reasoning, "先看评论");
+        assert_eq!(asked.content, "结论如下");
+        assert_eq!(asked.tool_calls.len(), 1);
+        assert_eq!(asked.tool_calls[0].name, "open_video");
+        assert_eq!(asked.tool_calls[0].arguments, "{\"bvid\":\"BV1demo\"}");
+        assert_eq!(asked.tokens_in, 100);
+        assert_eq!(asked.tokens_out, 20);
+        assert_eq!(asked.tokens_cached, 40);
+        assert!(asked.cost_cny > 0.0);
+        let body = server
+            .body
+            .recv_timeout(Duration::from_secs(5))
+            .expect("request body");
+        assert!(body.contains("\"stream\":true"));
+        assert!(body.contains("\"include_usage\":true"));
+        let response: serde_json::Value =
+            serde_json::from_str(&asked.response).expect("response json");
+        assert_eq!(response["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(response["choices"][0]["message"]["content"], "结论如下");
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn json_reply_is_used_when_a_streaming_request_gets_plain_json() {
+        let server = MockServer::start(&mock_reply());
+        let path = temp_db("json-fallback");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let config = test_engine_config(&server.endpoint());
+        let mut deltas = 0usize;
+        let mut on_delta = |_: &str, _: &str| {
+            deltas += 1;
+        };
+        let asked = {
+            let mut sink = AskStream {
+                on_delta: &mut on_delta,
+            };
+            runtime()
+                .block_on(engine.ask_agent_with_retry(
+                    &config,
+                    &[],
+                    &serde_json::json!([]),
+                    "qa",
+                    Some(&mut sink),
+                ))
+                .expect("json fallback")
+        };
+        drop(on_delta);
+        assert_eq!(deltas, 0);
+        assert!(asked.content.contains("\"score\": 8"), "content: {}", asked.content);
+        assert_eq!(asked.tokens_in, 1234);
+        assert_eq!(asked.tokens_out, 56);
+        let body = server.request_body();
+        assert!(body.contains("\"stream\":true"));
         drop(engine);
         cleanup(&path);
     }
@@ -16194,6 +16778,68 @@ mod tests {
             self.body
                 .recv_timeout(Duration::from_secs(5))
                 .expect("mock server request body")
+        }
+    }
+
+    /// One-shot SSE server for streaming model tests.
+    struct SseMockServer {
+        port: u16,
+        body: mpsc::Receiver<String>,
+    }
+
+    impl SseMockServer {
+        fn start(events: &str) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse mock server");
+            let port = listener.local_addr().expect("addr").port();
+            let (tx, rx) = mpsc::channel();
+            let events = events.to_string();
+            std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut head: Vec<u8> = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(read) => head.extend_from_slice(&buf[..read]),
+                        Err(_) => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_string();
+                let content_length = text
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                let mut body: Vec<u8> = Vec::new();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    body.extend_from_slice(&head[split + 4..]);
+                }
+                while body.len() < content_length {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(read) => body.extend_from_slice(&buf[..read]),
+                        Err(_) => break,
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&body).to_string());
+                let response_head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                                     Cache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(response_head.as_bytes());
+                for event in events.split_inclusive("\n\n") {
+                    if stream.write_all(event.as_bytes()).is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            });
+            SseMockServer { port, body: rx }
         }
     }
 

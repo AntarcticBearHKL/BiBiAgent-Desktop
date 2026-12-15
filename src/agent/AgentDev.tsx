@@ -862,6 +862,10 @@ function AgentChat() {
     };
   }, [load, loadChats, loadInfo]);
 
+  const chatStreamLive = Boolean(
+    state?.snapshot?.chat_busy ||
+      (state?.snapshot?.agent as FishAgent | null)?.state === 'running',
+  );
   useEffect(() => {
     const activeJob = Boolean(state?.snapshot?.active_running);
     const posterJob = Boolean(state?.snapshot?.poster?.running);
@@ -870,10 +874,22 @@ function AgentChat() {
       state?.snapshot?.state === 'Waiting' ||
       activeJob ||
       posterJob;
-    const timer = setInterval(() => load(true), running ? 1000 : 3000);
-    return () => clearInterval(timer);
+    const delay = chatStreamLive ? 100 : running ? 1000 : 3000;
+    let stopped = false;
+    let timer = 0;
+    const tick = async () => {
+      if (stopped) return;
+      await load(true);
+      if (!stopped) timer = window.setTimeout(tick, delay);
+    };
+    timer = window.setTimeout(tick, delay);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   }, [
     load,
+    chatStreamLive,
     state?.snapshot?.state,
     state?.snapshot?.active_running,
     state?.snapshot?.poster?.running,

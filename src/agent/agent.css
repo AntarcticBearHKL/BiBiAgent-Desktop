@@ -1499,17 +1499,86 @@
   min-height: 30px;
   border: 0;
 }
-.agent-dev-thread .agent-waiting-text,
-.agent-dev-thread .agent-cursor,
-.agent-dev-thread .agent-badge,
 .agent-dev-thread .agent-meta,
-.agent-dev-thread .agent-timing,
 .agent-dev-thread .agent-usage,
 .agent-dev-thread .agent-head {
   display: none;
 }
 .agent-dev-thread .agent-chevron { display: grid; opacity: 0.4; }
 .agent-dev-thread .agent-tail { margin-left: auto; }
+
+.agent-call-time {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.agent-fold-state {
+  flex: none;
+  color: var(--accent);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.agent-fold-dot.running {
+  background: var(--accent);
+  animation: agent-pulse 1.7s var(--ease) infinite;
+}
+.agent-dot.tool_call { background: #c08a3e; }
+.agent-dot.tool_result { background: var(--accent); }
+.agent-dot.tool_result.running { animation: agent-pulse 1.7s var(--ease) infinite; }
+.agent-dot.tool_result.failed { background: var(--danger); }
+.agent-chat-msg-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 86%;
+  min-width: 0;
+}
+.agent-chat-msg-stack .agent-chat-bubble { max-width: 100%; }
+.agent-msg-time {
+  margin-top: 3px;
+  padding-right: 3px;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-stream-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 18px;
+  color: var(--text-faint);
+}
+.agent-rich.streaming > :last-child::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 4px;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: agent-blink 1s steps(2, start) infinite;
+}
+.agent-rich.streaming > ul:last-child::after,
+.agent-rich.streaming > ol:last-child::after {
+  content: none;
+}
+.agent-rich.streaming > ul:last-child > li:last-child::after,
+.agent-rich.streaming > ol:last-child > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 4px;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: agent-blink 1s steps(2, start) infinite;
+}
 .agent-dev-thread .agent-card.agent-step {
   border-bottom: 0;
 }
@@ -1530,6 +1599,12 @@
 .agent-dev-thread .agent-card-body,
 .agent-dev-thread .agent-thinking-body,
 .agent-dev-thread .agent-tool-body {
+  padding-left: 15px;
+}
+.agent-dev-thread .agent-tool-preview {
+  padding-left: 15px;
+}
+.agent-dev-thread .agent-step-extra {
   padding-left: 15px;
 }
 .agent-dev-thread .agent-rich {

@@ -451,6 +451,8 @@ export interface DownloadTask {
 /// the DeepSeek request is the `thinking` row.
 export interface FishAgentStep {
   id: string;
+  /// Unix milliseconds when this block was created (its call time).
+  at: number;
   kind: string;
   title: string;
   meta: string;

@@ -36,7 +36,11 @@ pub struct AgentImageView {
 #[serde(default)]
 pub struct AgentStepView {
     pub id: String,
-    /// `tool`, `thinking` or `note`.
+    /// Unix milliseconds when this block was created (its call time). Zero on
+    /// older persisted rows; `push_step` / `update_step` fill it in.
+    pub at: i64,
+    /// `thinking`, `tool`, `tool_call`, `tool_result`, `assistant`, `user`,
+    /// `note` or `error`.
     pub kind: String,
     pub title: String,
     /// The small line beside the title (`完成`, the model name, …).
@@ -168,7 +172,10 @@ impl AgentView {
 
     /// Append one chronological event. Tool rows have a stable id supplied by
     /// the caller so a running row can be replaced when the tool returns.
-    pub fn push_step(&mut self, step: AgentStepView) {
+    pub fn push_step(&mut self, mut step: AgentStepView) {
+        if step.at <= 0 {
+            step.at = unix_now_ms();
+        }
         if !step.detail.trim().is_empty() {
             self.note = step.detail.clone();
         }
@@ -176,16 +183,40 @@ impl AgentView {
         self.updated_at = unix_now();
     }
 
-    /// Replace an existing row by id, keeping its position in the thread.
-    pub fn update_step(&mut self, step: AgentStepView) {
+    /// Replace an existing row by id, keeping its position in the thread and
+    /// its original call time.
+    pub fn update_step(&mut self, mut step: AgentStepView) {
         if !step.detail.trim().is_empty() {
             self.note = step.detail.clone();
         }
         match self.steps.iter().position(|row| row.id == step.id) {
-            Some(index) => self.steps[index] = step,
-            None => self.steps.push(step),
+            Some(index) => {
+                if step.at <= 0 {
+                    step.at = self.steps[index].at;
+                    if step.at <= 0 {
+                        step.at = unix_now_ms();
+                    }
+                }
+                self.steps[index] = step;
+            }
+            None => {
+                if step.at <= 0 {
+                    step.at = unix_now_ms();
+                }
+                self.steps.push(step);
+            }
         }
         self.updated_at = unix_now();
+    }
+
+    /// Drop one row (for example a streaming reply placeholder that ended up
+    /// with no text because the turn only issued tool calls).
+    pub fn remove_step(&mut self, id: &str) {
+        let before = self.steps.len();
+        self.steps.retain(|row| row.id != id);
+        if self.steps.len() != before {
+            self.updated_at = unix_now();
+        }
     }
 
     /// A unique, readable id for the next transcript row.
@@ -201,8 +232,15 @@ impl AgentView {
             "failed" => "失败",
             _ => "运行中",
         };
+        let previous_at = self
+            .steps
+            .iter()
+            .find(|row| row.id == event.step.as_str())
+            .map(|row| row.at)
+            .unwrap_or(0);
         let step = AgentStepView {
             id: event.step.as_str().to_string(),
+            at: if previous_at > 0 { previous_at } else { unix_now_ms() },
             kind: "tool".to_string(),
             title: event.step.label().to_string(),
             meta: label.to_string(),
@@ -241,8 +279,15 @@ impl AgentView {
         self.user_prompt = user.to_string();
         let detail = format!("材料已齐 · 提示词 {prompt_chars} 字符，等待 DeepSeek 判定…");
         self.model = model.to_string();
+        let previous_at = self
+            .steps
+            .iter()
+            .find(|row| row.id == THINK_STEP_ID)
+            .map(|row| row.at)
+            .unwrap_or(0);
         let step = AgentStepView {
             id: THINK_STEP_ID.to_string(),
+            at: if previous_at > 0 { previous_at } else { unix_now_ms() },
             kind: "thinking".to_string(),
             title: "思考".to_string(),
             meta: model.to_string(),
@@ -350,6 +395,13 @@ fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
 }
 
@@ -482,5 +534,29 @@ mod tests {
         agent.finish("done", "完成 · 划走 · 2.0 分 · 覆盖 10%");
         assert_eq!(agent.state, "done");
         assert!(agent.note.contains("覆盖 10%"));
+    }
+
+    #[test]
+    fn blocks_carry_a_call_time_and_keep_it_on_update() {
+        let mut agent = AgentView::begin_chat("deepseek-flash");
+        agent.push_step(AgentStepView {
+            id: "think-1".to_string(),
+            kind: "thinking".to_string(),
+            state: "running".to_string(),
+            detail: "等待".to_string(),
+            ..AgentStepView::default()
+        });
+        let at = agent.steps[0].at;
+        assert!(at > 1_600_000_000_000, "call time is unix ms: {at}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        agent.update_step(AgentStepView {
+            id: "think-1".to_string(),
+            kind: "thinking".to_string(),
+            state: "ok".to_string(),
+            ..AgentStepView::default()
+        });
+        assert_eq!(agent.steps[0].at, at, "update keeps the original call time");
+        agent.remove_step("think-1");
+        assert!(agent.steps.is_empty());
     }
 }
