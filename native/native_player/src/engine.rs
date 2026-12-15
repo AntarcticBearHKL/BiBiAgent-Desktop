@@ -3011,6 +3011,49 @@ impl Engine {
         }
     }
 
+    /// True only when the video has more than one part. Single-part videos,
+    /// direct streams and live rooms hide both the 选集 toolbar button and
+    /// the sidebar tab.
+    fn episodes_available(&self) -> bool {
+        let pages = self
+            .pages
+            .len()
+            .max(self.info.as_ref().map(|info| info.pages.len()).unwrap_or(0));
+        pages > 1
+    }
+
+    /// Keep the overlay layouts in sync with the episode count and fall back
+    /// to 信息 whenever 选集 disappears while it is the active tab.
+    fn sync_episodes_visibility(&mut self) {
+        let has = self.episodes_available();
+        let changed = self.overlay.set_has_episodes(has);
+        if let Some(window) = self.sidebar_window.as_mut() {
+            window.overlay.set_has_episodes(has);
+        }
+        if !has && self.sidebar_tab == SidebarTab::Episodes {
+            self.sidebar_tab = SidebarTab::Info;
+            self.sidebar_scroll = 0.0;
+            self.sidebar_scroll_target = 0.0;
+            self.settings_menu = None;
+            self.audio_fx_open = false;
+            self.audio_fx_drag = None;
+            self.performance_open = false;
+            self.clip_open = false;
+            self.clip_focus = ClipFocus::None;
+            self.ui_dirty = true;
+        }
+        if changed {
+            log::line(&format!(
+                "episodes controls visible={} pages={}",
+                u8::from(has),
+                self.pages
+                    .len()
+                    .max(self.info.as_ref().map(|info| info.pages.len()).unwrap_or(0))
+            ));
+            self.ui_dirty = true;
+        }
+    }
+
     fn sidebar_max_scroll(&mut self) -> f32 {
         let layout = self.overlay.layout;
         let s = layout.scale;
@@ -4938,6 +4981,7 @@ impl Engine {
                     current_page: info.current_page,
                 });
                 self.info_scroll_height = -1.0;
+                self.sync_episodes_visibility();
                 self.ui_dirty = true;
                 if self.sidebar_open && self.sidebar_tab == SidebarTab::Episodes {
                     self.center_sidebar_episode();
@@ -8325,6 +8369,9 @@ impl Engine {
         }
         if self.sidebar_open {
             for (index, rect) in layout.sidebar_tabs.iter().enumerate() {
+                if rect.width() <= 0.0 {
+                    continue;
+                }
                 if rect.contains(px, py) {
                     self.select_sidebar_tab(SidebarTab::from_index(index));
                     return;
@@ -8374,6 +8421,9 @@ impl Engine {
                 return;
             }
             for (index, rect) in layout.toolbar_buttons.iter().enumerate() {
+                if rect.width() <= 0.0 {
+                    continue;
+                }
                 if rect.contains(px, py) {
                     self.toolbar_action(index);
                     return;
@@ -8620,6 +8670,7 @@ impl Engine {
             }
         };
         overlay.set_chrome_state(true, false, true);
+        overlay.set_has_episodes(self.episodes_available());
         let composition = match self.composition.create_sidebar(hwnd, &overlay.swap) {
             Ok(composition) => composition,
             Err(error) => {
@@ -8677,12 +8728,15 @@ impl Engine {
         let lane = self.sidebar_lane_width();
         let width = self.client.0.max(1);
         let height = self.client.1.max(1);
+        let has_episodes = self.episodes_available();
         if let Some(window) = self.sidebar_window.as_mut() {
+            window.overlay.set_has_episodes(has_episodes);
             if window.width != width || window.height != height {
                 if let Err(error) = window.overlay.resize(width, height, self.scale) {
                     log::line(&format!("sidebar overlay resize failed: {error:#}"));
                 }
                 window.overlay.set_chrome_state(true, false, true);
+                window.overlay.set_has_episodes(has_episodes);
                 window.width = width;
                 window.height = height;
                 if let Err(error) = window.composition.set_crop(width as f32, lane, height) {
@@ -8709,6 +8763,10 @@ impl Engine {
     }
 
     fn set_sidebar(&mut self, open: bool, tab: SidebarTab) {
+        if open && tab == SidebarTab::Episodes && !self.episodes_available() {
+            log::line("episodes tab hidden reason=single_page");
+            return;
+        }
         let sidebar_started = Instant::now();
         let was_open = self.sidebar_open;
         self.restore_live_danmaku();
@@ -8786,6 +8844,10 @@ impl Engine {
     }
 
     fn open_sidebar_tab(&mut self, tab: SidebarTab) {
+        if tab == SidebarTab::Episodes && !self.episodes_available() {
+            log::line("episodes tab hidden reason=single_page");
+            return;
+        }
         if self.sidebar_open && self.sidebar_tab == tab {
             self.set_sidebar(false, tab);
             return;
@@ -8796,6 +8858,9 @@ impl Engine {
     /// Left-clicking a top tab only switches the panel. Unlike the toolbar's
     /// active button it never closes the lane; right-click / Esc own closing.
     fn select_sidebar_tab(&mut self, tab: SidebarTab) {
+        if tab == SidebarTab::Episodes && !self.episodes_available() {
+            return;
+        }
         if self.sidebar_open && self.sidebar_tab == tab {
             self.note_activity();
             self.close_fav_picker();
@@ -9700,6 +9765,7 @@ impl Engine {
         self.current_page = 0;
         self.info = None;
         self.info_scroll_height = -1.0;
+        self.sync_episodes_visibility();
         self.comments.clear();
         self.comments_total = 0;
         self.comments_end = false;
@@ -9859,6 +9925,7 @@ impl Engine {
         }
         self.pages.clear();
         self.current_page = 0;
+        self.sync_episodes_visibility();
         self.comments.clear();
         self.comments_total = 0;
         self.comments_end = false;
@@ -12331,6 +12398,9 @@ impl Engine {
     }
 
     fn draw_ui_with(&mut self, sync: bool) -> Result<()> {
+        // Keep 选集 visibility in step with the loaded page list even if the
+        // detail response and the draw race a resize.
+        self.sync_episodes_visibility();
         // Interaction no longer freezes the overlay: the layout is rebuilt for
         // every live resize sample and redrawn on the monitor grid.
         if self.external {

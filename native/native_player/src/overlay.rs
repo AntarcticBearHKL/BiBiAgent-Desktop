@@ -803,6 +803,29 @@ impl Layout {
         fullscreen: bool,
         sidebar_external: bool,
     ) -> Self {
+        Self::new_with_episodes(
+            width,
+            height,
+            scale,
+            sidebar_open,
+            fullscreen,
+            sidebar_external,
+            true,
+        )
+    }
+
+    /// Build the layout. `has_episodes` is false for single-part videos and
+    /// live streams: the 选集 tab and toolbar button are hidden and the
+    /// remaining cells reflow to fill the freed space.
+    pub fn new_with_episodes(
+        width: f32,
+        height: f32,
+        scale: f32,
+        sidebar_open: bool,
+        fullscreen: bool,
+        sidebar_external: bool,
+        has_episodes: bool,
+    ) -> Self {
         let s = scale.max(0.75);
         let top_h = if fullscreen { 0.0 } else { 44.0 * s };
         // Windowed mode puts the lane in a separate window outside the video;
@@ -837,9 +860,13 @@ impl Layout {
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
         // Compact row: loop, precision, speed | mute, danmaku, clip | info,
-        // related, comments, series | settings. No performance button, play
-        // cell (spacebar), clock column or volume slider.
-        let bar_content_w = bar_cell * 11.0 + bar_gap * 7.0 + bar_sep * 3.0;
+        // related, comments [, series] | settings. No performance button, play
+        // cell (spacebar), clock column or volume slider. Single-part videos
+        // drop the 选集 cell and the row tightens around the remaining cells.
+        let visible_buttons = if has_episodes { 10usize } else { 9usize };
+        let bar_content_w = bar_cell * (1.0 + visible_buttons as f32)
+            + bar_gap * (visible_buttons as f32 - 3.0)
+            + bar_sep * 3.0;
         let bar_w = (bar_pad_x * 2.0 + bar_content_w).min((ui_w - 8.0 * s).max(320.0 * s));
         let bar_h = bar_pad_y * 2.0 + bar_cell + bar_seek_h + bar_gap;
         let bar_top = (height - 112.0 * s).max(0.0);
@@ -864,15 +891,20 @@ impl Layout {
         };
         let mut toolbar_buttons = [Rect::default(); 10];
         let mut x = loop_btn.right + bar_gap;
-        for (index, rect) in toolbar_buttons.iter_mut().enumerate() {
-            *rect = Rect {
+        let last_before_settings = if has_episodes { TB_SERIES } else { TB_COMMENTS };
+        for index in 0..10 {
+            if index == TB_SERIES && !has_episodes {
+                continue;
+            }
+            toolbar_buttons[index] = Rect {
                 left: x,
                 top: row_top,
                 right: x + bar_cell,
                 bottom: row_top + bar_cell,
             };
             let gap = match index {
-                TB_SPEED | TB_CLIP | TB_SERIES => bar_sep,
+                TB_SPEED | TB_CLIP => bar_sep,
+                _ if index == last_before_settings => bar_sep,
                 _ => bar_gap,
             };
             x += bar_cell + gap;
@@ -884,9 +916,9 @@ impl Layout {
             bottom: row_top + (bar_cell + 14.0 * s) * 0.5,
         };
         let divider2 = Rect {
-            left: toolbar_buttons[TB_SERIES].right + bar_sep_pad,
+            left: toolbar_buttons[last_before_settings].right + bar_sep_pad,
             top: divider1.top,
-            right: toolbar_buttons[TB_SERIES].right + bar_sep_pad + bar_sep_w,
+            right: toolbar_buttons[last_before_settings].right + bar_sep_pad + bar_sep_w,
             bottom: divider1.bottom,
         };
         let divider3 = Rect {
@@ -933,17 +965,24 @@ impl Layout {
         };
         let tab_left = sidebar.left + 18.0 * s;
         let tab_top = 12.0 * s;
-        // Five equal tabs across the content width; 性能 now lives inside 设置.
-        let tab_w = ((side_w - 36.0 * s) / 5.0).max(44.0 * s);
+        // Four or five equal tabs across the content width; 性能 lives inside
+        // 设置, and 选集 disappears for single-part videos and live streams.
+        let visible_tabs = if has_episodes { 5usize } else { 4usize };
+        let tab_w = ((side_w - 36.0 * s) / visible_tabs as f32).max(44.0 * s);
         let mut sidebar_tabs = [Rect::default(); 5];
-        for (index, rect) in sidebar_tabs.iter_mut().enumerate() {
-            let left = tab_left + index as f32 * tab_w;
-            *rect = Rect {
+        let mut column = 0usize;
+        for slot in 0..5 {
+            if slot == 1 && !has_episodes {
+                continue;
+            }
+            let left = tab_left + column as f32 * tab_w;
+            sidebar_tabs[slot] = Rect {
                 left,
                 top: tab_top,
                 right: left + tab_w,
                 bottom: tab_top + 36.0 * s,
             };
+            column += 1;
         }
         let sidebar_content = Rect {
             left: sidebar.left + 18.0 * s,
@@ -2430,6 +2469,8 @@ pub struct Overlay {
     layout_sidebar: bool,
     layout_fullscreen: bool,
     layout_sidebar_external: bool,
+    /// Whether the loaded video has more than one part (选集 visible).
+    layout_has_episodes: bool,
     /// Sliding background of the sidebar tab strip (home bottom-bar style).
     tab_pill_x: f32,
     tab_pill_target: f32,
@@ -2926,13 +2967,22 @@ impl Overlay {
                 layout_sidebar: false,
                 layout_fullscreen: false,
                 layout_sidebar_external: false,
+                layout_has_episodes: false,
                 tab_pill_x: 0.0,
                 tab_pill_target: 0.0,
                 tab_pill_ready: false,
                 comment_rows: Vec::new(),
                 comment_list_height: 0.0,
                 comment_layout_key: None,
-                layout: Layout::new(width as f32, height as f32, s, false, false, false),
+                layout: Layout::new_with_episodes(
+                    width as f32,
+                    height as f32,
+                    s,
+                    false,
+                    false,
+                    false,
+                    false,
+                ),
                 frames: 0,
                 presents: 0,
             })
@@ -2971,13 +3021,14 @@ impl Overlay {
         }
         self.width = width;
         self.height = height;
-        self.layout = Layout::new(
+        self.layout = Layout::new_with_episodes(
             width as f32,
             height as f32,
             scale,
             self.layout_sidebar,
             self.layout_fullscreen,
             self.layout_sidebar_external,
+            self.layout_has_episodes,
         );
         Ok(())
     }
@@ -3007,14 +3058,35 @@ impl Overlay {
         self.layout_sidebar = sidebar_open;
         self.layout_fullscreen = fullscreen;
         self.layout_sidebar_external = sidebar_external;
-        self.layout = Layout::new(
+        self.layout = Layout::new_with_episodes(
             self.width as f32,
             self.height as f32,
             self.layout.scale,
             sidebar_open,
             fullscreen,
             sidebar_external,
+            self.layout_has_episodes,
         );
+    }
+
+    /// Show or hide the 选集 tab and toolbar button. Called once the detail
+    /// info tells whether the video has more than one part. Rebuilds the hit
+    /// regions in place; no swapchain resize is needed.
+    pub fn set_has_episodes(&mut self, has_episodes: bool) -> bool {
+        if self.layout_has_episodes == has_episodes {
+            return false;
+        }
+        self.layout_has_episodes = has_episodes;
+        self.layout = Layout::new_with_episodes(
+            self.width as f32,
+            self.height as f32,
+            self.layout.scale,
+            self.layout_sidebar,
+            self.layout_fullscreen,
+            self.layout_sidebar_external,
+            has_episodes,
+        );
+        true
     }
 
     /// Light theme paints the old white toolbar/popup/sidebar; the top strip
@@ -3812,7 +3884,11 @@ impl Overlay {
         );
         // The selected tab sits on one shared ink pill that slides between
         // slots, mirroring the home-page bottom navigation.
-        if let Some(index) = model.sidebar_tab.tab_index() {
+        if let Some(index) = model
+            .sidebar_tab
+            .tab_index()
+            .filter(|index| layout.sidebar_tabs[*index].width() > 0.0)
+        {
             let tab = layout.sidebar_tabs[index];
             let target = tab.left + 4.0 * s;
             let width = (tab.width() - 8.0 * s).max(36.0 * s);
@@ -3841,6 +3917,9 @@ impl Overlay {
             self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_text);
         }
         for (index, rect) in layout.sidebar_tabs.iter().enumerate() {
+            if rect.width() <= 0.0 {
+                continue;
+            }
             let tab = SidebarTab::from_index(index);
             let active = model.sidebar_tab == tab
                 || (model.sidebar_tab == SidebarTab::History && tab == SidebarTab::Comments);
@@ -9145,6 +9224,9 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let buttons = layout.toolbar_buttons;
         for (index, rect) in buttons.iter().enumerate() {
+            if rect.width() <= 0.0 {
+                continue;
+            }
             let hot = model
                 .pointer
                 .map(|(x, y)| rect.contains(x, y))
@@ -9213,7 +9295,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             );
         } else {
             for (index, rect) in layout.toolbar_buttons.iter().enumerate() {
-                if !rect.contains(px, py) {
+                if rect.width() <= 0.0 || !rect.contains(px, py) {
                     continue;
                 }
                 anchor = Some(*rect);
@@ -12609,6 +12691,54 @@ mod tests {
         assert!(layout.fav_picker_list.bottom < layout.fav_picker_new.top);
         assert!(layout.fav_create_card.left >= layout.sidebar_content.left);
         assert!(layout.fav_create_card.right <= layout.sidebar_content.right + 0.01);
+    }
+
+    #[test]
+    fn single_episode_layout_hides_series_and_reflows() {
+        let layout =
+            Layout::new_with_episodes(1000.0, 600.0, 1.0, true, false, true, false);
+        // 选集 tab hidden; the remaining four labels split the strip evenly.
+        assert_eq!(layout.sidebar_tabs[1].width(), 0.0);
+        let visible: Vec<Rect> = layout
+            .sidebar_tabs
+            .iter()
+            .copied()
+            .filter(|rect| rect.width() > 0.0)
+            .collect();
+        assert_eq!(visible.len(), 4);
+        for pair in visible.windows(2) {
+            assert!(pair[0].right <= pair[1].left + 0.01);
+        }
+        assert!((layout.sidebar_tabs[0].left - (layout.sidebar.left + 18.0)).abs() < 0.01);
+        assert!((layout.sidebar_tabs[4].right - (layout.sidebar.right - 18.0)).abs() < 0.01);
+        let tab_w = (360.0 - 36.0) / 4.0;
+        assert!((layout.sidebar_tabs[0].width() - tab_w).abs() < 0.01);
+        assert!(
+            (layout.sidebar_tabs[2].left - (layout.sidebar.left + 18.0 + tab_w)).abs() < 0.01
+        );
+        // Toolbar drops the 选集 cell: 10 cells incl. loop, 6 gaps, 3 dividers.
+        assert_eq!(layout.toolbar_buttons[TB_SERIES].width(), 0.0);
+        assert!((layout.panel.width() - 495.0).abs() < 0.01);
+        let mut cells = vec![layout.loop_btn];
+        cells.extend(
+            layout
+                .toolbar_buttons
+                .iter()
+                .copied()
+                .filter(|rect| rect.width() > 0.0),
+        );
+        assert_eq!(cells.len(), 10);
+        for pair in cells.windows(2) {
+            assert!(pair[0].right <= pair[1].left + 0.01);
+        }
+        assert!((cells[0].width() - 36.0).abs() < 0.01);
+        assert!((cells.last().unwrap().right - (layout.panel.right - 12.0)).abs() < 0.01);
+        assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
+        assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
+        assert!(layout.divider2.left >= layout.toolbar_buttons[TB_COMMENTS].right);
+        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_SETTINGS].left);
+        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_CLIP].right);
+        assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
     }
 }
 
