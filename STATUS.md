@@ -1033,9 +1033,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.181.exe`（待构建）。
+- 产物：`release/O11A1 Setup 0.9.181.exe`（228,300,971 字节，SHA-256 `876C52C4F0A31E1E0E5B43F940EDAED900691A9A6A60C45A04D18F20E53A7F3E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.181/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.181 验证：`o11a1-core` 302 项测试通过（新增最近 50 批保留 / 级联删除测试、`watch_stats` 工具断言、口味分析低样本强制 low 与 `sample_note` 断言），TypeScript typecheck 通过；统计页仅保留四个数值和两个对话工具入口，聊天工具表 41 项（新增 `watch_stats`）。
+- 0.9.181 验证：`o11a1-core` 302 项测试通过（新增最近 50 批保留 / 级联删除测试、`watch_stats` 工具断言、口味分析低样本强制 low 与 `sample_note` 断言），TypeScript typecheck 通过；统计页仅保留四个数值和两个对话工具入口，聊天工具表 41 项（新增 `watch_stats`）；打包后的引擎 RPC 冒烟通过 `fish.feed.record` → `fish.rec.open` → `fish.rec.stats`（1 组 / 2 个 / 已点开 1 / 点开率 0.5，且无 `watched_ms` 字段）。
 - 产物：`release/O11A1 Setup 0.9.180.exe`（228,289,775 字节，SHA-256 `DD1FC9FFD9B37920C130FD9D5E0D12F9DDFF3B9D8EA4F32245792D56AE396581`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.180/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步；`resources/runtime/o11a1-engine.exe` 为 26,253,824 字节 sidecar（SHA-256 `12BB1BA01614A6C365B8D41BAA36661644E1260B36ACCA67C1EE24CCE3BFD31A`），已恢复为可响应 `O11A1-ENGINE READY` / `player.open` RPC 的引擎。
 - 0.9.180 验证：`native_player` 122 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过；打包后的免安装版隔离 profile 冒烟返回 `version=0.9.180`、`engineStatus.ready=true`；安装包与 `release/win-unpacked` 引擎二进制一致。
