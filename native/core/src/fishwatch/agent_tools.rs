@@ -259,7 +259,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "analyze_taste",
             label: "分析偏好",
-            description: "根据最近首页视频流的加载与点击记录，用 LLM 给出初步的偏好假设（样本少时明确说明证据不足，不下绝对结论）。",
+            description: "固定调用：输入最近全部保留批次的首页视频流视频信息，并标记 / 汇总所有已打开观看的视频，用 LLM 给出初步的偏好假设（样本少时明确说明证据不足，不下绝对结论）。",
             timeout_s: 90,
         },
         AgentToolSpec {
@@ -1191,7 +1191,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "analyze_taste",
-                "description": "根据最近首页视频流的加载与点击记录（最多最近 40 批，保留最近 50 批），用 LLM 给出初步的、可继续验证的偏好假设。样本少时结果会明确说明证据不足；不要把结果当成用户绝对偏好。用户问「我最近喜欢看什么」「分析我的口味」或你想了解最近点击方向时调用。",
+                "description": "固定调用：输入最近全部保留批次的首页视频流视频信息（每批列出全部视频并标记打开状态），再汇总所有已打开观看的视频，用 LLM 给出初步的、可继续验证的偏好假设。样本少时明确说明证据不足；不要把结果当成用户绝对偏好。用户问「我最近喜欢看什么」「分析我的口味」或你想了解最近点击方向时调用。",
                 "parameters": {
                     "type": "object",
                     "properties": {},

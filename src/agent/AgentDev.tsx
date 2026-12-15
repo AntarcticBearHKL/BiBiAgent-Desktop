@@ -2448,7 +2448,7 @@ function RecRecordsPane({ onAsk }: { onAsk: (prompt: string) => void }) {
           type="button"
           className="rec-entry"
           onClick={() =>
-            onAsk('分析我最近首页视频流的点击记录，先说明样本够不够，再给我可以测试的偏好方向。')
+            onAsk('调用 analyze_taste 工具：输入最近所有批次的首页视频流视频信息，并标记、汇总所有已打开观看的视频，先说明样本够不够，再给我可以测试的偏好方向。')
           }
         >
           <span>在对话里分析偏好</span>

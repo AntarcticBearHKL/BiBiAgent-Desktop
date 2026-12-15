@@ -11902,121 +11902,16 @@ impl FishEngine {
         self.rec_sync_watch_with(&marks)?;
         let groups = {
             let db = self.lock_db()?;
-            self.rec_load_groups_with(&db, 40)?
+            // The database keeps at most the latest 50 home batches; feed all
+            // of them to the fixed taste-analysis prompt (no truncation).
+            self.rec_load_groups_with(&db, 200)?
         };
         if groups.is_empty() {
             bail!("还没有首页视频流记录，先在首页加载一批视频");
         }
-        let mut videos_analyzed = 0usize;
-        let mut opened_analyzed = 0usize;
-        for group in &groups {
-            let items = group
-                .get("items")
-                .and_then(serde_json::Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            videos_analyzed += items.len();
-            opened_analyzed += items
-                .iter()
-                .filter(|item| {
-                    item.get("opened")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false)
-                })
-                .count();
-        }
+        let (user, videos_analyzed, opened_analyzed) = rec_taste_input(&groups);
 
-        let mut user = format!(
-            "以下是用户最近在首页视频流加载过的视频组，以及每组里哪些视频被点开、看了多久（最新在前）。\n\
-             样本：最近 {} 批，共 {} 个视频，点开 {} 个。\n\
-             watched_ms 是视频看到的位置（毫秒），progress 是观看进度 0–1。\n\n",
-            groups.len(),
-            videos_analyzed,
-            opened_analyzed
-        );
-        let mut used = 0usize;
-        for (index, group) in groups.iter().enumerate() {
-            let items = group
-                .get("items")
-                .and_then(serde_json::Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let created = group
-                .get("created_at")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(0);
-            let label = group
-                .get("label")
-                .and_then(serde_json::Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or("推荐");
-            let mut block = format!(
-                "## 第 {} 批（{}，时间戳 {}）\n",
-                index + 1,
-                label,
-                created
-            );
-            for item in items {
-                let title = item
-                    .get("title")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                let up = item
-                    .get("up_name")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                let duration = item
-                    .get("duration_s")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                let tags = string_items(item.get("tags"), 6, 20).join("/");
-                let opened = item
-                    .get("opened")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let watched_ms = item
-                    .get("watched_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                let progress = item
-                    .get("progress")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(0.0);
-                let outcome = if opened {
-                    if watched_ms > 0 {
-                        format!(
-                            "已点开，看到 {}（约 {}%，watched_ms={}）",
-                            mmss(watched_ms / 1000),
-                            (progress * 100.0).round() as i64,
-                            watched_ms
-                        )
-                    } else {
-                        "已点开，但观看时长为 0".to_string()
-                    }
-                } else {
-                    "未点开".to_string()
-                };
-                let mut line = format!(
-                    "- 《{}》 UP:{} 时长:{}",
-                    clip(title, 80),
-                    clip(up, 30),
-                    mmss(duration)
-                );
-                if !tags.is_empty() {
-                    line.push_str(&format!(" 标签:{}", tags));
-                }
-                line.push_str(&format!(" → {}", outcome));
-                block.push_str(&line);
-                block.push('\n');
-            }
-            if used + block.len() > 12_000 {
-                break;
-            }
-            used += block.len();
-            user.push_str(&block);
-        }
-
-        let system = "你是 O11A1 的首页视频流点击观察分析器。根据用户首页视频流最近加载的若干批视频，\
+        let system = "你是 O11A1 的首页视频流点击观察分析器。输入包含用户首页视频流最近保留的全部批次（每批列出全部视频并标记打开状态）以及所有已打开观看视频的汇总；请完整覆盖全部批次，\
 以及其中哪些视频被点开、观看了多久，给出暂时的、可继续验证的偏好假设，供之后推荐做小范围测试参考。\n\
 这是少量点击行为的观察，不是对用户长期偏好的定论。\n\
 规则：\n\
@@ -12424,6 +12319,173 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
 /// Parse the taste analyzer answer into the stored tentative profile. The
 /// sample counts come from the database, not the model: confidence is clamped
 /// to low/medium by sample size and an explicit sample note is always added.
+/// Build the fixed user input for `analyze_taste`: every retained home-stream
+/// batch and every item's info, with `[已打开·已观看]` / `[已打开·未观看]` /
+/// `[未打开]` markers, followed by a dedicated summary of every opened video.
+/// Returns `(input, videos_analyzed, opened_analyzed)`.
+fn rec_taste_input(groups: &[serde_json::Value]) -> (String, usize, usize) {
+    let mut total_videos = 0usize;
+    let mut total_opened = 0usize;
+    let mut total_watched = 0usize;
+    for group in groups {
+        let items = group
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        for item in items {
+            total_videos += 1;
+            if item
+                .get("opened")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
+                total_opened += 1;
+                if item
+                    .get("watched_ms")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+                    > 0
+                {
+                    total_watched += 1;
+                }
+            }
+        }
+    }
+    let mut user = format!(
+        "以下是用户最近在首页视频流加载过的全部 {} 批视频（最新在前），\
+以及每批里哪些视频被打开、观看了多久。\n\
+样本：最近 {} 批，共 {} 个视频，打开 {} 个（其中有观看记录 {} 个）。\n\
+watched_ms 是视频看到的位置（毫秒），progress 是观看进度 0–1。\n\
+每批列出全部视频并在行首标记打开状态；所有批次之后附「已打开的视频汇总」，\
+确保所有打开过的视频都被列出。\n\n",
+        groups.len(),
+        groups.len(),
+        total_videos,
+        total_opened,
+        total_watched
+    );
+    let mut opened_lines: Vec<String> = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        let items = group
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let created = group
+            .get("created_at")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let label = group
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("推荐");
+        user.push_str(&format!(
+            "## 第 {} 批（{}，时间戳 {}）\n",
+            index + 1,
+            label,
+            created
+        ));
+        for item in items {
+            let bvid = item
+                .get("bvid")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let up = item
+                .get("up_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let duration = item
+                .get("duration_s")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let tags = string_items(item.get("tags"), 6, 20).join("/");
+            let opened = item
+                .get("opened")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let watched_ms = item
+                .get("watched_ms")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let progress = item
+                .get("progress")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            let percent = (progress.clamp(0.0, 1.0) * 100.0).round() as i64;
+            let tags_part = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" 标签:{}", tags)
+            };
+            let (marker, detail) = if opened && watched_ms > 0 {
+                (
+                    "已打开·已观看",
+                    format!(
+                        " · 观看 {}（约 {}%，watched_ms={}）",
+                        mmss(watched_ms / 1000),
+                        percent,
+                        watched_ms
+                    ),
+                )
+            } else if opened {
+                ("已打开·未观看", " · 观看时长为 0".to_string())
+            } else {
+                ("未打开", String::new())
+            };
+            user.push_str(&format!(
+                "- [{}] 《{}》（{}） UP:{} 时长:{}{}{}\n",
+                marker,
+                clip(title, 80),
+                bvid,
+                clip(up, 30),
+                mmss(duration),
+                tags_part,
+                detail
+            ));
+            if opened {
+                opened_lines.push(format!(
+                    "- 第 {} 批（{}）《{}》（{}） · {}{}",
+                    index + 1,
+                    label,
+                    clip(title, 80),
+                    bvid,
+                    if watched_ms > 0 {
+                        format!(
+                            "已观看 {}（约 {}%，watched_ms={}）",
+                            mmss(watched_ms / 1000),
+                            percent,
+                            watched_ms
+                        )
+                    } else {
+                        "已打开，观看时长为 0".to_string()
+                    },
+                    tags_part
+                ));
+            }
+        }
+        user.push('\n');
+    }
+    user.push_str(&format!(
+        "## 已打开的视频汇总（共 {} 个，全部列出）\n",
+        total_opened
+    ));
+    if opened_lines.is_empty() {
+        user.push_str("（没有打开过的视频）\n");
+    } else {
+        for line in opened_lines {
+            user.push_str(&line);
+            user.push('\n');
+        }
+    }
+    (user, total_videos, total_opened)
+}
+
 fn parse_rec_taste(
     raw: &str,
     groups_analyzed: usize,
@@ -16211,7 +16273,63 @@ mod tests {
                 .unwrap_or(-1)
         };
         assert_eq!(item_rows, 50, "items of removed groups cascade-deleted");
+        let all_groups = {
+            let db = engine.lock_db().expect("db");
+            engine.rec_load_groups_with(&db, 200).expect("all retained groups")
+        };
+        assert_eq!(all_groups.len(), 50, "taste input reads every retained batch");
         cleanup(&path);
+    }
+
+    #[test]
+    fn taste_input_keeps_all_batches_and_marks_opened_videos() {
+        let mut groups = Vec::new();
+        for batch in 0..50usize {
+            let mut items = Vec::new();
+            for item in 0..3usize {
+                let opened = batch == 49 && item == 1;
+                items.push(serde_json::json!({
+                    "bvid": format!("BV1taste{batch:02}{item}"),
+                    "title": format!("批次 {batch} 的视频 {item} 很长的标题用来把输入推过旧的 12000 字符截断线"),
+                    "up_name": format!("UP{batch}"),
+                    "duration_s": 600 + item as u64,
+                    "tags": ["测试", "标签"],
+                    "opened": opened,
+                    "watched_ms": if opened { 125_000u64 } else { 0 },
+                    "progress": if opened { 0.35 } else { 0.0 },
+                }));
+            }
+            groups.push(serde_json::json!({
+                "id": batch as i64 + 1,
+                "created_at": 1_700_000_000i64 + batch as i64,
+                "label": format!("加载批次{batch}"),
+                "items": items,
+            }));
+        }
+        // Real groups arrive newest first.
+        groups.reverse();
+        let (input, videos, opened) = rec_taste_input(&groups);
+        assert_eq!(videos, 150);
+        assert_eq!(opened, 1);
+        assert!(
+            input.len() > 12_000,
+            "input must include every batch without the old 12k cutoff: {}",
+            input.len()
+        );
+        for batch in [0usize, 25, 49] {
+            assert!(
+                input.contains(&format!("加载批次{batch}")),
+                "batch {batch} missing from taste input"
+            );
+            assert!(
+                input.contains(&format!("BV1taste{batch:02}")),
+                "batch {batch} items missing from taste input"
+            );
+        }
+        assert!(input.contains("[已打开·已观看]"));
+        assert!(input.contains("已打开的视频汇总（共 1 个，全部列出）"));
+        assert!(input.contains("已观看 2:05"));
+        assert!(input.contains("watched_ms=125000"));
     }
 
     #[test]
