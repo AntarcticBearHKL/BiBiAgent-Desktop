@@ -8762,18 +8762,20 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             .DrawGeometry(&geometry, &brush, thickness, Some(&self.icon_stroke));
     }
 
-    /// Centered prompt while the picture is loading or buffering. It is
-    /// deliberately background-free: the ring, stage and live transfer rows
-    /// float on the splash paper or the frozen frame instead of a card.
+    /// Centered prompt while the picture is loading or buffering. The ring,
+    /// stage and live transfer rows sit on the same opaque rounded card as the
+    /// other player popups, so the download-speed rows stay readable even on
+    /// the last loading stage over a bright or busy video frame.
     unsafe fn draw_loading_prompt(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let stage = layout.stage;
         let right = layout.uncovered_right(model.sidebar_open);
-        let content_w = (320.0 * s).min(((right - stage.left) - 48.0 * s).max(240.0 * s));
+        let stage_w = (right - stage.left).max(0.0);
+        let content_w = (320.0 * s).min((stage_w - 96.0 * s).max(224.0 * s));
         let content_h = if model.load_network {
-            184.0 * s
+            172.0 * s
         } else {
-            104.0 * s
+            92.0 * s
         };
         let cx = (stage.left + right) * 0.5;
         let cy = (stage.top + stage.bottom) * 0.5;
@@ -8783,6 +8785,13 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             right: cx + content_w * 0.5,
             bottom: cy + content_h * 0.5,
         };
+        let card = Rect {
+            left: content.left - 20.0 * s,
+            top: content.top - 14.0 * s,
+            right: content.right + 20.0 * s,
+            bottom: content.bottom + 14.0 * s,
+        };
+        self.draw_home_panel(card, 18.0 * s, card, model.light_sidebar);
         let phase = (self.frames as f32 * 0.085) % std::f32::consts::TAU;
         self.draw_loading_ring(
             Vector2::new(cx, content.top + 18.0 * s),
