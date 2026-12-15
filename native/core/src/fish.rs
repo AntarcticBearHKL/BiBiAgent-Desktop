@@ -3162,6 +3162,50 @@ impl FishEngine {
         Ok(())
     }
 
+    /// Delete every persisted conversation and its working directory, then
+    /// start a fresh empty chat. Backs the 清空 button in 历史记录.
+    pub fn clear_chats(&self) -> Result<usize> {
+        if self.chat_busy.load(Ordering::SeqCst) {
+            bail!("Agent 正在回复，等它说完");
+        }
+        let work_dirs: Vec<String> = {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            let mut statement = db.prepare("SELECT data FROM chats")?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter()
+                .filter_map(|data| serde_json::from_str::<SavedChat>(&data).ok())
+                .map(|saved| saved.work_dir)
+                .filter(|dir| !dir.trim().is_empty())
+                .collect()
+        };
+        if let Ok(mut guard) = self.chat.lock() {
+            if let Some(session) = guard.take() {
+                let _ = std::fs::remove_dir_all(&session.work_dir);
+            }
+        }
+        for dir in work_dirs {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        self.clear_agent_images();
+        if let Ok(mut slot) = self.agent_work_dir.lock() {
+            *slot = None;
+        }
+        let cleared = {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            db.execute("DELETE FROM chats", [])?
+        };
+        let model = self.config().map(|config| config.model).unwrap_or_default();
+        if let Ok(mut slot) = self.agent.lock() {
+            *slot = Some(AgentView::begin_chat(&model));
+        }
+        self.set_current(None);
+        self.set_state(FishState::Idle);
+        self.publish();
+        Ok(cleared)
+    }
+
     fn persist_current_chat(&self) -> Result<()> {
         let guard = self
             .chat
@@ -15000,6 +15044,70 @@ mod tests {
         let list = engine.chat_list().expect("list after delete");
         assert!(list["items"].as_array().expect("items").is_empty());
         assert!(!work_dir.exists(), "deleted chat work dir removed");
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn clear_chats_removes_every_saved_chat() {
+        let path = temp_db("chats-clear");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let root = path.parent().expect("dir");
+        let dir_a = root.join("chat-a");
+        let dir_b = root.join("chat-b");
+        std::fs::create_dir_all(&dir_a).expect("dir a");
+        std::fs::create_dir_all(&dir_b).expect("dir b");
+        for (id, title, work_dir) in [("chat-a", "对话 A", &dir_a), ("chat-b", "对话 B", &dir_b)] {
+            let chat = ChatSession {
+                id: id.to_string(),
+                title: title.to_string(),
+                messages: vec![
+                    serde_json::json!({ "role": "system", "content": "system" }),
+                    serde_json::json!({ "role": "user", "content": "你好" }),
+                ],
+                tools: AgentRunState {
+                    opened: None,
+                    movie: None,
+                    movie_bvid: String::new(),
+                    work_dir: work_dir.clone(),
+                    clip_count: 0,
+                    clips: Vec::new(),
+                    network_bytes: 0,
+                    system_prompt: "system".to_string(),
+                    user_prompt: String::new(),
+                    total_in: 0,
+                    total_out: 0,
+                    rate: None,
+                    no_candidates: false,
+                    chat: true,
+                },
+                work_dir: work_dir.clone(),
+                session: "chat-session".to_string(),
+                tokens_cached: 0,
+                cost_cny: 0.0,
+                model_ms: 0,
+            };
+            engine.persist_chat(&chat).expect("persist");
+        }
+        engine.select_chat("chat-a").expect("select");
+        assert_eq!(
+            engine.chat_list().expect("list")["items"]
+                .as_array()
+                .expect("items")
+                .len(),
+            2
+        );
+        let cleared = engine.clear_chats().expect("clear");
+        assert_eq!(cleared, 2);
+        let list = engine.chat_list().expect("list after clear");
+        assert!(list["items"].as_array().expect("items").is_empty());
+        assert!(list["current"].is_null());
+        assert!(!dir_a.exists(), "selected chat work dir removed");
+        assert!(!dir_b.exists(), "other chat work dir removed");
+        let snapshot = engine.snapshot();
+        let agent = snapshot.agent.expect("fresh agent");
+        assert_eq!(agent.state, "idle");
+        assert_eq!(agent.steps.len(), 0);
         drop(engine);
         cleanup(&path);
     }

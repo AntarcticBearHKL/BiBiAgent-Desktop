@@ -1941,6 +1941,11 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.delete_chat(&id).map_err(e)?;
             Ok(json!({ "deleted": id, "snapshot": engine.snapshot() }))
         }
+        "fish.agent.chat.clear" => {
+            let engine = fish_engine(app).await?;
+            let cleared = engine.clear_chats().map_err(e)?;
+            Ok(json!({ "cleared": cleared, "snapshot": engine.snapshot() }))
+        }
         "fish.feed.record" => {
             let engine = fish_engine(app).await?;
             let source = text(&params, "source");

@@ -42,7 +42,7 @@ const SHELL_GESTURE_TARGETS = [
   '.queue-foot', '.folder-actions', '.window-controls', '.login-window-controls',
   '.image-viewer', '.card-tip', '.agent-composer', '.agent-thread', '.agent-fold',
   '.agent-card', '.agent-chat-msg', '.no-drag', '.agent-dev-thread', '.agent-dev-composer',
-  '.agent-dev-chats', '.agent-sheet',
+  '.agent-history-page', '.agent-tools-page', '.agent-sheet',
 ].join(',');
 
 function parseRoute(): Route {

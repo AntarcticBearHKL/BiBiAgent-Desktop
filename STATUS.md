@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.184\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.185\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,10 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.185 Agent 顶栏精简、历史记录与工具改为独立标签页**：
+  - 顶栏右上角移除与「统计」标签重复的统计按钮，以及对话记录、工具两个图标入口；对话标签下只保留「新对话」+。
+  - 新增「历史记录」标签页：展示全部已保存对话（条数、更新时间、用时 / token / 费用）、单个删除、新对话，并提供两段确认的「清空」按钮；新增 engine RPC `fish.agent.chat.clear` 清空全部对话记录及工作目录并开启新对话。
+  - 新增「工具」标签页：Agent 设置（API Key / 模型）和 40 个工具列表直接展开在标签页内，不再使用弹层；在历史记录里点开对话后自动切回「对话」标签。
 - **0.9.184 联合投稿 UP 卡片改为左右切换按钮**：
   - 联合投稿（多名 UP）不再使用底部圆点 / 「1 / N」走马灯；改为卡片左右两侧的上一个 / 下一个按钮，按钮与 UP 卡片同高（40×108 逻辑像素），点击循环切换投稿人。
   - 单 UP 视频保持整宽 UP 卡片；卡片内头像、名字、UID / 角色布局随收窄调整，点击卡片仍打开当前选中的 UP 主页。
@@ -1044,6 +1048,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.185.exe`（待构建）。
+- `release-0.9.185/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.185 验证：`o11a1-core` 303 项测试通过（新增 `clear_chats_removes_every_saved_chat`）；`native_player` 122 项测试通过；`npm run typecheck` 通过；Electron 隔离 profile 实测历史记录列表、两段确认清空（数据库清零并回到空聊天）、工具页及顶栏仅剩「新对话」按钮。
 - 产物：`release/O11A1 Setup 0.9.184.exe`（228,325,038 字节，SHA-256 `5ED36723A439158C5EBDA28A9EADE65F7DAA42B6B7DCC015A6F33DD4A7EF1445`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.184/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.184 验证：`native_player` 122 项测试通过（新增 `owner_nav_buttons_match_card_height` 断言左右按钮与 UP 卡片同高、宽度 ≥40、卡片居中）。

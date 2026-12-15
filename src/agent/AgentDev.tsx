@@ -1,7 +1,6 @@
 ﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
-import { IconList } from '../components/Icons';
 import { useApp } from '../context';
 import { useToast } from '../hooks';
 import type {
@@ -78,17 +77,6 @@ function TraceIcon() {
       <path d="M4 18h13" />
       <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none" />
       <circle cx="20" cy="18" r="1.4" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
-function StatsIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 20V10" />
-      <path d="M10 20V4" />
-      <path d="M16 20v-7" />
-      <path d="M22 20H2" />
     </svg>
   );
 }
@@ -772,6 +760,8 @@ export default function AgentPage() {
   return <AgentChat />;
 }
 
+type AgentMode = 'active' | 'chat' | 'rec' | 'lake' | 'knowledge' | 'history' | 'tools';
+
 /// The Agent conversation column now runs inside the main shell. It is still
 /// a single flat column: no page chrome, no helper copy, no empty-state
 /// instructions. Window chrome lives on the shell, not here.
@@ -786,13 +776,18 @@ function AgentChat() {
   const [info, setInfo] = useState<any>(null);
   const [chats, setChats] = useState<FishChatMeta[]>([]);
   const [currentChatId, setCurrentChatId] = useState('');
-  const [chatsOpen, setChatsOpen] = useState(false);
   const [switchingChat, setSwitchingChat] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
-  const [panel, setPanel] = useState<'tools' | 'inbox' | 'memory' | 'trace' | null>(null);
-  const [mode, setMode] = useState<'active' | 'chat' | 'rec' | 'lake' | 'knowledge'>(() => {
+  const [clearConfirm, setClearConfirm] = useState(false);
+  const [panel, setPanel] = useState<'inbox' | 'memory' | 'trace' | null>(null);
+  const [mode, setMode] = useState<AgentMode>(() => {
     const saved = localStorage.getItem('o11a1:agent-mode');
-    return saved === 'active' || saved === 'rec' || saved === 'lake' || saved === 'knowledge'
+    return saved === 'active' ||
+      saved === 'rec' ||
+      saved === 'lake' ||
+      saved === 'knowledge' ||
+      saved === 'history' ||
+      saved === 'tools'
       ? saved
       : 'chat';
   });
@@ -901,13 +896,6 @@ function AgentChat() {
     return () => window.removeEventListener('pointerdown', close);
   }, [menuOpen]);
 
-  useEffect(() => {
-    if (!chatsOpen) return;
-    const close = () => setChatsOpen(false);
-    window.addEventListener('pointerdown', close);
-    return () => window.removeEventListener('pointerdown', close);
-  }, [chatsOpen]);
-
   const snapshot = state?.snapshot;
   const agent = (snapshot?.agent || null) as FishAgent | null;
   const posterJob = snapshot?.poster?.job || null;
@@ -970,15 +958,27 @@ function AgentChat() {
     }
   };
 
+  const switchMode = (next: AgentMode) => {
+    if (next === 'lake') setPosterId('');
+    setMode(next);
+    setMenuOpen(false);
+    try {
+      localStorage.setItem('o11a1:agent-mode', next);
+    } catch {
+      /* mode still applies for this window */
+    }
+    if (next === 'history') void loadChats();
+  };
+
   const resetChat = async () => {
     if (agentBusy || switchingChat) return;
     try {
       autoSelected.current = true;
-      setChatsOpen(false);
       await call('fish.agent.chat.new');
       setChatText('');
       await load(true);
       await loadChats();
+      switchMode('chat');
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     }
@@ -988,17 +988,16 @@ function AgentChat() {
     if (!id || agentBusy || switchingChat) return;
     setDeleteConfirmId('');
     if (id === currentChatId) {
-      setChatsOpen(false);
+      switchMode('chat');
       return;
     }
     setSwitchingChat(true);
     try {
       await call('fish.agent.chat.select', { id });
-      setChatsOpen(false);
       setChatText('');
-      setMenuOpen(false);
       await load(true);
       await loadChats();
+      switchMode('chat');
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     } finally {
@@ -1023,15 +1022,23 @@ function AgentChat() {
     }
   };
 
-  const switchMode = (next: 'active' | 'chat' | 'rec' | 'lake' | 'knowledge') => {
-    if (next === 'lake') setPosterId('');
-    setMode(next);
+  const clearChats = async () => {
+    if (!chats.length || agentBusy || switchingChat) return;
+    setSwitchingChat(true);
     try {
-      localStorage.setItem('o11a1:agent-mode', next);
-    } catch {
-      /* mode still applies for this window */
+      autoSelected.current = true;
+      await call('fish.agent.chat.clear');
+      setChatText('');
+      setDeleteConfirmId('');
+      setClearConfirm(false);
+      await loadChats();
+      await load(true);
+      show('对话记录已清空');
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    } finally {
+      setSwitchingChat(false);
     }
-    setChatsOpen(false);
   };
 
   const cancelChat = async () => {
@@ -1096,6 +1103,24 @@ function AgentChat() {
               >
                 知识库
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'history'}
+                className={mode === 'history' ? 'on' : ''}
+                onClick={() => switchMode('history')}
+              >
+                历史记录
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'tools'}
+                className={mode === 'tools' ? 'on' : ''}
+                onClick={() => switchMode('tools')}
+              >
+                工具
+              </button>
             </div>
             {mode === 'chat' && (tokensTotal > 0 || chatModelMs > 0) ? (
               <span className="agent-dev-usage" title={usageTitle}>
@@ -1132,47 +1157,6 @@ function AgentChat() {
                   </button>
                 </>
               ) : mode === 'chat' ? (
-                <>
-                  <button
-                    type="button"
-                    className={`agent-dev-icon${chatsOpen ? ' active' : ''}`}
-                    title="对话记录"
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setMenuOpen(false);
-                      setChatsOpen((open) => !open);
-                    }}
-                    disabled={switchingChat}
-                  >
-                    <HistoryIcon />
-                  </button>
-                </>
-              ) : null}
-              <button
-                type="button"
-                className={`agent-dev-icon${mode === 'rec' ? ' active' : ''}`}
-                title="推荐记录与统计"
-                onClick={() => {
-                  setChatsOpen(false);
-                  setMenuOpen(false);
-                  switchMode('rec');
-                }}
-              >
-                <StatsIcon />
-              </button>
-              <button
-                type="button"
-                className="agent-dev-icon"
-                title="工具"
-                onClick={() => {
-                  setChatsOpen(false);
-                  setPanel('tools');
-                }}
-              >
-                <IconList />
-              </button>
-              {mode === 'chat' ? (
                 <button
                   type="button"
                   className="agent-dev-icon"
@@ -1188,78 +1172,6 @@ function AgentChat() {
 
           {mode === 'chat' ? (
             <>
-          {chatsOpen ? (
-            <div className="agent-dev-chats" onPointerDown={(event) => event.stopPropagation()}>
-              <div className="agent-dev-chats-head">
-                <span>对话</span>
-                <button
-                  type="button"
-                  className="agent-dev-chats-new"
-                  onClick={resetChat}
-                  disabled={agentBusy || switchingChat}
-                >
-                  新对话
-                </button>
-              </div>
-              {chats.length ? (
-                <div
-                  className="agent-dev-chats-summary"
-                  title="按每个对话累计的模型调用用时、token 和 DeepSeek 官网价估算"
-                >
-                  {chats.length} 个对话 · 用时 {usageDuration(chatTotals.elapsed)} ·{' '}
-                  {formatCount(chatTotals.tokens)} tok · ¥{chatTotals.cost.toFixed(4)}
-                </div>
-              ) : null}
-              <div className="agent-dev-chats-list">
-                {chats.length ? (
-                  chats.map((chat) => (
-                    <div className="agent-dev-chat-row" key={chat.id}>
-                      <button
-                        type="button"
-                        className={`agent-dev-chat${chat.id === currentChatId ? ' active' : ''}`}
-                        onClick={() => selectChat(chat.id)}
-                        disabled={agentBusy || switchingChat}
-                      >
-                        <span className="agent-dev-chat-title">{chat.title || '新对话'}</span>
-                        <span className="agent-dev-chat-meta">
-                          {chat.message_count} 条 · {chatTime(chat.updated_at)}
-                        </span>
-                        <span className="agent-dev-chat-usage" title={chatUsageTitle(chat)}>
-                          {usageDuration(chatElapsed(chat))} ·{' '}
-                          {formatCount(Number(chat.tokens_in || 0) + Number(chat.tokens_out || 0))}{' '}
-                          tok · ¥{Number(chat.cost_cny || 0).toFixed(4)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`agent-dev-chat-delete${deleteConfirmId === chat.id ? ' confirm' : ''}`}
-                        title={deleteConfirmId === chat.id ? '再点一次确认删除' : '删除对话'}
-                        aria-label={deleteConfirmId === chat.id ? '确认删除对话' : '删除对话'}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (deleteConfirmId === chat.id) {
-                            void deleteChat(chat.id);
-                            return;
-                          }
-                          setDeleteConfirmId(chat.id);
-                          window.setTimeout(() => {
-                            setDeleteConfirmId((current) => (current === chat.id ? '' : current));
-                          }, 3000);
-                        }}
-                        disabled={agentBusy || switchingChat}
-                      >
-                        {deleteConfirmId === chat.id ? '确认' : <TrashIcon />}
-                      </button>
-                    </div>
-                  ))
-                ) : (
-                  <div className="agent-dev-chats-empty">还没有对话记录</div>
-                )}
-              </div>
-            </div>
-          ) : null}
-
           <main className="agent-dev-main">
             <div className="agent-dev-thread">
               {loading && !state ? (
@@ -1345,10 +1257,106 @@ function AgentChat() {
             )}
           </footer>
             </>
+          ) : mode === 'history' ? (
+            <main className="agent-history-page">
+              <section className="agent-lake-head">
+                <div>
+                  <h2>历史记录</h2>
+                  <p>已保存的对话按更新时间排列，点开即可继续聊；也可以删除单个对话或清空全部记录。</p>
+                </div>
+                <div className="agent-history-actions">
+                  <button
+                    type="button"
+                    className="agent-dev-chats-new"
+                    onClick={() => void resetChat()}
+                    disabled={agentBusy || switchingChat}
+                  >
+                    新对话
+                  </button>
+                  <button
+                    type="button"
+                    className={`agent-history-clear${clearConfirm ? ' confirm' : ''}`}
+                    title={
+                      clearConfirm
+                        ? '再点一次清空全部对话记录（含工作目录）'
+                        : '清空全部对话记录'
+                    }
+                    disabled={!chats.length || agentBusy || switchingChat}
+                    onClick={() => {
+                      if (clearConfirm) {
+                        void clearChats();
+                        return;
+                      }
+                      setClearConfirm(true);
+                      window.setTimeout(() => setClearConfirm(false), 3000);
+                    }}
+                  >
+                    {clearConfirm ? '确认清空' : '清空'}
+                  </button>
+                </div>
+              </section>
+              {chats.length ? (
+                <div
+                  className="agent-dev-chats-summary"
+                  title="按每个对话累计的模型调用用时、token 和 DeepSeek 官网价估算"
+                >
+                  {chats.length} 个对话 · 用时 {usageDuration(chatTotals.elapsed)} ·{' '}
+                  {formatCount(chatTotals.tokens)} tok · ¥{chatTotals.cost.toFixed(4)}
+                </div>
+              ) : null}
+              <div className="agent-history-list">
+                {chats.length ? (
+                  chats.map((chat) => (
+                    <div className="agent-dev-chat-row" key={chat.id}>
+                      <button
+                        type="button"
+                        className={`agent-dev-chat${chat.id === currentChatId ? ' active' : ''}`}
+                        onClick={() => selectChat(chat.id)}
+                        disabled={agentBusy || switchingChat}
+                      >
+                        <span className="agent-dev-chat-title">{chat.title || '新对话'}</span>
+                        <span className="agent-dev-chat-meta">
+                          {chat.message_count} 条 · {chatTime(chat.updated_at)}
+                        </span>
+                        <span className="agent-dev-chat-usage" title={chatUsageTitle(chat)}>
+                          {usageDuration(chatElapsed(chat))} ·{' '}
+                          {formatCount(Number(chat.tokens_in || 0) + Number(chat.tokens_out || 0))}{' '}
+                          tok · ¥{Number(chat.cost_cny || 0).toFixed(4)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`agent-dev-chat-delete${deleteConfirmId === chat.id ? ' confirm' : ''}`}
+                        title={deleteConfirmId === chat.id ? '再点一次确认删除' : '删除对话'}
+                        aria-label={deleteConfirmId === chat.id ? '确认删除对话' : '删除对话'}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (deleteConfirmId === chat.id) {
+                            void deleteChat(chat.id);
+                            return;
+                          }
+                          setDeleteConfirmId(chat.id);
+                          window.setTimeout(() => {
+                            setDeleteConfirmId((current) => (current === chat.id ? '' : current));
+                          }, 3000);
+                        }}
+                        disabled={agentBusy || switchingChat}
+                      >
+                        {deleteConfirmId === chat.id ? '确认' : <TrashIcon />}
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <div className="agent-dev-chats-empty">还没有对话记录</div>
+                )}
+              </div>
+            </main>
+          ) : mode === 'tools' ? (
+            <ToolsPane />
           ) : mode === 'rec' ? (
             <RecRecordsPane
               onAsk={(prompt) => {
-                setChatsOpen(false);
                 switchMode('chat');
                 setChatText(prompt);
                 window.setTimeout(() => inputRef.current?.focus(), 0);
@@ -1390,10 +1398,8 @@ function AgentChat() {
               />
             ) : panel === 'memory' ? (
               <MemoryPanel onClose={() => setPanel(null)} />
-            ) : panel === 'trace' ? (
-              <TracePanel onClose={() => setPanel(null)} />
             ) : (
-              <ToolsPanel onClose={() => setPanel(null)} />
+              <TracePanel onClose={() => setPanel(null)} />
             )}
           </div>
         ) : null}
@@ -2437,10 +2443,9 @@ function RecRecordsPane({ onAsk }: { onAsk: (prompt: string) => void }) {
   );
 }
 
-/// In-page tool catalogue and the only remaining Agent settings surface.
-/// The old standalone tools window and Settings tab are gone; the API key,
-/// model, and tool schemas now live in the same sheet opened from the header.
-function ToolsPanel({ onClose }: { onClose: () => void }) {
+/// Tool catalogue and the only remaining Agent settings surface, shown as
+/// its own 工具 tab. The API key, model, and tool schemas live on one page.
+function ToolsPane() {
   const [info, setInfo] = useState<any>(null);
   const [error, setError] = useState('');
 
@@ -2471,7 +2476,16 @@ function ToolsPanel({ onClose }: { onClose: () => void }) {
   const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
 
   return (
-    <PanelFrame title="工具与设置" onClose={onClose}>
+    <main className="agent-tools-page">
+      <section className="agent-lake-head">
+        <div>
+          <h2>工具与设置</h2>
+          <p>Agent 设置与可用工具列表；展开任一工具可查看说明和参数结构。</p>
+        </div>
+        <span className="agent-lake-count">
+          {tools.length ? `${tools.length} 个工具` : error || '读取中…'}
+        </span>
+      </section>
       <div className="agent-tools-body">
         <AgentSettings />
         <div className="agent-tools-section">
@@ -2480,7 +2494,7 @@ function ToolsPanel({ onClose }: { onClose: () => void }) {
             <span>{tools.length ? `${tools.length} 个` : error || '读取中…'}</span>
           </div>
           {tools.length ? (
-            <div className="agent-dev-tool-list">
+            <div className="agent-dev-tool-list agent-tools-list">
               {tools.map((tool) => {
                 const functionSchema = schemaFor(tool.name);
                 return (
@@ -2502,7 +2516,7 @@ function ToolsPanel({ onClose }: { onClose: () => void }) {
           ) : null}
         </div>
       </div>
-    </PanelFrame>
+    </main>
   );
 }
 
