@@ -43,7 +43,7 @@ use base64::Engine as _;
 use md5::{Digest, Md5};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -1428,6 +1428,7 @@ struct AskStream<'a> {
 }
 
 /// One watched segment, kept for the verdict's evidence.
+#[derive(Clone)]
 struct AgentClipRecord {
     start_s: u64,
     end_s: u64,
@@ -1440,6 +1441,8 @@ struct AgentClipRecord {
 }
 
 /// Mutable state of one agent video. Reset for every rate_video.
+/// Cloned per tool call so one turn's parallel tools never share `&mut`.
+#[derive(Clone)]
 struct AgentRunState {
     opened: Option<OpenedVideo>,
     movie: Option<MovieSource>,
@@ -1662,6 +1665,9 @@ pub struct FishEngine {
     /// carries megabytes of base64.
     agent_images: Mutex<HashMap<String, PathBuf>>,
     agent_image_seq: AtomicU64,
+    /// Monotonic transcript row ids. Parallel tool retries may allocate ids
+    /// from several threads, so this must not depend on `steps.len()`.
+    agent_step_seq: AtomicU64,
     /// Work directory of the transcript currently on screen. Kept until the
     /// next video starts so its contact sheets stay loadable.
     agent_work_dir: Mutex<Option<PathBuf>>,
@@ -1782,6 +1788,7 @@ impl FishEngine {
             agent: Mutex::new(None),
             agent_images: Mutex::new(HashMap::new()),
             agent_image_seq: AtomicU64::new(1),
+            agent_step_seq: AtomicU64::new(1),
             agent_work_dir: Mutex::new(None),
             chat: Mutex::new(None),
             watch: Mutex::new(None),
@@ -6233,11 +6240,22 @@ impl FishEngine {
     }
 
     fn agent_next_id(&self, prefix: &str) -> String {
-        self.agent
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(|agent| agent.next_step_id(prefix)))
-            .unwrap_or_else(|| format!("{prefix}-1"))
+        loop {
+            let seq = self.agent_step_seq.fetch_add(1, Ordering::SeqCst);
+            let id = format!("{prefix}-{seq}");
+            let exists = self
+                .agent
+                .lock()
+                .ok()
+                .and_then(|slot| {
+                    slot.as_ref()
+                        .map(|agent| agent.steps.iter().any(|row| row.id == id))
+                })
+                .unwrap_or(false);
+            if !exists {
+                return id;
+            }
+        }
     }
 
     fn agent_push(&self, step: AgentStepView) {
@@ -6657,8 +6675,12 @@ impl FishEngine {
         session: &Arc<Session>,
     ) -> Result<()> {
         let tools = agent_tools::chat_tool_definitions();
-        let max_turns = 64usize;
-        for turn in 0..max_turns {
+        // One user message may take as many model/tool rounds as it needs:
+        // there is no tool-call round cap. Cancellation and the model's final
+        // answer are the only exits.
+        let mut turn = 0usize;
+        loop {
+            turn += 1;
             if self.stale_or_cancelled(generation) {
                 bail!("已取消");
             }
@@ -6669,7 +6691,7 @@ impl FishEngine {
             if !self.wait_for_agent_step(generation) {
                 bail!("已取消");
             }
-            self.progress_note(format!("Agent 第 {} 轮思考…", turn + 1));
+            self.progress_note(format!("Agent 第 {} 轮思考…", turn));
             let think_id = self.agent_next_id("think");
             self.agent_push(AgentStepView {
                 id: think_id.clone(),
@@ -6677,7 +6699,7 @@ impl FishEngine {
                 title: "思考".to_string(),
                 meta: config.model.clone(),
                 state: "running".to_string(),
-                detail: format!("第 {} 轮 · 等待 DeepSeek…", turn + 1),
+                detail: format!("第 {} 轮 · 等待 DeepSeek…", turn),
                 tool: "deepseek".to_string(),
                 ..AgentStepView::default()
             });
@@ -6940,11 +6962,24 @@ impl FishEngine {
                 return Ok(());
             }
 
-            let mut image_messages: Vec<serde_json::Value> = Vec::new();
-            for call in &asked.tool_calls {
-                if self.stale_or_cancelled(generation) {
-                    bail!("已取消");
-                }
+            if self.stale_or_cancelled(generation) {
+                bail!("已取消");
+            }
+            struct ChatToolPrep {
+                call: AgentToolCall,
+                tool_step_id: String,
+                tool_result_id: String,
+                label: &'static str,
+                args_pretty: String,
+                work_dir: Option<PathBuf>,
+            }
+            let base_state = chat.tools.clone();
+            let base_clips = base_state.clips.len();
+            let mut preps: Vec<ChatToolPrep> = Vec::with_capacity(asked.tool_calls.len());
+            // Publish every call/result pair first, then run the whole batch
+            // concurrently. The blocks keep the model's order; results piece
+            // in as each worker finishes.
+            for (index, call) in asked.tool_calls.iter().enumerate() {
                 let tool_step_id = self.agent_next_id("tool");
                 let tool_result_id = self.agent_next_id("result");
                 let label = agent_tools::tool_label(&call.name);
@@ -6978,21 +7013,180 @@ impl FishEngine {
                     tool: call.name.clone(),
                     ..AgentStepView::default()
                 });
-                let tool_started = Instant::now();
-                let outcome = self.execute_agent_tool_with_retry(
-                    config,
-                    session,
-                    &mut chat.tools,
-                    call,
-                    &tool_step_id,
-                );
-                let tool_ms = tool_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                // Parallel watch_clip calls each need their own movie/clip
+                // directory so they cannot overwrite each other's sheets.
+                let work_dir = if call.name == "watch_clip" {
+                    let dir = chat
+                        .tools
+                        .work_dir
+                        .join(format!("turn-{:02}-call-{:02}", turn, index + 1));
+                    let _ = std::fs::create_dir_all(&dir);
+                    Some(dir)
+                } else {
+                    None
+                };
+                preps.push(ChatToolPrep {
+                    call: call.clone(),
+                    tool_step_id,
+                    tool_result_id,
+                    label,
+                    args_pretty,
+                    work_dir,
+                });
+            }
+            let total = preps.len();
+            let (tx, rx) = std::sync::mpsc::channel::<(
+                usize,
+                AgentRunState,
+                Result<AgentToolOutcome>,
+                u64,
+            )>();
+            let mut completed: Vec<Option<(AgentRunState, Result<AgentToolOutcome>, u64)>> =
+                (0..total).map(|_| None).collect();
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(total);
+                for (index, prep) in preps.iter().enumerate() {
+                    let tx = tx.clone();
+                    let call = prep.call.clone();
+                    let step_id = prep.tool_step_id.clone();
+                    let mut call_state = base_state.clone();
+                    if let Some(dir) = &prep.work_dir {
+                        call_state.work_dir = dir.clone();
+                    }
+                    let session = session.clone();
+                    let engine = self;
+                    handles.push(scope.spawn(move || {
+                        let started = Instant::now();
+                        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            engine.execute_agent_tool_with_retry(
+                                config,
+                                &session,
+                                &mut call_state,
+                                &call,
+                                &step_id,
+                            )
+                        }));
+                        let ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        let outcome = match outcome {
+                            Ok(outcome) => outcome,
+                            Err(_) => Err(anyhow!("工具调用线程异常终止")),
+                        };
+                        let _ = tx.send((index, call_state, outcome, ms));
+                    }));
+                }
+                drop(tx);
+                for _ in 0..total {
+                    let Ok((index, state, outcome, ms)) = rx.recv() else {
+                        break;
+                    };
+                    match &outcome {
+                        Ok(out) => {
+                            self.agent_update(AgentStepView {
+                                id: preps[index].tool_result_id.clone(),
+                                kind: "tool_result".to_string(),
+                                title: preps[index].label.to_string(),
+                                meta: preps[index].call.name.clone(),
+                                state: "ok".to_string(),
+                                detail: out.summary.clone(),
+                                arguments: preps[index].args_pretty.clone(),
+                                output: clip(&out.output, 20_000),
+                                tool: preps[index].call.name.clone(),
+                                images: out.images.clone(),
+                                ms,
+                                bytes: out.bytes,
+                                ..AgentStepView::default()
+                            });
+                        }
+                        Err(error) => {
+                            let message = format!("{error:#}");
+                            let error_json = pretty_json(&serde_json::json!({ "error": message }));
+                            self.agent_update(AgentStepView {
+                                id: preps[index].tool_result_id.clone(),
+                                kind: "tool_result".to_string(),
+                                title: preps[index].label.to_string(),
+                                meta: preps[index].call.name.clone(),
+                                state: "failed".to_string(),
+                                detail: clip(&message, 240),
+                                arguments: preps[index].args_pretty.clone(),
+                                output: clip(&error_json, 8_000),
+                                tool: preps[index].call.name.clone(),
+                                ms,
+                                ..AgentStepView::default()
+                            });
+                        }
+                    }
+                    completed[index] = Some((state, outcome, ms));
+                }
+                for handle in handles {
+                    let _ = handle.join();
+                }
+            });
+            // Merge each call's state changes in the model's original call
+            // order after all parallel tools finish, so later rounds see one
+            // coherent open-video / clip / rate state.
+            let base_opened_bvid = base_state
+                .opened
+                .as_ref()
+                .map(|opened| opened.bvid.clone());
+            let mut merged_clips = chat.tools.clips.clone();
+            let mut merged_clip_count = chat.tools.clip_count;
+            let mut merged_network = chat.tools.network_bytes;
+            let mut tool_messages: Vec<serde_json::Value> = Vec::with_capacity(total);
+            let mut image_messages: Vec<serde_json::Value> = Vec::new();
+            for (index, prep) in preps.iter().enumerate() {
+                let Some((state, outcome, _ms)) = completed[index].take() else {
+                    continue;
+                };
+                let state_delta = state
+                    .network_bytes
+                    .saturating_sub(base_state.network_bytes);
+                merged_network = merged_network.saturating_add(state_delta);
                 match outcome {
                     Ok(out) => {
-                        chat.tools.network_bytes = chat.tools.network_bytes.saturating_add(out.bytes);
-                        chat.messages.push(serde_json::json!({
+                        match prep.call.name.as_str() {
+                            "open_video" => {
+                                let switched = state
+                                    .opened
+                                    .as_ref()
+                                    .map(|opened| opened.bvid.as_str())
+                                    != base_opened_bvid.as_deref();
+                                chat.tools.opened = state.opened.clone();
+                                chat.tools.movie = state.movie.clone();
+                                chat.tools.movie_bvid = state.movie_bvid.clone();
+                                chat.tools.rate = state.rate.clone();
+                                chat.tools.no_candidates = state.no_candidates;
+                                if switched {
+                                    merged_clips = state.clips.clone();
+                                    merged_clip_count = state.clip_count;
+                                }
+                            }
+                            "watch_clip" => {
+                                if state.clips.len() > base_clips {
+                                    let added = &state.clips[base_clips..];
+                                    merged_clips.extend(added.iter().cloned());
+                                    merged_clip_count =
+                                        merged_clip_count.saturating_add(added.len());
+                                }
+                                if state.movie.is_some()
+                                    && (base_state.movie.is_none()
+                                        || state.movie_bvid != base_state.movie_bvid)
+                                {
+                                    chat.tools.movie = state.movie.clone();
+                                    chat.tools.movie_bvid = state.movie_bvid.clone();
+                                }
+                            }
+                            "rate_video" => {
+                                chat.tools.rate = state.rate.clone();
+                            }
+                            "list_videos" => {
+                                chat.tools.no_candidates = state.no_candidates;
+                            }
+                            _ => {}
+                        }
+                        merged_network = merged_network.saturating_add(out.bytes);
+                        tool_messages.push(serde_json::json!({
                             "role": "tool",
-                            "tool_call_id": call.id,
+                            "tool_call_id": prep.call.id,
                             "content": clip(&out.content, 20_000),
                         }));
                         if !out.images.is_empty() {
@@ -7000,7 +7194,7 @@ impl FishEngine {
                                 "type": "text",
                                 "text": format!(
                                     "{} 的画面拼图（{} 张，按时间顺序，左上角是时间戳）。",
-                                    label,
+                                    prep.label,
                                     out.images.len()
                                 ),
                             })];
@@ -7014,58 +7208,27 @@ impl FishEngine {
                             }
                             image_messages.push(serde_json::json!({ "role": "user", "content": parts }));
                         }
-                        self.agent_update(AgentStepView {
-                            id: tool_result_id,
-                            kind: "tool_result".to_string(),
-                            title: label.to_string(),
-                            meta: call.name.clone(),
-                            state: "ok".to_string(),
-                            detail: out.summary.clone(),
-                            arguments: args_pretty,
-                            output: clip(&out.output, 20_000),
-                            tool: call.name.clone(),
-                            images: out.images.clone(),
-                            ms: tool_ms,
-                            bytes: out.bytes,
-                            ..AgentStepView::default()
-                        });
                     }
                     Err(error) => {
                         let message = format!("{error:#}");
                         let error_json = pretty_json(&serde_json::json!({ "error": message }));
-                        self.agent_update(AgentStepView {
-                            id: tool_result_id,
-                            kind: "tool_result".to_string(),
-                            title: label.to_string(),
-                            meta: call.name.clone(),
-                            state: "failed".to_string(),
-                            detail: clip(&message, 240),
-                            arguments: args_pretty,
-                            output: clip(&error_json, 8_000),
-                            tool: call.name.clone(),
-                            ms: tool_ms,
-                            ..AgentStepView::default()
-                        });
-                        chat.messages.push(serde_json::json!({
+                        tool_messages.push(serde_json::json!({
                             "role": "tool",
-                            "tool_call_id": call.id,
+                            "tool_call_id": prep.call.id,
                             "content": error_json,
                         }));
                     }
                 }
             }
+            chat.tools.clips = merged_clips;
+            chat.tools.clip_count = merged_clip_count;
+            chat.tools.network_bytes = merged_network;
             // The API requires every tool_call to have its tool message before
             // the next user/image message. Append the image follow-ups only
             // after the whole batch of tool results exists.
+            chat.messages.extend(tool_messages);
             chat.messages.extend(image_messages);
         }
-        let message = format!(
-            "本轮工具调用超过 {max_turns} 轮，已停止；请拆小任务或再发一条消息继续。"
-        );
-        self.agent_with(|agent| {
-            agent.note = message.clone();
-        });
-        Err(anyhow!(message))
     }
 
     /// Read-only tools are safe to retry. Account writes are not: a lost
@@ -12931,7 +13094,9 @@ struct AgentStreamAccum {
     model: String,
     content: String,
     reasoning: String,
-    tool_calls: Vec<AgentToolCall>,
+    /// Keyed by the streamed tool-call index, so one model turn can issue any
+    /// number of calls (no fixed index cap) and still restore call order.
+    tool_calls: BTreeMap<usize, AgentToolCall>,
     finish_reason: String,
     usage: Option<ChatUsage>,
     done: bool,
@@ -12980,13 +13145,7 @@ impl AgentStreamAccum {
             }
             for call in delta.tool_calls {
                 let index = call.index;
-                if index >= 128 {
-                    continue;
-                }
-                while self.tool_calls.len() <= index {
-                    self.tool_calls.push(AgentToolCall::default());
-                }
-                let slot = &mut self.tool_calls[index];
+                let slot = self.tool_calls.entry(index).or_default();
                 if !call.id.is_empty() {
                     slot.id = call.id;
                 }
@@ -13013,7 +13172,7 @@ impl AgentStreamAccum {
             done: _,
         } = self;
         let tool_calls: Vec<AgentToolCall> = tool_calls
-            .into_iter()
+            .into_values()
             .filter(|call| !call.name.trim().is_empty() || !call.arguments.trim().is_empty())
             .collect();
         let reasoning_chars = reasoning.chars().count();
@@ -15692,6 +15851,204 @@ mod tests {
         assert_eq!(asked.tokens_out, 56);
         let body = server.request_body();
         assert!(body.contains("\"stream\":true"));
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn streamed_tool_call_indices_have_no_count_cap() {
+        let config = test_engine_config("http://127.0.0.1:1/chat/completions");
+        let mut acc = AgentStreamAccum::default();
+        for index in 0..150usize {
+            let chunk: ChatStreamChunk = serde_json::from_value(serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": index,
+                            "id": format!("call_{index}"),
+                            "type": "function",
+                            "function": { "name": "wait", "arguments": "{\"seconds\":1}" }
+                        }]
+                    }
+                }]
+            }))
+            .expect("stream chunk");
+            acc.feed(chunk).expect("feed chunk");
+        }
+        let asked = acc.into_ask(&config).expect("150 tool calls");
+        assert_eq!(asked.tool_calls.len(), 150);
+        assert_eq!(asked.tool_calls[0].id, "call_0");
+        assert_eq!(asked.tool_calls[149].id, "call_149");
+        assert_eq!(asked.tool_calls[149].arguments, "{\"seconds\":1}");
+    }
+
+    #[test]
+    fn agent_ids_stay_unique_across_parallel_threads() {
+        let path = temp_db("agent-ids");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let worker = engine.clone();
+            handles.push(std::thread::spawn(move || worker.agent_next_id("tool")));
+        }
+        let mut ids = std::collections::HashSet::new();
+        for handle in handles {
+            assert!(ids.insert(handle.join().expect("id thread")));
+        }
+        assert_eq!(ids.len(), 16);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn chat_turn_runs_every_tool_call_in_parallel() {
+        let path = temp_db("chat-parallel");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind parallel mock");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for request_index in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut head: Vec<u8> = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(read) => head.extend_from_slice(&buf[..read]),
+                        Err(_) => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_string();
+                let content_length = text
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                let mut body_len = text
+                    .find("\r\n\r\n")
+                    .map(|split| head.len().saturating_sub(split + 4))
+                    .unwrap_or(0);
+                while body_len < content_length {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(read) => body_len += read,
+                        Err(_) => break,
+                    }
+                }
+                let reply = if request_index == 0 {
+                    serde_json::json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": (0..4).map(|index| serde_json::json!({
+                                    "id": format!("call_{index}"),
+                                    "type": "function",
+                                    "function": { "name": "wait", "arguments": "{\"seconds\":1}" }
+                                })).collect::<Vec<_>>()
+                            },
+                            "finish_reason": "tool_calls"
+                        }],
+                        "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "done" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 6 }
+                    })
+                    .to_string()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply.len(),
+                    reply
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let work_dir = path.parent().expect("dir").join("parallel-work");
+        std::fs::create_dir_all(&work_dir).expect("work dir");
+        let config = test_engine_config(&format!(
+            "http://127.0.0.1:{port}/chat/completions"
+        ));
+        let session = Arc::new(runtime().block_on(Session::new()).expect("session"));
+        let mut chat = ChatSession {
+            id: "chat-parallel".to_string(),
+            title: "parallel".to_string(),
+            messages: vec![
+                serde_json::json!({ "role": "system", "content": "system" }),
+                serde_json::json!({ "role": "user", "content": "run tools in parallel" }),
+            ],
+            tools: AgentRunState {
+                opened: None,
+                movie: None,
+                movie_bvid: String::new(),
+                work_dir: work_dir.clone(),
+                clip_count: 0,
+                clips: Vec::new(),
+                network_bytes: 0,
+                system_prompt: "system".to_string(),
+                user_prompt: String::new(),
+                total_in: 0,
+                total_out: 0,
+                rate: None,
+                no_candidates: false,
+                chat: true,
+            },
+            work_dir: work_dir.clone(),
+            session: "qa".to_string(),
+            tokens_cached: 0,
+            cost_cny: 0.0,
+            model_ms: 0,
+        };
+        {
+            let mut agent = engine.agent.lock().expect("agent");
+            *agent = Some(AgentView::begin_chat("deepseek-v4.1-flash"));
+        }
+        let generation = engine.generation.load(Ordering::SeqCst);
+        let started = Instant::now();
+        engine
+            .chat_loop(&config, generation, &mut chat, &session)
+            .expect("chat loop");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(2_800),
+            "four 1s wait tools must overlap in parallel, took {elapsed:?}"
+        );
+        let tool_messages: Vec<&serde_json::Value> = chat
+            .messages
+            .iter()
+            .filter(|message| message.get("role").and_then(|v| v.as_str()) == Some("tool"))
+            .collect();
+        assert_eq!(tool_messages.len(), 4);
+        for index in 0..4 {
+            assert_eq!(tool_messages[index]["tool_call_id"], format!("call_{index}"));
+        }
+        let agent = engine.agent.lock().expect("agent");
+        let steps = &agent.as_ref().expect("view").steps;
+        assert_eq!(steps.iter().filter(|row| row.kind == "tool_call").count(), 4);
+        let results: Vec<_> = steps
+            .iter()
+            .filter(|row| row.kind == "tool_result")
+            .collect();
+        assert_eq!(results.len(), 4);
+        assert!(results.iter().all(|row| row.state == "ok"));
+        assert!(results.iter().all(|row| row.detail == "已等待 1 秒"));
+        drop(agent);
+        server.join().expect("mock server");
         drop(engine);
         cleanup(&path);
     }

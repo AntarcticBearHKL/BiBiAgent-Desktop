@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.188\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.189\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,10 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.189 Agent 工具调用无上限并全部并行**：
+  - 对话模型循环移除 64 轮工具调用上限；单条用户消息可连续进行任意多轮模型思考 / 工具调用，直到模型给出最终回复或被停止。
+  - 同一轮模型回复中的所有工具调用改为并行执行（每个调用持有独立状态快照与独立文件工作目录），调用块 / 结果块按模型顺序一次建立，结果按实际完成顺序回填，全部完成后按原调用顺序合并 opened / clips / movie / rate / network_bytes 等状态；工具重试行 id 使用原子序列避免并发冲突。
+  - SSE 流式响应工具调用索引改用有序映射，不再丢弃 index ≥ 128 的调用；系统提示新增规则要求模型把相互独立的工具调用放在同一轮批量发出。
 - **0.9.188 工具标签页只保留工具列表，首次打开即时显示**：
   - 工具标签页移除页面标题 / 说明 / 数量徽标、Agent 设置（API Key / 模型）区和「工具」分组标题，只显示工具列表卡片；展开工具仍可查看说明与参数结构。
   - `fish.agent.info` 加入启动预热并在模块级缓存；Agent 页把已加载的 info 直接传给工具标签页，不再在首次点击时单独请求并显示「读取中…」，点开即在同一帧渲染 40 个工具。
@@ -1058,6 +1062,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.189.exe`（待构建）。
+- `release-0.9.189/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.189 验证：`o11a1-core` 309 项测试通过（新增 4×1s wait 工具并行约 1s 完成、150 个 SSE 工具调用索引无截断、并发分配 id 不重复）；`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测 3 个等待工具（3/1/2 秒）同时显示运行中，分别 1.0s / 2.0s / 3.0s 完成，整批约 3.1s。
 - 产物：`release/O11A1 Setup 0.9.188.exe`（228,342,776 字节，SHA-256 `740A464E7499EF4D2065D17563B914D890A2F88B3BCAF6F504FF0C6411A72FFF`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.188/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.188 验证：`npm run typecheck` 通过；Electron 隔离 profile 实测：点击「工具」标签的同一帧即渲染 40 个工具行，无标题 / 设置 / 分组头 / 「读取中…」占位，页面只显示工具列表卡片。

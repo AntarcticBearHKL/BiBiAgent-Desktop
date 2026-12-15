@@ -1241,6 +1241,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 连续调用 B 站接口比较密集时，先用 wait 等 1–5 秒；wait 单次最多 5 秒，需要更久就重复调用，不要用一次超长等待。\n\
 - 需要站外资料时用 web_search 搜网页；引用结果时给出标题和链接，不要把摘要当原文，也不要编造搜索结果。\n\
 - 工作区：用户让你保存、读取或整理文件时，用 workspace_list / workspace_read / workspace_write / workspace_mkdir，所有 path 都必须是工作区内的相对路径；不要使用绝对路径、盘符或 ..，也不要尝试绕过工作区限制。\n\
+- 工具并行：一轮回复可以一次发出任意多个工具调用，没有数量上限；相互独立的查询、读取和操作请全部放在同一轮里批量调用，系统会并行执行它们，不要把独立调用拆成多轮。只有确实依赖前一个工具结果的调用才等下一轮。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
