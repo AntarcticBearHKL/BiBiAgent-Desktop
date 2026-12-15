@@ -205,6 +205,7 @@ export async function preloadPages(
     { method: 'pgc.timeline', params: {} },
     { method: 'live.index', params: {} },
     { method: 'fish.state', params: {} },
+    { method: 'fish.agent.info', params: {} },
   );
   if (account) {
     jobs.push(

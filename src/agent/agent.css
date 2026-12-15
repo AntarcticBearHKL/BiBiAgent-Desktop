@@ -1780,7 +1780,8 @@
 .agent-history-list .agent-dev-chats-empty { padding: 28px 10px; }
 .agent-tools-page .agent-tools-body { min-height: 0; }
 .agent-tools-list {
-  margin-top: 6px;
+  flex: none;
+  margin-top: 0;
   padding: 2px 12px;
   border: 1px solid var(--line);
   border-radius: 14px;

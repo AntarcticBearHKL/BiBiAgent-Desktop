@@ -1,7 +1,6 @@
 ﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
-import { useApp } from '../context';
 import { useToast } from '../hooks';
 import type {
   FishAgent,
@@ -10,6 +9,11 @@ import type {
   FishState,
   RecSummary,
 } from '../types';
+
+/// `fish.agent.info` is static for the app session (tool catalogue + schemas).
+/// Keeping the fetched payload in module scope lets the 工具 tab render its
+/// list synchronously on the very first click instead of mounting a spinner.
+let agentInfoCache: any = null;
 
 function stateLabel(value: any): string {
   if (typeof value === 'string') return value;
@@ -773,7 +777,7 @@ function AgentChat() {
   const [chatText, setChatText] = useState('');
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [info, setInfo] = useState<any>(null);
+  const [info, setInfo] = useState<any>(() => agentInfoCache);
   const [chats, setChats] = useState<FishChatMeta[]>([]);
   const [currentChatId, setCurrentChatId] = useState('');
   const [switchingChat, setSwitchingChat] = useState(false);
@@ -808,8 +812,14 @@ function AgentChat() {
   }, []);
 
   const loadInfo = useCallback(async () => {
+    if (agentInfoCache) {
+      setInfo(agentInfoCache);
+      return;
+    }
     try {
-      setInfo(await call('fish.agent.info'));
+      const data = await call('fish.agent.info');
+      agentInfoCache = data;
+      setInfo(data);
     } catch {
       /* engine may still be booting; the next load retries */
     }
@@ -1369,7 +1379,7 @@ function AgentChat() {
               </div>
             </main>
           ) : mode === 'tools' ? (
-            <ToolsPane />
+            <ToolsPane info={info} />
           ) : mode === 'rec' ? (
             <RecRecordsPane
               onAsk={(prompt) => {
@@ -2459,149 +2469,35 @@ function RecRecordsPane({ onAsk }: { onAsk: (prompt: string) => void }) {
   );
 }
 
-/// Tool catalogue and the only remaining Agent settings surface, shown as
-/// its own 工具 tab. The API key, model, and tool schemas live on one page.
-function ToolsPane() {
-  const [info, setInfo] = useState<any>(null);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let alive = true;
-    let timer = 0;
-    const load = async () => {
-      try {
-        const data = await call('fish.agent.info');
-        if (!alive) return;
-        setInfo(data);
-        setError('');
-      } catch (reason: any) {
-        if (!alive) return;
-        setError(reason?.message || String(reason));
-        timer = window.setTimeout(load, 600);
-      }
-    };
-    load();
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, []);
-
+/// 工具 tab: only the tool catalogue, no page header or settings block. The
+/// parent Agent page preloads `fish.agent.info` (also warmed at boot), so
+/// opening this tab paints the complete list immediately with no loading state.
+function ToolsPane({ info }: { info: any }) {
   const tools: any[] = Array.isArray(info?.tools) ? info.tools : [];
   const schema: any[] = Array.isArray(info?.schema) ? info.schema : [];
   const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
 
   return (
     <main className="agent-tools-page">
-      <section className="agent-lake-head">
-        <div>
-          <h2>工具与设置</h2>
-          <p>Agent 设置与可用工具列表；展开任一工具可查看说明和参数结构。</p>
-        </div>
-        <span className="agent-lake-count">
-          {tools.length ? `${tools.length} 个工具` : error || '读取中…'}
-        </span>
-      </section>
-      <div className="agent-tools-body">
-        <AgentSettings />
-        <div className="agent-tools-section">
-          <div className="agent-tools-section-head">
-            <span>工具</span>
-            <span>{tools.length ? `${tools.length} 个` : error || '读取中…'}</span>
-          </div>
-          {tools.length ? (
-            <div className="agent-dev-tool-list agent-tools-list">
-              {tools.map((tool) => {
-                const functionSchema = schemaFor(tool.name);
-                return (
-                  <div className="agent-tool-row" key={tool.name}>
-                    <details className="agent-dev-tool">
-                      <summary>
-                        <span className="agent-dev-tool-label">{tool.label || tool.name}</span>
-                        <code>{tool.name}</code>
-                      </summary>
-                      <p>{tool.description}</p>
-                      {functionSchema ? (
-                        <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
-                      ) : null}
-                    </details>
-                  </div>
-                );
-              })}
+      <div className="agent-dev-tool-list agent-tools-list">
+        {tools.map((tool) => {
+          const functionSchema = schemaFor(tool.name);
+          return (
+            <div className="agent-tool-row" key={tool.name}>
+              <details className="agent-dev-tool">
+                <summary>
+                  <span className="agent-dev-tool-label">{tool.label || tool.name}</span>
+                  <code>{tool.name}</code>
+                </summary>
+                <p>{tool.description}</p>
+                {functionSchema ? (
+                  <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
+                ) : null}
+              </details>
             </div>
-          ) : null}
-        </div>
+          );
+        })}
       </div>
     </main>
-  );
-}
-
-function AgentSettings() {
-  const { settings, saveSettings, toast } = useApp();
-  const [key, setKey] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [keySet, setKeySet] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    call<any>('fish.state')
-      .then((data) => {
-        if (!alive) return;
-        setKeySet(Boolean(data?.settings?.deepseek_key_set));
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const saveKey = async () => {
-    const value = key.trim();
-    if (!value || saving) return;
-    setSaving(true);
-    try {
-      await saveSettings({ deepseek_key: value });
-      setKey('');
-      setKeySet(true);
-      toast('Key 已保存');
-    } catch (reason: any) {
-      toast(reason?.message || String(reason), true);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="agent-settings">
-      <div className="agent-tools-section-head"><span>Agent 设置</span><span>只保存在本机</span></div>
-      <label className="agent-settings-row">
-        <span>OpenCode Go API Key</span>
-        <div className="agent-settings-line">
-          <input
-            type="password"
-            className="input"
-            value={key}
-            placeholder={keySet ? '已设置（留空保持）' : 'oc_s…'}
-            onChange={(event) => setKey(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') void saveKey();
-            }}
-          />
-          <button type="button" className="btn sm primary" disabled={!key.trim() || saving} onClick={() => void saveKey()}>
-            {saving ? '保存中…' : '保存'}
-          </button>
-        </div>
-      </label>
-      <label className="agent-settings-row">
-        <span>模型</span>
-        <select
-          className="select"
-          value={settings.fish_model || 'deepseek-v4.1-flash'}
-          onChange={(event) => void saveSettings({ fish_model: event.target.value })}
-        >
-          <option value="deepseek-v4.1-flash">deepseek-v4.1-flash</option>
-        </select>
-      </label>
-    </div>
   );
 }
