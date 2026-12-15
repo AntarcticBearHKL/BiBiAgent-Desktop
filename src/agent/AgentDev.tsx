@@ -1299,9 +1299,9 @@ function AgentChat() {
             {menuOpen ? (
               <div className="agent-dev-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
                 {[
-                  ['今日推荐', '从首页推荐里挑 3 个值得看的视频，各给一句话理由，最后用 recommend_videos 发成推荐清单。'],
-                  ['全站排行', '看看全站排行榜，挑 3 个值得看的视频，用 recommend_videos 发成推荐清单。'],
-                  ['稍后再看', '看看我的稍后再看，按值得看的顺序排列，用 recommend_videos 发成推荐清单。'],
+                  ['今日推荐', '从首页推荐里挑 3 个值得看的视频，各给一句话理由。'],
+                  ['全站排行', '看看全站排行榜，挑 3 个值得看的视频。'],
+                  ['稍后再看', '看看我的稍后再看，按值得看的顺序排列。'],
                   ['我的动态', '看看我关注的人最近发了什么。'],
                   ['整理收藏夹', '帮我审计收藏夹：列出分类和数量，找出重复、失效和长期未分类的视频，先给我整理方案，不要执行。'],
                 ].map(([label, prompt]) => (
@@ -2436,9 +2436,9 @@ function RecRecordsPane() {
     <main className="rec-page">
       <section className="agent-lake-head">
         <div>
-          <h2>推荐记录</h2>
+          <h2>首页视频流统计</h2>
           <p>
-            逐条显示 Agent 推荐了什么、你点开了哪些、看了多久；点「调用 analyze_taste」直接让 AI 根据这些记录分析你的口味。
+            首页视频流每次加载一块视频就记成一条记录：这一块里加载了哪些视频、你点开了哪些、看了多久。点「调用 analyze_taste」直接让 AI 根据这些记录分析你的口味。
           </p>
         </div>
         <span className="agent-lake-count">
@@ -2450,12 +2450,12 @@ function RecRecordsPane() {
 
       <div className="rec-summary">
         <div className="rec-stat">
-          <span>推荐组</span>
+          <span>加载批次</span>
           <b>{summary?.groups ?? 0}</b>
-          <em>每次推荐一组</em>
+          <em>首页视频流每加载一块记一组</em>
         </div>
         <div className="rec-stat">
-          <span>推荐视频</span>
+          <span>加载视频</span>
           <b>{summary?.items ?? 0}</b>
           <em>所有组累计</em>
         </div>
@@ -2474,10 +2474,10 @@ function RecRecordsPane() {
       <details className="rec-legend">
         <summary>这里统计了什么？</summary>
         <ul>
-          <li>每组推荐：时间、来源、推荐顺序，以及每个视频的标题 / UP / 时长 / 标签 / 推荐理由快照。</li>
-          <li>点开：你点击推荐视频的时间（opened_at）；没有点开的项显示「未点开」。</li>
-          <li>观看：该视频点开之后的观看位置和进度（watched_ms / progress），只读取播放器的本地观看记录，不控制播放器。</li>
-          <li>AI 分析：把最近最多 40 组上述记录交给模型，总结多推 / 少推方向和观察到的模式；结果会注入之后的对话推荐。</li>
+          <li>每组 = 首页视频流一次加载的一块视频（初始加载 / 换一批 / 触底加载更多），记录这批视频的标题 / UP / 时长快照。</li>
+          <li>点开：你在首页视频卡片上点击打开播放器时，把对应项标为已点开并记录 opened_at；只是悬停预览不算。</li>
+          <li>观看：点开之后在播放器里的观看位置和进度（watched_ms / progress），只读取播放器的本地观看记录，不控制播放器。</li>
+          <li>AI 分析：把最近最多 40 组首页视频流记录交给模型，总结多推 / 少推方向和观察到的模式；结果会注入之后的对话推荐。</li>
         </ul>
       </details>
 
@@ -2545,7 +2545,7 @@ function RecRecordsPane() {
           <p className="rec-taste-empty">
             {groups.length
               ? '还没有分析过。点上面的按钮直接调用 analyze_taste，让模型查看这些记录并总结你喜欢什么。'
-              : '还没有推荐记录。在对话里让 Agent 推荐一组视频后，这里会逐条记录每组推荐、被点开的视频和观看时长。'}
+              : '还没有记录。在首页加载或刷新视频流后，这里会逐条记录每次加载的一块视频、你点开了哪些和看了多久。'}
           </p>
         ) : null}
         {run ? (
@@ -2588,10 +2588,18 @@ function RecRecordsPane() {
                       minute: '2-digit',
                       hour12: false,
                     })}{' '}
-                    · {group.label || (group.source === 'chat' ? '对话推荐' : group.source)}
+                    ·{' '}
+                    {group.label ||
+                      (group.source === 'home_more'
+                        ? '加载更多'
+                        : group.source === 'home_refresh'
+                          ? '换一批'
+                          : group.source === 'home_initial'
+                            ? '首页初始加载'
+                            : group.source)}
                   </span>
                   <span>
-                    统计：推荐 {group.item_count} · 点开 {group.opened_count} · 观看{' '}
+                    统计：加载 {group.item_count} · 点开 {group.opened_count} · 观看{' '}
                     {seconds > 0 ? formatDuration(seconds) : '0:00'}
                   </span>
                 </div>
@@ -2609,8 +2617,8 @@ function RecRecordsPane() {
           <div className="rec-groups-loading">读取中…</div>
         ) : (
           <div className="agent-lake-empty">
-            <p>还没有推荐记录。</p>
-            <p>让 Agent 推荐视频后，它会在这里逐条记录每组推荐和点开情况。</p>
+            <p>还没有记录。</p>
+            <p>回到首页加载或刷新视频流后，这里会逐条记录每次加载的一块视频和点开情况。</p>
           </div>
         )}
       </section>

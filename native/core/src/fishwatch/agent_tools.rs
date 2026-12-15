@@ -257,15 +257,9 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 30,
         },
         AgentToolSpec {
-            name: "recommend_videos",
-            label: "推荐清单",
-            description: "把最终推荐的一组视频展示给用户并记入推荐统计：items 按推荐顺序 1–10 个，每个给 bvid 和一句推荐理由。",
-            timeout_s: 90,
-        },
-        AgentToolSpec {
             name: "analyze_taste",
             label: "分析偏好",
-            description: "根据最近的推荐组、用户点开的视频和观看时长，用 LLM 总结用户喜欢什么并更新推荐偏好。",
+            description: "根据首页视频流每次加载的一组视频、用户点开了哪些、看了多久，用 LLM 总结用户喜欢什么并更新推荐偏好。",
             timeout_s: 90,
         },
     ]
@@ -318,7 +312,6 @@ pub fn tool_label(name: &str) -> &'static str {
         "wait" => "等待",
         "submit_report" => "提交报告",
         "web_search" => "网页搜索",
-        "recommend_videos" => "推荐清单",
         "analyze_taste" => "分析偏好",
         _ => "工具",
     }
@@ -1190,41 +1183,8 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "recommend_videos",
-                "description": "当用户让你推荐视频、挑片、问今晚有什么值得看的，或你要从候选里给出一组最终推荐时，最后调用它把这一组推荐视频展示给用户。items 按推荐顺序 1–10 个，每个给 bvid 和一句 reason（为什么推荐给用户）。用户会在对话里看到可点击的推荐卡片；这一组会被记入推荐统计（之后记录哪些被点开、看了多久）。不要只在正文里列 BVID 或标题代替它；调用后在正文里简短说明即可。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "title": { "type": "string", "description": "可选，这组推荐的主题或场景，例如「今晚推荐」。" },
-                        "items": {
-                            "type": "array",
-                            "minItems": 1,
-                            "maxItems": 10,
-                            "description": "最终推荐的视频，按推荐顺序排列。",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "bvid": { "type": "string", "description": "视频 bvid。" },
-                                    "reason": { "type": "string", "description": "一句话推荐理由。" },
-                                    "title": { "type": "string", "description": "可选，视频标题；省略时后台自动读取。" },
-                                    "up_name": { "type": "string", "description": "可选，UP 主名称。" },
-                                    "cover": { "type": "string", "description": "可选，封面地址。" },
-                                    "duration_s": { "type": "integer", "minimum": 0, "description": "可选，视频时长（秒）。" },
-                                    "tags": { "type": "array", "items": { "type": "string" }, "description": "可选，标签。" }
-                                },
-                                "required": ["bvid"]
-                            }
-                        }
-                    },
-                    "required": ["items"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "analyze_taste",
-                "description": "根据最近的推荐记录（每组推荐了什么、哪些被点开、看了多久）用 LLM 分析用户喜欢什么视频，更新之后的推荐偏好。用户问「我最近喜欢看什么」「分析我的口味」或你想刷新推荐方向时调用。",
+                "description": "根据首页视频流的加载记录（每次加载的一组视频、哪些被点开、看了多久）用 LLM 分析用户喜欢什么视频，更新之后的推荐偏好。用户问「我最近喜欢看什么」「分析我的口味」或你想刷新推荐方向时调用。",
                 "parameters": {
                     "type": "object",
                     "properties": {},
@@ -1247,7 +1207,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
 - 与视频播放完全无关：不要读取、控制、打点或假设任何正在播放/打开的播放器窗口。watch_clip 是独立工具，直接传目标 bvid + start_s + interval_s，可以看任意视频。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
-- 推荐视频：当用户让你挑片、推荐视频、问「有什么值得看的」时，先收集候选并判断，最后把最终推荐的一组视频用 recommend_videos 一次发给用户（1–10 个，按推荐顺序，每个带一句 reason）；不要只在正文里列 BVID 或标题代替它。只有调用 recommend_videos，用户才会看到可点击的推荐卡片，并记录这组推荐及之后的点开/观看统计。调用后在正文里简短说明推荐思路即可。用户问「我最近喜欢看什么 / 分析我的口味」时用 analyze_taste。\n\
+- 用户问「我最近喜欢看什么 / 分析我的口味」时，用 analyze_taste 分析首页视频流加载记录（每组加载了哪些视频、点开了哪些、看了多久）。\n\
 - 画报：用 make_poster。只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 必须同时有至少 1 张图和 1 段短视频（共 1–3 个，不要再加 text 块）。另外必须写 2–3 道旁敲侧击选择题（probe_questions），每题 2–4 个选项，全部是选择，用来判断用户喜欢看什么、供之后推荐；不要问视频内容细节，不要让用户输入文字。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。\n\
 - 用户要「每 10 秒关键词 / 关键字 / 记忆标签 / 匹配标签」时，用 video_keywords；interval_s 默认 10，直接把它返回的 JSON 给用户，不要改写，也不要再总结成表格。如果用户给了关注点（例如「有什么」「是什么」「适合谁」），原样放进 focus 数组，返回会按关注点分组。\n\
 - 没有官方字幕时，video_keywords 会自动抽帧让 DeepSeek 直接看画面；需要每段文字时传 include_text=true。不要拿弹幕或评论当字幕。\n\
@@ -1778,10 +1738,9 @@ mod tests {
             .unwrap_or_default();
         assert!(required.iter().any(|value| value.as_str() == Some("bvid")));
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 41);
-        assert!(chat.iter().any(|item| item == "recommend_videos"));
+        assert_eq!(chat.len(), 40);
+        assert!(!chat.iter().any(|item| item == "recommend_videos"));
         assert!(chat.iter().any(|item| item == "analyze_taste"));
-        assert_eq!(tool_label("recommend_videos"), "推荐清单");
         assert_eq!(tool_label("analyze_taste"), "分析偏好");
         assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("make_poster"), "生成画报");

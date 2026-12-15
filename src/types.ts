@@ -105,6 +105,8 @@ export interface FeedVideo {
   view: number;
   duration: number;
   pub_ts: number;
+  /// Group id of the loaded home-feed block this card came from.
+  feed_group_id?: number;
 }
 
 export interface VideoCard {

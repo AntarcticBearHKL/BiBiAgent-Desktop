@@ -8,6 +8,7 @@ import { preloadedFeedFiltered, takePreloadedFeed } from '../preload';
 import { fetchFreshFeed, takeFreshFeed, warmFreshFeeds } from '../feedCache';
 import { FEED_ROWS, feedBatchCount } from '../feedLayout';
 import { feedAllows, feedFilterActive } from '../feedFilter';
+import { markFeedCardOpened, recordFeedGroup } from '../feedStats';
 
 /// The desktop home feed is now a sliding window, ported from the mobile
 /// feed: one recommendation page is one block, the next block is appended
@@ -209,6 +210,7 @@ export default function Home() {
   const prefetchAt = useRef(0);
   const prefetchTimer = useRef(0);
   const warmedScroll = useRef(false);
+  const initialRecorded = useRef(false);
 
   const applyCover = useCallback((items: FeedVideo[]) => {
     if (items[0]?.pic) rememberCover(items[0].pic);
@@ -315,6 +317,11 @@ export default function Home() {
           setHasMore(false);
         }
         if (clean.length) {
+          recordFeedGroup(
+            clean,
+            first ? 'home_initial' : 'home_more',
+            first ? '首页推荐' : '加载更多',
+          );
           pendingRef.current.push(...clean);
           if (first) applyCover(clean);
           if (fillBlocks() > 0) {
@@ -431,6 +438,7 @@ export default function Home() {
     loadingRef.current = false;
     const nextSeen = new Set<string>();
     const clean = dedupe(batch.filter(allowsItem), nextSeen);
+    if (clean.length) recordFeedGroup(clean, 'home_refresh', '换一批');
     const split = splitFullRows(clean, Math.max(1, columnsRef.current || 4), 0);
     seen.current = nextSeen;
     cursor.current = clean.length ? Math.ceil(clean.length / PAGE_SIZE) + 1 : 1;
@@ -636,6 +644,18 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  // The startup batch consumed from the boot preloader is the first loaded
+  // block of the home stream. Re-entering Home within the reuse window keeps
+  // the same items (and their group id), so this only records once.
+  useEffect(() => {
+    if (initialRecorded.current) return;
+    initialRecorded.current = true;
+    if (!usingLastFeed && initial.clean.length) {
+      recordFeedGroup(initial.clean, 'home_initial', '首页初始加载');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const retryInitial = useCallback(() => {
     setError('');
     void loadPage(true);
@@ -647,6 +667,7 @@ export default function Home() {
   }, [loadPage]);
 
   const play = (item: FeedVideo, newWindow = false) => {
+    void markFeedCardOpened(item);
     launch({
       bvid: item.bvid,
       cid: item.cid,

@@ -1923,6 +1923,19 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.delete_chat(&id).map_err(e)?;
             Ok(json!({ "deleted": id, "snapshot": engine.snapshot() }))
         }
+        "fish.feed.record" => {
+            let engine = fish_engine(app).await?;
+            let source = text(&params, "source");
+            let label = text(&params, "label");
+            let items = params
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            engine
+                .rec_record_feed(&source, &label, &items)
+                .map_err(e)
+        }
         "fish.rec.list" => {
             let engine = fish_engine(app).await?;
             let limit = params

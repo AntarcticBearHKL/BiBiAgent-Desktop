@@ -111,7 +111,7 @@ export function RecGroupCard({
           {group.label || '推荐清单'}
         </span>
         <span className="rec-card-stats">
-          推荐 {group.item_count} 个 · 已点开 {group.opened_count} 个
+          本组 {group.item_count} 个 · 已点开 {group.opened_count} 个
           {totalSeconds > 0 ? ` · 看了 ${formatDuration(totalSeconds)}` : ''}
         </span>
       </header>

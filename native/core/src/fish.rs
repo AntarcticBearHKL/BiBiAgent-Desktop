@@ -6957,7 +6957,6 @@ impl FishEngine {
             "follow" => self.tool_follow(session, state, &args),
             "wait" => self.tool_wait(&args),
             "web_search" => self.tool_web_search(&args),
-            "recommend_videos" => self.tool_recommend_videos(session, &args),
             "analyze_taste" => self.tool_analyze_taste(),
             other => Err(anyhow!("未知工具：{other}")),
         }?;
@@ -9910,171 +9909,6 @@ impl FishEngine {
         Ok(plain_tool_outcome(output, summary))
     }
 
-    /// Present the final recommendation set to the owner and record it as one
-    /// recommendation group (what was recommended, later which items opened and
-    /// how long they were watched).
-    fn tool_recommend_videos(
-        &self,
-        session: &Arc<Session>,
-        args: &serde_json::Value,
-    ) -> Result<AgentToolOutcome> {
-        let raw_items = args
-            .get("items")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| anyhow!("recommend_videos 需要 items 数组"))?;
-        let label = args
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("对话推荐")
-            .trim();
-        let mut seen = HashSet::new();
-        let mut inputs: Vec<RecInput> = Vec::new();
-        let mut failures = 0usize;
-        for item in raw_items.iter().take(10) {
-            let bvid = item
-                .get("bvid")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if bvid.len() < 10 || !bvid.starts_with("BV") || !seen.insert(bvid.clone()) {
-                continue;
-            }
-            let mut title = item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let mut up_name = item
-                .get("up_name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let mut cover = item
-                .get("cover")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let mut duration_s = item
-                .get("duration_s")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let mut tags: Vec<String> = item
-                .get("tags")
-                .and_then(serde_json::Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_string)
-                        .take(8)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(cached) = self.cached_video_card(&bvid) {
-                if title.is_empty() {
-                    title = cached.0;
-                }
-                if up_name.is_empty() {
-                    up_name = cached.1;
-                }
-                if cover.is_empty() {
-                    cover = cached.2;
-                }
-                if duration_s == 0 {
-                    duration_s = cached.3;
-                }
-                if tags.is_empty() && !cached.4.trim().is_empty() {
-                    tags.push(cached.4);
-                }
-            }
-            let needs_meta = title.is_empty()
-                || up_name.is_empty()
-                || cover.is_empty()
-                || duration_s == 0
-                || tags.is_empty();
-            if needs_meta {
-                match runtime().block_on(session.fish_meta(&bvid)) {
-                    Ok(meta) => {
-                        if title.is_empty() {
-                            title = meta.title;
-                        }
-                        if up_name.is_empty() {
-                            up_name = meta.up_name;
-                        }
-                        if cover.is_empty() {
-                            cover = meta.cover;
-                        }
-                        if duration_s == 0 {
-                            duration_s = meta.duration_s;
-                        }
-                        if tags.is_empty() && !meta.tname.trim().is_empty() {
-                            tags.push(meta.tname);
-                        }
-                    }
-                    Err(error) => {
-                        failures += 1;
-                        crate::debug_log(&format!(
-                            "recommend_videos meta failed bvid={bvid}: {error:#}"
-                        ));
-                    }
-                }
-            }
-            if title.is_empty() {
-                title = bvid.clone();
-            }
-            let reason = item
-                .get("reason")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            inputs.push(RecInput {
-                bvid,
-                title,
-                up_name,
-                cover,
-                duration_s,
-                tags,
-                reason,
-            });
-        }
-        if inputs.is_empty() {
-            bail!("recommend_videos 需要至少一个有效的 bvid");
-        }
-        let count = inputs.len();
-        let group = self.rec_record("chat", label, &inputs)?;
-        Ok(plain_tool_outcome(
-            group,
-            format!("推荐 {count} 个视频{}", if failures > 0 { format!("（{failures} 个信息读取失败）") } else { String::new() }),
-        ))
-    }
-
-    fn cached_video_card(&self, bvid: &str) -> Option<(String, String, String, u64, String)> {
-        let db = self.lock_db().ok()?;
-        db.query_row(
-            "SELECT title, up_name, cover, duration_s, tname FROM videos WHERE bvid = ?1",
-            params![bvid],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?.max(0) as u64,
-                    row.get::<_, String>(4)?,
-                ))
-            },
-        )
-        .optional()
-        .ok()
-        .flatten()
-    }
-
     fn tool_analyze_taste(&self) -> Result<AgentToolOutcome> {
         let value = runtime().block_on(self.rec_analyze())?;
         let taste = value
@@ -11317,12 +11151,12 @@ impl FishEngine {
             let mut item = item.clone();
             item.bvid = bvid;
             clean.push(item);
-            if clean.len() >= 12 {
+            if clean.len() >= 80 {
                 break;
             }
         }
         if clean.is_empty() {
-            bail!("推荐清单里没有有效视频");
+            bail!("没有可记录的视频");
         }
         let group_id = {
             let mut db = self.lock_db()?;
@@ -11355,6 +11189,78 @@ impl FishEngine {
             group_id
         };
         self.rec_group(group_id)
+    }
+
+    /// Record one loaded block of the home video stream as a group. Items are
+    /// the raw feed cards (bvid/title/owner/pic/duration); the group id is
+    /// returned so the renderer can attach it to those cards for click
+    /// tracking.
+    pub fn rec_record_feed(
+        &self,
+        source: &str,
+        label: &str,
+        items: &[serde_json::Value],
+    ) -> Result<serde_json::Value> {
+        let mut inputs = Vec::new();
+        for item in items {
+            let bvid = item
+                .get("bvid")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if bvid.is_empty() {
+                continue;
+            }
+            let title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let up_name = item
+                .get("up_name")
+                .or_else(|| item.get("owner"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let cover = item
+                .get("cover")
+                .or_else(|| item.get("pic"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let duration_s = item
+                .get("duration_s")
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| {
+                    item.get("duration")
+                        .and_then(serde_json::Value::as_u64)
+                })
+                .unwrap_or(0);
+            let tags = string_items(item.get("tags"), 8, 30);
+            inputs.push(RecInput {
+                bvid,
+                title,
+                up_name,
+                cover,
+                duration_s,
+                tags,
+                reason: String::new(),
+            });
+        }
+        if inputs.is_empty() {
+            bail!("没有可记录的视频");
+        }
+        let source = source.trim();
+        let source = if source.starts_with("home") {
+            source.to_string()
+        } else {
+            "home".to_string()
+        };
+        self.rec_record(&source, label, &inputs)
     }
 
     /// Mark one recommendation item as opened (idempotent) and refresh its
@@ -11402,21 +11308,32 @@ impl FishEngine {
             let db = self.lock_db()?;
             let groups = self.rec_load_groups_with(&db, limit)?;
             let total_groups: i64 = db
-                .query_row("SELECT COUNT(*) FROM rec_groups", [], |row| row.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM rec_groups WHERE source LIKE 'home%'",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap_or(0);
             let total_items: i64 = db
-                .query_row("SELECT COUNT(*) FROM rec_items", [], |row| row.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM rec_items WHERE group_id IN \
+                     (SELECT id FROM rec_groups WHERE source LIKE 'home%')",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap_or(0);
             let opened_items: i64 = db
                 .query_row(
-                    "SELECT COUNT(*) FROM rec_items WHERE opened_at IS NOT NULL",
+                    "SELECT COUNT(*) FROM rec_items WHERE opened_at IS NOT NULL \
+                     AND group_id IN (SELECT id FROM rec_groups WHERE source LIKE 'home%')",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap_or(0);
             let watched_ms: i64 = db
                 .query_row(
-                    "SELECT COALESCE(SUM(watched_ms), 0) FROM rec_items",
+                    "SELECT COALESCE(SUM(watched_ms), 0) FROM rec_items WHERE group_id IN \
+                     (SELECT id FROM rec_groups WHERE source LIKE 'home%')",
                     [],
                     |row| row.get(0),
                 )
@@ -11461,11 +11378,11 @@ impl FishEngine {
             self.rec_load_groups_with(&db, 40)?
         };
         if groups.is_empty() {
-            bail!("还没有推荐记录，先让 Agent 推荐一组视频");
+            bail!("还没有首页视频流记录，先在首页加载一批视频");
         }
 
         let mut user = String::from(
-            "以下是用户最近收到的推荐组，以及每组里哪些视频被点开、看了多久（最新在前）。\n\
+            "以下是用户最近在首页视频流加载过的视频组，以及每组里哪些视频被点开、看了多久（最新在前）。\n\
              watched_ms 是视频看到的位置（毫秒），progress 是观看进度 0–1。\n\n",
         );
         let mut used = 0usize;
@@ -11485,7 +11402,7 @@ impl FishEngine {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or("推荐");
             let mut block = format!(
-                "## 推荐组 {}（{}，时间戳 {}）\n",
+                "## 第 {} 批（{}，时间戳 {}）\n",
                 index + 1,
                 label,
                 created
@@ -11557,12 +11474,12 @@ impl FishEngine {
             user.push_str(&block);
         }
 
-        let system = "你是 O11A1 的推荐口味分析器。根据用户收到的推荐组，以及每组里哪些视频被点开、观看了多久，\
+        let system = "你是 O11A1 的首页视频流口味分析器。根据用户首页视频流每次加载的一组视频，以及每组里哪些视频被点开、观看了多久，\
 判断用户真正喜欢什么视频，供之后推荐参考。\n\
 规则：\n\
-1. 只根据给出的推荐与点开/观看记录推断，不要编造。\n\
+1. 只根据给出的视频流加载与点开/观看记录推断，不要编造。\n\
 2. 被点开且看得多（观看时长长或进度高）是强正反馈；点开后很快关掉是弱正反馈；未点开是弱负反馈。\n\
-3. 结合标题、UP 主、时长、tag、推荐理由，总结内容主题、视频形态、时长偏好和明显的雷区。\n\
+3. 结合标题、UP 主、时长、tag，总结内容主题、视频形态、时长偏好和明显的雷区。\n\
 4. 用简短、可直接指导下一次推荐的话表达，不要长篇大论。\n\
 5. 只输出 JSON：{\"summary\":\"一段不超过 120 字的总结\",\"likes\":[\"多推荐的方向\"],\"dislikes\":[\"少推荐的方向\"],\"patterns\":[\"观察到的模式\"],\"confidence\":\"low|medium|high\"}。likes/dislikes 最多 6 条，patterns 最多 4 条。不要 Markdown、不要解释。";
         let started = Instant::now();
@@ -11698,7 +11615,8 @@ impl FishEngine {
     ) -> Result<Vec<serde_json::Value>> {
         let ids: Vec<i64> = {
             let mut statement = db.prepare(
-                "SELECT id FROM rec_groups ORDER BY created_at DESC, id DESC LIMIT ?1",
+                "SELECT id FROM rec_groups WHERE source LIKE 'home%' \
+                 ORDER BY created_at DESC, id DESC LIMIT ?1",
             )?;
             let mapped = statement.query_map(params![limit.clamp(1, 200) as i64], |row| {
                 row.get::<_, i64>(0)
@@ -11811,7 +11729,7 @@ impl FishEngine {
             return String::new();
         }
         let mut out =
-            String::from("## 用户推荐口味（根据推荐与点开记录自动总结，供推荐时参考）\n");
+            String::from("## 用户推荐口味（根据首页视频流加载与点开记录自动总结，供推荐时参考）\n");
         if !summary.is_empty() {
             out.push_str(summary);
             out.push('\n');
@@ -14776,8 +14694,8 @@ mod tests {
         let engine = FishEngine::open_at(&path).expect("open");
         let group = engine
             .rec_record(
-                "chat",
-                "今晚推荐",
+                "home_initial",
+                "首页推荐",
                 &[
                     RecInput {
                         bvid: "BV1recTestA".to_string(),
@@ -14800,6 +14718,20 @@ mod tests {
         assert_eq!(group["item_count"], 2);
         assert_eq!(group["opened_count"], 0);
         assert_eq!(group["items"][0]["bvid"], "BV1recTestA");
+
+        // Older Agent-chat groups stay in the table but are not part of the
+        // home-feed statistics.
+        engine
+            .rec_record(
+                "chat",
+                "旧对话",
+                &[RecInput {
+                    bvid: "BV1chatOnly".to_string(),
+                    title: "旧对话里的视频".to_string(),
+                    ..RecInput::default()
+                }],
+            )
+            .expect("record old chat group");
 
         let list = engine.rec_list(10).expect("list");
         assert_eq!(list["summary"]["groups"], 1);
