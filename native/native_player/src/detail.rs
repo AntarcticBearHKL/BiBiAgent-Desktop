@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
@@ -16,6 +17,101 @@ use crate::overlay::{ImageData, MediaFrame, MediaImageData, RelatedVideoUi};
 
 static IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 static THUMB_CACHE: OnceLock<Mutex<HashMap<String, MediaImageData>>> = OnceLock::new();
+/// Decoded avatars/emotes shared by every player window and every comments
+/// page in this process. Reopening a video or switching sort order reuses them
+/// instead of hitting the CDN again.
+static AVATAR_CACHE: OnceLock<Mutex<HashMap<String, ImageData>>> = OnceLock::new();
+/// Comment pages and reply pages are cached briefly so sort switches, tab
+/// re-opens and re-entering a video do not pay the Bilibili API round-trip
+/// again. Comments change slowly; 3 minutes keeps the first page fresh enough.
+const COMMENT_CACHE_TTL: Duration = Duration::from_secs(180);
+const COMMENT_CACHE_MAX: usize = 64;
+
+#[derive(Clone)]
+struct CachedComments {
+    at: Instant,
+    comments: Vec<CommentData>,
+    total: i64,
+    cursor: String,
+    end: bool,
+}
+
+#[derive(Clone)]
+struct CachedReplies {
+    at: Instant,
+    replies: Vec<CommentData>,
+    total: i64,
+    page: i64,
+    has_more: bool,
+}
+
+static COMMENTS_CACHE: OnceLock<Mutex<HashMap<(i64, bool, String), CachedComments>>> =
+    OnceLock::new();
+static REPLIES_CACHE: OnceLock<Mutex<HashMap<(i64, i64, i64), CachedReplies>>> = OnceLock::new();
+
+fn comments_cache_get(key: &(i64, bool, String)) -> Option<CachedComments> {
+    let cache = COMMENTS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().ok()?;
+    match guard.get(key) {
+        Some(entry) if entry.at.elapsed() < COMMENT_CACHE_TTL => Some(entry.clone()),
+        Some(_) => {
+            guard.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn comments_cache_put(key: (i64, bool, String), entry: CachedComments) {
+    let cache = COMMENTS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= COMMENT_CACHE_MAX {
+            guard.clear();
+        }
+        guard.insert(key, entry);
+    }
+}
+
+fn replies_cache_get(key: &(i64, i64, i64)) -> Option<CachedReplies> {
+    let cache = REPLIES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().ok()?;
+    match guard.get(key) {
+        Some(entry) if entry.at.elapsed() < COMMENT_CACHE_TTL => Some(entry.clone()),
+        Some(_) => {
+            guard.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn replies_cache_put(key: (i64, i64, i64), entry: CachedReplies) {
+    let cache = REPLIES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= COMMENT_CACHE_MAX * 2 {
+            guard.clear();
+        }
+        guard.insert(key, entry);
+    }
+}
+
+fn avatar_cache_get(url: &str) -> Option<ImageData> {
+    AVATAR_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(url).cloned())
+}
+
+fn avatar_cache_put(url: String, image: ImageData) {
+    let cache = AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 512 {
+            guard.clear();
+        }
+        guard.insert(url, image);
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct PageData {
@@ -171,6 +267,8 @@ pub enum DetailRequest {
 pub enum DetailEvent {
     Info(Result<InfoData, String>),
     Related(Result<Vec<RelatedVideoUi>, String>),
+    /// Thumbnails for already-delivered related rows, arriving after the list.
+    RelatedCovers(Vec<(String, ImageData)>),
     Comments(Result<CommentsData, String>),
     CommentReplies(Result<CommentRepliesData, String>),
     CommentReaction {
@@ -284,14 +382,18 @@ fn run(
                             .ok_or_else(|| anyhow!("no runtime"))
                             .map(|runtime| {
                                 runtime.block_on(async {
-                                    let liked = session.like_state(&bvid).await.unwrap_or(0) > 0;
-                                    let coins = session.coin_state(&bvid).await.unwrap_or(0);
-                                    let favorited = session
-                                        .fav_state(data.aid)
-                                        .await
-                                        .map(|(fav, _)| fav)
-                                        .unwrap_or(false);
-                                    (liked, coins, favorited)
+                                    let (liked, coins, favorited) = tokio::join!(
+                                        session.like_state(&bvid),
+                                        session.coin_state(&bvid),
+                                        session.fav_state(data.aid),
+                                    );
+                                    (
+                                        liked.unwrap_or(0) > 0,
+                                        coins.unwrap_or(0),
+                                        favorited
+                                            .map(|(fav, _)| fav)
+                                            .unwrap_or(false),
+                                    )
                                 })
                             })
                     {
@@ -305,15 +407,33 @@ fn run(
                         favorited = state.2;
                     }
                     info = Some(data.clone());
-                    let _ = events.send(DetailEvent::Info(Ok(data)));
+                    let _ = events.send(DetailEvent::Info(Ok(data.clone())));
+                    // Warm the default hot comments page and its avatars in the
+                    // background after the video opens, so opening the comment
+                    // tab later is instant instead of waiting on the API + CDN.
+                    let prefetch_session = Arc::clone(&session);
+                    let aid = data.aid;
+                    let owner_mid = data.owner_mid;
+                    let _ = std::thread::Builder::new()
+                        .name("player-comments-prefetch".into())
+                        .spawn(move || prefetch_comments(prefetch_session, aid, owner_mid));
                 }
                 Err(error) => {
                     let _ = events.send(DetailEvent::Info(Err(format!("{error:#}"))));
                 }
             },
             DetailRequest::Related => match load_related(&session, &bvid) {
-                Ok(items) => {
+                Ok((items, covers)) => {
                     let _ = events.send(DetailEvent::Related(Ok(items)));
+                    // Thumbnail downloads run on their own thread so a slow
+                    // CDN cannot delay Comments / CommentReplies behind them.
+                    if !covers.is_empty() {
+                        let session = Arc::clone(&session);
+                        let events = events.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("player-related-covers".into())
+                            .spawn(move || load_related_covers(session, covers, events));
+                    }
                 }
                 Err(error) => {
                     let _ = events.send(DetailEvent::Related(Err(format!("{error:#}"))));
@@ -324,8 +444,46 @@ fn run(
                     let _ = events.send(DetailEvent::Comments(Err("视频信息尚未加载".into())));
                     continue;
                 };
-                match load_comments(&session, data.aid, hot, &cursor, reset, data.owner_mid) {
+                let aid = data.aid;
+                let owner_mid = data.owner_mid;
+                let key = (aid, hot, cursor.clone());
+                if let Some(cached) = comments_cache_get(&key) {
+                    log::line(&format!(
+                        "comments cache hit aid={aid} hot={} cursor={} n={}",
+                        u8::from(hot),
+                        if cursor.is_empty() {
+                            "-"
+                        } else {
+                            cursor.as_str()
+                        },
+                        cached.comments.len()
+                    ));
+                    let urls = collect_avatar_urls(&cached.comments);
+                    let picture_urls = collect_picture_urls(&cached.comments);
+                    let _ = events.send(DetailEvent::Comments(Ok(CommentsData {
+                        comments: cached.comments,
+                        total: cached.total,
+                        cursor: cached.cursor,
+                        end: cached.end,
+                        reset,
+                        hot,
+                    })));
+                    spawn_avatars(Arc::clone(&session), urls, events.clone());
+                    spawn_pictures(Arc::clone(&session), picture_urls, events.clone());
+                    continue;
+                }
+                match load_comments(&session, aid, hot, &cursor, reset, owner_mid) {
                     Ok((comments, total, next, end)) => {
+                        comments_cache_put(
+                            key,
+                            CachedComments {
+                                at: Instant::now(),
+                                comments: comments.clone(),
+                                total,
+                                cursor: next.clone(),
+                                end,
+                            },
+                        );
                         let urls = collect_avatar_urls(&comments);
                         let picture_urls = collect_picture_urls(&comments);
                         let _ = events.send(DetailEvent::Comments(Ok(CommentsData {
@@ -350,8 +508,40 @@ fn run(
                         events.send(DetailEvent::CommentReplies(Err("视频信息尚未加载".into())));
                     continue;
                 };
-                match load_comment_replies(&session, data.aid, root_rpid, page, data.owner_mid) {
+                let aid = data.aid;
+                let owner_mid = data.owner_mid;
+                let key = (aid, root_rpid, page);
+                if let Some(cached) = replies_cache_get(&key) {
+                    log::line(&format!(
+                        "replies cache hit aid={aid} root={root_rpid} page={} n={}",
+                        cached.page,
+                        cached.replies.len()
+                    ));
+                    let urls = collect_avatar_urls(&cached.replies);
+                    let picture_urls = collect_picture_urls(&cached.replies);
+                    let _ = events.send(DetailEvent::CommentReplies(Ok(CommentRepliesData {
+                        root_rpid,
+                        replies: cached.replies,
+                        total: cached.total,
+                        page: cached.page,
+                        has_more: cached.has_more,
+                    })));
+                    spawn_avatars(Arc::clone(&session), urls, events.clone());
+                    spawn_pictures(Arc::clone(&session), picture_urls, events.clone());
+                    continue;
+                }
+                match load_comment_replies(&session, aid, root_rpid, page, owner_mid) {
                     Ok((replies, total, page, has_more)) => {
+                        replies_cache_put(
+                            key,
+                            CachedReplies {
+                                at: Instant::now(),
+                                replies: replies.clone(),
+                                total,
+                                page,
+                                has_more,
+                            },
+                        );
                         let urls = collect_avatar_urls(&replies);
                         let picture_urls = collect_picture_urls(&replies);
                         let _ = events.send(DetailEvent::CommentReplies(Ok(CommentRepliesData {
@@ -827,48 +1017,74 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
 fn load_related(
     session: &o11a1::bilibili::Session,
     bvid: &str,
-) -> Result<Vec<RelatedVideoUi>> {
+) -> Result<(Vec<RelatedVideoUi>, Vec<(String, String)>)> {
     let runtime = runtime().ok_or_else(|| anyhow!("no runtime"))?;
     let mut items = runtime
         .block_on(session.related(bvid))
         .map_err(|error| anyhow!("related: {error:#}"))?;
     items.truncate(24);
-    // Related is a background preload, so it can fetch the previews once and
-    // hand the sidebar fully painted rows when the tab is opened.
-    let covers = runtime.block_on(async {
-        futures::future::join_all(items.iter().map(|item| async {
-            let url = related_thumb_url(&item.pic);
-            if url.is_empty() {
-                None
-            } else {
-                session.fetch_thumb(&url).await.ok()
-            }
-        }))
-        .await
-    });
+    let mut covers = Vec::with_capacity(items.len());
     let related = items
         .into_iter()
-        .zip(covers)
-        .map(|(item, cover)| RelatedVideoUi {
-            bvid: item.bvid,
-            cid: item.cid,
-            title: item.title,
-            owner: item.owner,
-            views: item.view,
-            pub_ts: item.pub_ts,
-            duration: item.duration,
-            cover: cover.map(|data| {
-                let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
-                image(id, data)
-            }),
+        .map(|item| {
+            let url = related_thumb_url(&item.pic);
+            if !url.is_empty() {
+                covers.push((item.bvid.clone(), url));
+            }
+            RelatedVideoUi {
+                bvid: item.bvid,
+                cid: item.cid,
+                title: item.title,
+                owner: item.owner,
+                views: item.view,
+                pub_ts: item.pub_ts,
+                duration: item.duration,
+                cover: None,
+            }
         })
         .collect::<Vec<_>>();
     log::line(&format!(
         "detail related bvid={bvid} n={} covers={}",
         related.len(),
-        related.iter().filter(|item| item.cover.is_some()).count()
+        covers.len()
     ));
-    Ok(related)
+    Ok((related, covers))
+}
+
+fn load_related_covers(
+    session: Arc<o11a1::bilibili::Session>,
+    jobs: Vec<(String, String)>,
+    events: Sender<DetailEvent>,
+) {
+    let Some(runtime) = runtime() else {
+        return;
+    };
+    let started = Instant::now();
+    let total = jobs.len();
+    let loaded = runtime.block_on(async {
+        futures::future::join_all(jobs.into_iter().map(|(bvid, url)| {
+            let session = Arc::clone(&session);
+            async move {
+                match session.fetch_thumb(&url).await {
+                    Ok(data) => {
+                        let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+                        Some((bvid, image(id, data)))
+                    }
+                    Err(_) => None,
+                }
+            }
+        }))
+        .await
+    });
+    let covers: Vec<(String, ImageData)> = loaded.into_iter().flatten().collect();
+    let n = covers.len();
+    if !covers.is_empty() {
+        let _ = events.send(DetailEvent::RelatedCovers(covers));
+    }
+    log::line(&format!(
+        "detail related covers loaded n={n} total={total} ms={}",
+        started.elapsed().as_millis()
+    ));
 }
 
 fn load_comments(
@@ -1057,9 +1273,9 @@ fn https_media_url(url: &str) -> String {
     }
 }
 
-/// Avatar downloads are slow and irrelevant to the comment request queue.
-/// Run them on a short-lived thread so a sort switch or a reply request never
-/// waits behind a dozen CDN fetches.
+/// Avatar/emote downloads run in parallel (12 connections) and reuse the
+/// process-wide avatar cache. The old sequential loop paid one CDN round-trip
+/// per image: 35 avatars took ~17 s before the final gray circles filled in.
 fn spawn_avatars(
     session: Arc<o11a1::bilibili::Session>,
     urls: Vec<String>,
@@ -1068,49 +1284,156 @@ fn spawn_avatars(
     if urls.is_empty() {
         return;
     }
+    let urls: Vec<String> = urls.into_iter().take(96).collect();
+    let mut cached = Vec::new();
+    let mut missing = Vec::new();
+    for url in urls {
+        if let Some(image) = avatar_cache_get(&url) {
+            cached.push((url, image));
+        } else {
+            missing.push(url);
+        }
+    }
+    if !cached.is_empty() {
+        log::line(&format!("detail avatars cached n={}", cached.len()));
+        let _ = events.send(DetailEvent::Avatars(cached));
+    }
+    if missing.is_empty() {
+        return;
+    }
     let _ = std::thread::Builder::new()
         .name("player-avatars".into())
-        .spawn(move || load_avatars(&session, urls, &events));
+        .spawn(move || load_avatars(session, missing, events));
 }
 
 fn load_avatars(
-    session: &o11a1::bilibili::Session,
+    session: Arc<o11a1::bilibili::Session>,
     urls: Vec<String>,
-    events: &Sender<DetailEvent>,
+    events: Sender<DetailEvent>,
 ) {
     if urls.is_empty() {
         return;
     }
-    let Some(runtime) = runtime() else {
-        return;
-    };
     log::line(&format!("detail avatars request n={}", urls.len()));
     let total = urls.len();
-    let mut failures = 0usize;
-    let mut loaded = Vec::new();
-    for (index, url) in urls.into_iter().take(96).enumerate() {
-        match runtime.block_on(session.fetch_avatar(&url)) {
-            Ok(data) => {
-                let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
-                loaded.push((url, image(id, data)));
-                if loaded.len() >= 4 {
-                    let _ = events.send(DetailEvent::Avatars(std::mem::take(&mut loaded)));
+    let (loaded, failures) = fetch_avatar_pool(&session, urls, Some(&events));
+    log::line(&format!(
+        "detail avatars loaded n={loaded} total={total} failed={failures}"
+    ));
+}
+
+/// Fetch avatar/emote images concurrently and populate `AVATAR_CACHE`.
+/// `events` is `None` for prefetch threads, which only warm the cache.
+fn fetch_avatar_pool(
+    session: &Arc<o11a1::bilibili::Session>,
+    urls: Vec<String>,
+    events: Option<&Sender<DetailEvent>>,
+) -> (usize, usize) {
+    let Some(runtime) = runtime() else {
+        return (0, urls.len());
+    };
+    let queued = urls.len();
+    if queued == 0 {
+        return (0, 0);
+    }
+    let queue = Arc::new(Mutex::new(VecDeque::from(urls)));
+    let workers = queued.min(12).max(1);
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let session = Arc::clone(session);
+        let queue = Arc::clone(&queue);
+        let events = events.cloned();
+        handles.push(std::thread::spawn(move || {
+            let mut loaded = 0usize;
+            let mut failed = 0usize;
+            let mut batch: Vec<(String, ImageData)> = Vec::new();
+            loop {
+                let next = queue.lock().ok().and_then(|mut queue| queue.pop_front());
+                let Some(url) = next else {
+                    break;
+                };
+                match runtime.block_on(session.fetch_avatar(&url)) {
+                    Ok(data) => {
+                        let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+                        let image = image(id, data);
+                        avatar_cache_put(url.clone(), image.clone());
+                        batch.push((url, image));
+                        loaded += 1;
+                        if batch.len() >= 4 {
+                            if let Some(events) = &events {
+                                let _ = events.send(DetailEvent::Avatars(std::mem::take(
+                                    &mut batch,
+                                )));
+                            } else {
+                                batch.clear();
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        if failed <= 3 {
+                            log::line(&format!("detail avatar failed url={url} err={error:#}"));
+                        }
+                    }
                 }
             }
-            Err(error) => {
-                failures += 1;
-                if index < 3 {
-                    log::line(&format!("detail avatar failed url={url} err={error:#}"));
+            if !batch.is_empty() {
+                if let Some(events) = &events {
+                    let _ = events.send(DetailEvent::Avatars(batch));
                 }
             }
+            (loaded, failed)
+        }));
+    }
+    let mut loaded = 0usize;
+    let mut failed = 0usize;
+    for handle in handles {
+        if let Ok((worker_loaded, worker_failed)) = handle.join() {
+            loaded += worker_loaded;
+            failed += worker_failed;
         }
     }
-    log::line(&format!(
-        "detail avatars loaded n={} total={total} failed={failures}",
-        loaded.len()
-    ));
-    if !loaded.is_empty() {
-        let _ = events.send(DetailEvent::Avatars(loaded));
+    (loaded, failed)
+}
+
+/// Warm the default hot comments page and its visible avatars right after a
+/// video opens. Opening the comment tab later then returns from memory.
+fn prefetch_comments(session: Arc<o11a1::bilibili::Session>, aid: i64, owner_mid: i64) {
+    let key = (aid, true, String::new());
+    if comments_cache_get(&key).is_some() {
+        return;
+    }
+    let started = Instant::now();
+    match load_comments(&session, aid, true, "", true, owner_mid) {
+        Ok((comments, total, next, end)) => {
+            let n = comments.len();
+            let urls: Vec<String> = collect_avatar_urls(&comments)
+                .into_iter()
+                .take(20)
+                .filter(|url| avatar_cache_get(url).is_none())
+                .collect();
+            comments_cache_put(
+                key,
+                CachedComments {
+                    at: Instant::now(),
+                    comments,
+                    total,
+                    cursor: next,
+                    end,
+                },
+            );
+            log::line(&format!(
+                "comments prefetch ready aid={aid} n={n} total={total} ms={}",
+                started.elapsed().as_millis()
+            ));
+            if !urls.is_empty() {
+                let (loaded, failed) = fetch_avatar_pool(&session, urls, None);
+                log::line(&format!(
+                    "comments prefetch avatars loaded={loaded} failed={failed}"
+                ));
+            }
+        }
+        Err(error) => log::line(&format!("comments prefetch failed aid={aid} err={error:#}")),
     }
 }
 
@@ -1144,10 +1467,11 @@ fn load_pictures(
     let total = urls.len();
     let cache = THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut pending = VecDeque::new();
+    let mut cached = Vec::new();
     if let Ok(cache) = cache.lock() {
         for url in urls {
             if let Some(image) = cache.get(&url) {
-                let _ = events.send(DetailEvent::Pictures(vec![(url.clone(), image.clone())]));
+                cached.push((url.clone(), image.clone()));
             } else {
                 pending.push_back(url);
             }
@@ -1155,8 +1479,16 @@ fn load_pictures(
     } else {
         pending.extend(urls);
     }
+    if !cached.is_empty() {
+        log::line(&format!(
+            "detail comment pictures cached n={} total={total}",
+            cached.len()
+        ));
+        let _ = events.send(DetailEvent::Pictures(cached));
+    }
+    let remaining = pending.len();
     let queue = Arc::new(Mutex::new(pending));
-    if queue.lock().map(|queue| queue.is_empty()).unwrap_or(true) {
+    if remaining == 0 {
         log::line(&format!(
             "detail comment pictures loaded all-cached total={total} ms={}",
             started.elapsed().as_millis()
@@ -1164,7 +1496,7 @@ fn load_pictures(
         return;
     }
     let failed = Arc::new(Mutex::new(Vec::new()));
-    let workers = total.min(32).max(1);
+    let workers = remaining.min(32).max(1);
     let mut handles = Vec::with_capacity(workers);
     for _ in 0..workers {
         let session = session.clone();

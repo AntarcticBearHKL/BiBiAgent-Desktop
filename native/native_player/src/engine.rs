@@ -4974,6 +4974,18 @@ impl Engine {
                 self.related_error = Some(error);
                 self.ui_dirty = true;
             }
+            DetailEvent::RelatedCovers(covers) => {
+                let mut changed = false;
+                for (bvid, cover) in covers {
+                    if let Some(row) = self.related.iter_mut().find(|row| row.bvid == bvid) {
+                        row.cover = Some(cover);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.ui_dirty = true;
+                }
+            }
             DetailEvent::Comments(Ok(data)) => {
                 if data.hot != self.comments_hot {
                     // A page for the other order arrived after the user
