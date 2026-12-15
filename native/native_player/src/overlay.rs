@@ -92,7 +92,6 @@ pub enum SidebarTab {
     Episodes = 1,
     Related = 2,
     Comments = 3,
-    Performance = 4,
     Settings = 5,
     /// Legacy danmaku-history body; no longer a tab in the Rust strip.
     History = 6,
@@ -105,7 +104,6 @@ impl SidebarTab {
             Self::Episodes => "选集",
             Self::Related => "相关",
             Self::Comments => "评论",
-            Self::Performance => "性能",
             Self::Settings => "设置",
             Self::History => "历史",
         }
@@ -116,27 +114,25 @@ impl SidebarTab {
             1 => Self::Episodes,
             2 => Self::Related,
             3 => Self::Comments,
-            4 => Self::Performance,
-            5 => Self::Settings,
+            4 => Self::Settings,
             _ => Self::Info,
         }
     }
 
-    /// Slot in the six-tab strip. The legacy history body belongs to 评论.
+    /// Slot in the five-tab strip. The legacy history body belongs to 评论.
     pub fn tab_index(self) -> Option<usize> {
         match self {
             Self::Info => Some(0),
             Self::Episodes => Some(1),
             Self::Related => Some(2),
             Self::Comments | Self::History => Some(3),
-            Self::Performance => Some(4),
-            Self::Settings => Some(5),
+            Self::Settings => Some(4),
         }
     }
 }
 
 /// The 设置 tab's rows, in draw/hit-test order.
-pub const SETTINGS_ROWS: usize = 7;
+pub const SETTINGS_ROWS: usize = 8;
 
 /// Right-side 赛博松树 editor page. It is wider than the normal sidebar so
 /// the timeline and option chips have room to breathe.
@@ -706,7 +702,7 @@ pub struct Layout {
     pub top_close: Rect,
     /// Right strip (360 logical px) when open.
     pub sidebar: Rect,
-    pub sidebar_tabs: [Rect; 6],
+    pub sidebar_tabs: [Rect; 5],
     pub sidebar_content: Rect,
     /// The comments tab paints edge-to-edge inside the lane. Unlike the other
     /// tabs it has no 18px paper inset or 16px bottom gap: the list uses the
@@ -719,7 +715,7 @@ pub struct Layout {
     /// 22px seek band inside the pill.
     pub track: Rect,
     pub loop_btn: Rect,
-    pub toolbar_buttons: [Rect; 11],
+    pub toolbar_buttons: [Rect; 10],
     pub divider1: Rect,
     pub divider2: Rect,
     /// Danmaku / video-info separator, with the same side padding as the two
@@ -796,8 +792,7 @@ pub const TB_INFO: usize = 5;
 pub const TB_RELATED: usize = 6;
 pub const TB_COMMENTS: usize = 7;
 pub const TB_SERIES: usize = 8;
-pub const TB_PERF: usize = 9;
-pub const TB_SETTINGS: usize = 10;
+pub const TB_SETTINGS: usize = 9;
 
 impl Layout {
     pub fn new(
@@ -841,10 +836,10 @@ impl Layout {
         let bar_sep_w = s;
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
-        // Compact row: loop, precision, speed | mute, danmaku | info, comments,
-        // series | perf, settings, 赛博松树. No play cell (spacebar), no clock
-        // column, no volume slider.
-        let bar_content_w = bar_cell * 12.0 + bar_gap * 8.0 + bar_sep * 3.0;
+        // Compact row: loop, precision, speed | mute, danmaku, clip | info,
+        // related, comments, series | settings. No performance button, play
+        // cell (spacebar), clock column or volume slider.
+        let bar_content_w = bar_cell * 11.0 + bar_gap * 7.0 + bar_sep * 3.0;
         let bar_w = (bar_pad_x * 2.0 + bar_content_w).min((ui_w - 8.0 * s).max(320.0 * s));
         let bar_h = bar_pad_y * 2.0 + bar_cell + bar_seek_h + bar_gap;
         let bar_top = (height - 112.0 * s).max(0.0);
@@ -867,7 +862,7 @@ impl Layout {
             right: toolbar.left + bar_pad_x + bar_cell,
             bottom: row_top + bar_cell,
         };
-        let mut toolbar_buttons = [Rect::default(); 11];
+        let mut toolbar_buttons = [Rect::default(); 10];
         let mut x = loop_btn.right + bar_gap;
         for (index, rect) in toolbar_buttons.iter_mut().enumerate() {
             *rect = Rect {
@@ -938,9 +933,9 @@ impl Layout {
         };
         let tab_left = sidebar.left + 18.0 * s;
         let tab_top = 12.0 * s;
-        // Six equal tabs across the content width; the old close cell is gone.
-        let tab_w = ((side_w - 36.0 * s) / 6.0).max(44.0 * s);
-        let mut sidebar_tabs = [Rect::default(); 6];
+        // Five equal tabs across the content width; 性能 now lives inside 设置.
+        let tab_w = ((side_w - 36.0 * s) / 5.0).max(44.0 * s);
+        let mut sidebar_tabs = [Rect::default(); 5];
         for (index, rect) in sidebar_tabs.iter_mut().enumerate() {
             let left = tab_left + index as f32 * tab_w;
             *rect = Rect {
@@ -1930,11 +1925,24 @@ impl Layout {
         }
     }
 
-    /// 性能 tab: the whole row that toggles the top-right HUD. The draw and
-    /// the click test both use this rect (and the tab's shared scroll).
+    /// Back button of the 设置 › 性能 subpage.
+    pub fn performance_back(&self, scroll: f32) -> Rect {
+        let s = self.scale;
+        let content = self.sidebar_content;
+        let top = content.top + 4.0 * s - scroll;
+        Rect {
+            left: content.right - 34.0 * s,
+            top,
+            right: content.right,
+            bottom: top + 34.0 * s,
+        }
+    }
+
+    /// 设置 › 性能: the whole row that toggles the top-right HUD.
     pub fn performance_hud_row(&self, scroll: f32) -> Rect {
         let s = self.scale;
-        let top = self.sidebar_content.top + PERF_TOP_PAD * s - scroll;
+        let top =
+            self.sidebar_content.top + (PERF_HEADER_H + PERF_TOP_PAD) * s - scroll;
         Rect {
             left: self.sidebar_content.left,
             top,
@@ -1967,12 +1975,12 @@ pub const HEAT_BUCKETS: usize = 120;
 const SEEK_BAR_HEIGHT: f32 = 6.0;
 
 
-/// Height of the performance tab, in logical pixels. The draw and the engine
-/// scroll clamp share it. There is no fixed section header any more: the HUD
-/// switch and the network block scroll with the content.
-pub const PERFORMANCE_CONTENT_H: f32 = 576.0;
+/// Height of the 设置 › 性能 subpage, in logical pixels. The draw and the
+/// engine scroll clamp share it.
+pub const PERFORMANCE_CONTENT_H: f32 = 618.0;
 
-/// 性能 tab vertical rhythm (logical pixels).
+/// 性能 subpage vertical rhythm (logical pixels).
+pub const PERF_HEADER_H: f32 = 42.0;
 pub const PERF_TOP_PAD: f32 = 2.0;
 pub const PERF_SECTION_H: f32 = 20.0;
 pub const PERF_SWITCH_H: f32 = 44.0;
@@ -2026,6 +2034,8 @@ pub struct UiModel {
     pub audio_fx: FxSettings,
     /// The 设置 tab is showing the 音效 panel instead of its rows.
     pub audio_fx_open: bool,
+    /// The 设置 tab is showing the 性能 subpage instead of its rows.
+    pub performance_open: bool,
     /// Band index currently dragged in the panel (for the larger node).
     pub audio_fx_drag: Option<usize>,
     /// The 设置 tab is showing the 赛博松树 panel.
@@ -3863,7 +3873,6 @@ impl Overlay {
             SidebarTab::Related => self.draw_related(model, layout),
             SidebarTab::Comments => self.draw_comments(model, layout),
             SidebarTab::History => self.draw_history(model, layout),
-            SidebarTab::Performance => self.draw_performance(model, layout),
             SidebarTab::Settings => self.draw_settings(model, layout),
         }
         self.d2d.PopAxisAlignedClip();
@@ -6596,15 +6605,48 @@ impl Overlay {
         let visible_h = content.height().max(1.0);
         let max_scroll = (content_h - visible_h).max(0.0);
         let scroll = model.sidebar_scroll.clamp(0.0, max_scroll);
-        let mut y = content.top + PERF_TOP_PAD * s - scroll;
         let visible = |y: f32| y >= content.top - 18.0 * s && y + 18.0 * s <= content.bottom;
+        // Subpage header: title on the left, × back to the 设置 list on the right.
+        let back = layout.performance_back(scroll);
+        if visible(back.top) {
+            self.text_box(
+                "性能",
+                Rect {
+                    left: content.left,
+                    top: back.top,
+                    right: back.left - 6.0 * s,
+                    bottom: back.top + 24.0 * s,
+                },
+                &self.info_label_format,
+                &self.sidebar_text,
+                0,
+            );
+            self.text_box(
+                "网络与缓存",
+                Rect {
+                    left: content.left,
+                    top: back.top + 22.0 * s,
+                    right: back.left - 6.0 * s,
+                    bottom: back.bottom,
+                },
+                &self.comment_meta_format,
+                &self.sidebar_text_faint,
+                0,
+            );
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: to_d2d(back),
+                radiusX: 10.0 * s,
+                radiusY: 10.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_chip);
+            self.text_centered("×", back, &self.body_format, &self.sidebar_text_dim);
+        }
+        let mut y = content.top + (PERF_HEADER_H + PERF_TOP_PAD) * s - scroll;
         // 24 × 6 = 144 fixed timeline slices. Every cell is exactly 1/144 of
         // the video, not a bucket sized from the remaining cache.
         let cols = 24usize;
         let grid_rows = 6usize;
         let cells = cols * grid_rows;
-        // The network block keeps the sidebar's standard label level. There is
-        // no inner 性能 heading: the tab strip already labels this panel.
         let section = |name: &str, y: &mut f32| {
             *y += PERF_SECTION_GAP * s * 0.5;
             if visible(*y) {
@@ -6664,8 +6706,7 @@ impl Overlay {
             *y += 24.0 * s;
         };
 
-        // 性能: the only control the tab needs. The tab label already says
-        // 性能, so there is no inner title or FPS line here — just the switch.
+        // 右上角性能显示 toggle, followed by the network/cache stats.
         let switch_row = layout.performance_hud_row(scroll);
         if visible(switch_row.top) {
             self.text_box(
@@ -7452,6 +7493,10 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
     }
 
     unsafe fn draw_settings(&self, model: &UiModel, layout: &Layout) {
+        if model.performance_open {
+            self.draw_performance(model, layout);
+            return;
+        }
         if model.audio_fx_open {
             self.draw_audio_fx(model, layout);
             return;
@@ -7472,6 +7517,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                     true,
                 ),
                 ("音量均衡 / EQ", model.audio_fx.summary(), true),
+                ("性能", "查看".to_string(), true),
             ]
         } else {
             vec![
@@ -7490,6 +7536,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                     if model.audio_only { "开" } else { "关" }.to_string(),
                     true,
                 ),
+                ("性能", "查看".to_string(), true),
             ]
         };
         let menu_state = if model.is_live {
@@ -9111,7 +9158,6 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 TB_RELATED => model.sidebar_open && model.sidebar_tab == SidebarTab::Related,
                 TB_COMMENTS => model.sidebar_open && model.sidebar_tab == SidebarTab::Comments,
                 TB_SERIES => model.sidebar_open && model.sidebar_tab == SidebarTab::Episodes,
-                TB_PERF => model.sidebar_open && model.sidebar_tab == SidebarTab::Performance,
                 TB_SETTINGS => model.sidebar_open && model.sidebar_tab == SidebarTab::Settings,
                 TB_CLIP => false,
                 _ => false,
@@ -9141,7 +9187,6 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 TB_RELATED => self.icon_related(cx, cy, s, ink),
                 TB_COMMENTS => self.icon_comments(cx, cy, s, ink),
                 TB_SERIES => self.icon_series(cx, cy, s, ink),
-                TB_PERF => self.icon_perf(cx, cy, s, ink),
                 TB_SETTINGS => self.icon_gear(cx, cy, s, ink),
                 TB_CLIP => self.icon_pine(cx, cy, s, ink),
                 _ => {}
@@ -9201,7 +9246,6 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                     TB_RELATED => "相关视频".to_string(),
                     TB_COMMENTS => "评论".to_string(),
                     TB_SERIES => "选集".to_string(),
-                    TB_PERF => "性能".to_string(),
                     TB_SETTINGS => "设置".to_string(),
                     TB_CLIP => "赛博松树".to_string(),
                     _ => String::new(),
@@ -10225,20 +10269,6 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         self.icon_path(
             "M 1.6 1.6 L 7.0 1.6 L 7.0 7.0 L 1.6 7.0 Z M 9.0 1.6 L 14.4 1.6 L 14.4 7.0 L 9.0 7.0 Z M 1.6 9.0 L 7.0 9.0 L 7.0 14.4 L 1.6 14.4 Z M 9.0 9.0 L 14.4 9.0 L 14.4 14.4 L 9.0 14.4 Z",
             16.0, 16.0, cx, cy, s, b, 1.4 * s, false,
-        );
-    }
-
-    unsafe fn icon_perf(&self, cx: f32, cy: f32, s: f32, b: &ID2D1SolidColorBrush) {
-        self.icon_path(
-            "M 1.8 13.6 L 14.2 13.6 M 4.4 13.6 L 4.4 9.2 M 8 13.6 L 8 6.2 M 11.6 13.6 L 11.6 3.2",
-            16.0,
-            16.0,
-            cx,
-            cy,
-            s,
-            b,
-            1.5 * s,
-            false,
         );
     }
 
@@ -12248,10 +12278,10 @@ mod tests {
         assert_eq!(SidebarTab::from_index(1), SidebarTab::Episodes);
         assert_eq!(SidebarTab::from_index(2), SidebarTab::Related);
         assert_eq!(SidebarTab::from_index(3), SidebarTab::Comments);
-        assert_eq!(SidebarTab::from_index(4), SidebarTab::Performance);
-        assert_eq!(SidebarTab::from_index(5), SidebarTab::Settings);
+        assert_eq!(SidebarTab::from_index(4), SidebarTab::Settings);
         assert_eq!(SidebarTab::Settings.label(), "设置");
         assert_eq!(SidebarTab::Related.tab_index(), Some(2));
+        assert_eq!(SidebarTab::Settings.tab_index(), Some(4));
         assert_eq!(
             SidebarTab::History.tab_index(),
             SidebarTab::Comments.tab_index()
@@ -12491,7 +12521,7 @@ mod tests {
         assert!((windowed.sidebar.left - 1600.0).abs() < 0.01);
         assert!((windowed.sidebar.right - 1960.0).abs() < 0.01);
         assert!((windowed.uncovered_right(true) - 1600.0).abs() < 0.01);
-        assert!((windowed.panel.left - 508.5).abs() < 0.01);
+        assert!((windowed.panel.left - 530.5).abs() < 0.01);
 
         // Fullscreen: the lane covers the right edge, but the toolbar keeps
         // the same centred position instead of shifting left.
@@ -12500,31 +12530,31 @@ mod tests {
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
-        assert!((fullscreen.panel.left - 508.5).abs() < 0.01);
+        assert!((fullscreen.panel.left - 530.5).abs() < 0.01);
     }
 
     #[test]
-    fn layout_has_six_tabs_and_the_rust_toolbar_grid() {
+    fn layout_has_five_tabs_and_the_rust_toolbar_grid() {
         let layout = Layout::new(1000.0, 600.0, 1.0, true, false, true);
-        assert_eq!(layout.sidebar_tabs.len(), 6);
+        assert_eq!(layout.sidebar_tabs.len(), 5);
         // Windowed strip: full height and 360 logical px, Rust f214.
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
         assert_eq!(layout.sidebar.top, 0.0);
         assert_eq!(layout.sidebar.bottom, 600.0);
-        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 583 wide at 100%.
+        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 539 wide at 100%.
         assert!((layout.panel.height() - 86.0).abs() < 0.01);
-        assert!((layout.panel.width() - 583.0).abs() < 0.01);
+        assert!((layout.panel.width() - 539.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
-        assert_eq!(layout.toolbar_buttons.len(), 11);
+        assert_eq!(layout.toolbar_buttons.len(), 10);
         // Cell order: precision, speed | mute, danmaku, 赛博松树
-        // | info, related, comments, series | performance, settings. Play and
+        // | info, related, comments, series | settings. Play, performance and
         // the clock column are gone.
         for pair in layout.toolbar_buttons.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
-        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_PERF].left);
+        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_SETTINGS].left);
         assert!(layout.divider3.left >= layout.toolbar_buttons[TB_CLIP].right);
         assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!((layout.precision.width() - 760.0).abs() < 0.01);

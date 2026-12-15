@@ -48,7 +48,7 @@ use crate::overlay::{
     StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
-    TB_CLIP, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_RELATED,
+    TB_CLIP, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PRECISION, TB_RELATED,
     TB_SERIES, TB_SETTINGS, TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
     clip_page_layout, ClipPageLayout, CLIP_FPS_OPTIONS, CLIP_RESOLUTIONS,
 };
@@ -656,6 +656,8 @@ struct Engine {
     audio_fx_shared: SharedFx,
     audio_fx_open: bool,
     audio_fx_drag: Option<AudioFxDrag>,
+    /// 性能 subpage inside Settings.
+    performance_open: bool,
     /// 赛博松树 panel inside Settings.
     clip_open: bool,
     clip_start: String,
@@ -1538,6 +1540,7 @@ impl Engine {
             audio_fx_shared: audiofx::shared(audio_fx),
             audio_fx_open: false,
             audio_fx_drag: None,
+            performance_open: false,
             clip_open: false,
             clip_start: String::new(),
             clip_end: String::new(),
@@ -3037,6 +3040,9 @@ impl Engine {
                     let height = crate::overlay::clip_layout(&layout, 0.0).content_height;
                     return (height - (viewport - 8.0 * s)).max(0.0);
                 }
+                if self.performance_open {
+                    return (PERFORMANCE_CONTENT_H * s - viewport).max(0.0);
+                }
                 if self.audio_fx_open {
                     let height =
                         crate::overlay::audio_fx_layout(&layout, 0.0).content_height;
@@ -3051,7 +3057,6 @@ impl Engine {
                 };
                 (rows + menu_h - (viewport - 8.0 * s)).max(0.0)
             }
-            SidebarTab::Performance => (PERFORMANCE_CONTENT_H * s - viewport).max(0.0),
             SidebarTab::Info => {
                 let description = self
                     .info
@@ -8546,7 +8551,6 @@ impl Engine {
             TB_RELATED => self.open_sidebar_tab(SidebarTab::Related),
             TB_COMMENTS => self.open_sidebar_tab(SidebarTab::Comments),
             TB_SERIES => self.open_sidebar_tab(SidebarTab::Episodes),
-            TB_PERF => self.open_sidebar_tab(SidebarTab::Performance),
             TB_SETTINGS => self.open_sidebar_tab(SidebarTab::Settings),
             TB_CLIP => self.request_clip_window(),
             _ => {}
@@ -8721,6 +8725,7 @@ impl Engine {
         self.settings_menu = None;
         self.audio_fx_open = false;
         self.audio_fx_drag = None;
+        self.performance_open = false;
         if tab != SidebarTab::Settings {
             self.clip_open = false;
             self.clip_focus = ClipFocus::None;
@@ -8794,10 +8799,12 @@ impl Engine {
         if self.sidebar_open && self.sidebar_tab == tab {
             self.note_activity();
             self.close_fav_picker();
-            if tab == SidebarTab::Settings && self.audio_fx_open {
+            if tab == SidebarTab::Settings && (self.audio_fx_open || self.performance_open) {
                 self.audio_fx_open = false;
                 self.audio_fx_drag = None;
+                self.performance_open = false;
                 self.sidebar_scroll = 0.0;
+                self.sidebar_scroll_target = 0.0;
                 self.ui_dirty = true;
                 return;
             }
@@ -8951,6 +8958,23 @@ impl Engine {
                 if self.clip_open {
                     return self.handle_clip_click(x, y, layout);
                 }
+                if self.performance_open {
+                    if layout.performance_back(self.sidebar_scroll).contains(x, y) {
+                        self.performance_open = false;
+                        self.sidebar_scroll = 0.0;
+                        self.sidebar_scroll_target = 0.0;
+                        self.ui_dirty = true;
+                        return true;
+                    }
+                    if layout
+                        .performance_hud_row(self.sidebar_scroll)
+                        .contains(x, y)
+                    {
+                        self.toggle_stats();
+                        return true;
+                    }
+                    return false;
+                }
                 if self.audio_fx_open {
                     return self.handle_audio_fx_click(x, y, layout);
                 }
@@ -8982,15 +9006,6 @@ impl Engine {
                         self.settings_action(index);
                         return true;
                     }
-                }
-            }
-            SidebarTab::Performance => {
-                if layout
-                    .performance_hud_row(self.sidebar_scroll)
-                    .contains(x, y)
-                {
-                    self.toggle_stats();
-                    return true;
                 }
             }
         }
@@ -10527,6 +10542,7 @@ impl Engine {
             match index {
                 1 => self.toggle_audio_only(),
                 2 => {
+                    self.performance_open = false;
                     self.audio_fx_open = true;
                     self.sidebar_scroll = 0.0;
                     self.ui_dirty = true;
@@ -10535,6 +10551,7 @@ impl Engine {
                         self.audio_fx.summary()
                     ));
                 }
+                3 => self.open_performance_page(),
                 _ => {}
             }
             return;
@@ -10592,6 +10609,7 @@ impl Engine {
             }
             3 => {
                 self.settings_menu = None;
+                self.performance_open = false;
                 self.audio_fx_open = true;
                 self.sidebar_scroll = 0.0;
                 self.ui_dirty = true;
@@ -10627,8 +10645,20 @@ impl Engine {
                 ));
             }
             6 => self.toggle_audio_only(),
+            7 => self.open_performance_page(),
             _ => {}
         }
+    }
+
+    fn open_performance_page(&mut self) {
+        self.settings_menu = None;
+        self.audio_fx_open = false;
+        self.audio_fx_drag = None;
+        self.performance_open = true;
+        self.sidebar_scroll = 0.0;
+        self.sidebar_scroll_target = 0.0;
+        self.ui_dirty = true;
+        log::line("settings open performance");
     }
 
     /// Push the current panel state into the shared slot the audio reader
@@ -11648,6 +11678,11 @@ impl Engine {
         if key == 0x1B {
             if self.dm_menu.is_some() {
                 self.close_dm_menu();
+            } else if self.performance_open {
+                self.performance_open = false;
+                self.sidebar_scroll = 0.0;
+                self.sidebar_scroll_target = 0.0;
+                self.ui_dirty = true;
             } else if self.audio_fx_open {
                 self.audio_fx_open = false;
                 self.audio_fx_drag = None;
@@ -12385,6 +12420,7 @@ impl Engine {
             enhance: self.enhance,
             audio_fx: self.audio_fx.clone(),
             audio_fx_open: self.audio_fx_open,
+            performance_open: self.performance_open,
             audio_fx_drag: match self.audio_fx_drag {
                 Some(AudioFxDrag::Band(index)) => Some(index),
                 _ => None,
@@ -12787,7 +12823,8 @@ impl Engine {
                 }
                 QaKind::SidebarPerformance => {
                     log::line("qa sidebar performance");
-                    self.open_sidebar_tab(SidebarTab::Performance);
+                    self.set_sidebar(true, SidebarTab::Settings);
+                    self.open_performance_page();
                 }
                 QaKind::SidebarSettings => {
                     log::line("qa sidebar settings");
