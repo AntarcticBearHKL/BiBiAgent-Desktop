@@ -517,30 +517,44 @@ pub struct InfoUi {
     pub current_page: usize,
 }
 
-/// Hit and visual slots for the owner pager dots at the bottom of the uploader
-/// card. The count comes from the detail payload, so this cannot live in
-/// `Layout`; the overlay and the engine's hit test both call it.
-pub fn owner_dot_rects(rect: Rect, s: f32, count: usize) -> Vec<Rect> {
-    if count < 2 {
-        return Vec::new();
+/// Uploader card geometry for joint submissions: previous / next buttons
+/// flank the card, share its exact height and are wide enough to click
+/// comfortably. For a single owner the card keeps the whole rect.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OwnerNav {
+    pub card: Rect,
+    pub prev: Rect,
+    pub next: Rect,
+}
+
+pub fn owner_nav_layout(rect: Rect, s: f32, multiple: bool) -> OwnerNav {
+    if !multiple {
+        return OwnerNav {
+            card: rect,
+            ..OwnerNav::default()
+        };
     }
-    let inner = (rect.width() - 24.0 * s).max(1.0);
-    let hit = (14.0 * s).min((inner / count as f32).max(8.0 * s));
-    let gap = ((inner - hit * count as f32) / (count as f32 - 1.0)).clamp(0.0, 6.0 * s);
-    let total = hit * count as f32 + gap * (count as f32 - 1.0);
-    let start = rect.left + (rect.width() - total) * 0.5;
-    let center_y = rect.bottom - 13.0 * s;
-    (0..count)
-        .map(|index| {
-            let left = start + index as f32 * (hit + gap);
-            Rect {
-                left,
-                top: center_y - hit * 0.5,
-                right: left + hit,
-                bottom: center_y + hit * 0.5,
-            }
-        })
-        .collect()
+    let button_w = 40.0 * s;
+    let gap = 6.0 * s;
+    let prev = Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.left + button_w,
+        bottom: rect.bottom,
+    };
+    let next = Rect {
+        left: rect.right - button_w,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    let card = Rect {
+        left: prev.right + gap,
+        top: rect.top,
+        right: next.left - gap,
+        bottom: rect.bottom,
+    };
+    OwnerNav { card, prev, next }
 }
 
 #[derive(Clone, Default)]
@@ -4072,17 +4086,11 @@ impl Overlay {
             },
         );
 
-        // Uploader card: the mobile owner deck flattened for mouse input. A
-        // joint submission shows the selected collaborator with pager dots;
-        // dots switch owners, clicking the card opens the selected profile.
+        // Uploader card. Joint submissions show previous / next buttons on
+        // both sides, the same height as the card and comfortably wide to
+        // click; the selected collaborator fills the centre card. Clicking the
+        // card opens the selected profile.
         let owner_rect = shifted(layout.info_owner);
-        let owner_round = D2D1_ROUNDED_RECT {
-            rect: to_d2d(owner_rect),
-            radiusX: 18.0 * s,
-            radiusY: 18.0 * s,
-        };
-        self.d2d
-            .FillRoundedRectangle(&owner_round, &self.sidebar_chip);
         let owners = &info.owners;
         let owner_count = owners.len();
         let owner_index = if owner_count > 0 {
@@ -4090,6 +4098,45 @@ impl Overlay {
         } else {
             0
         };
+        let nav = owner_nav_layout(owner_rect, s, owner_count > 1);
+        let card = nav.card;
+        let card_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(card),
+            radiusX: 18.0 * s,
+            radiusY: 18.0 * s,
+        };
+        self.d2d
+            .FillRoundedRectangle(&card_round, &self.sidebar_chip);
+        if owner_count > 1 {
+            for (rect, previous) in [(nav.prev, true), (nav.next, false)] {
+                let hot = model
+                    .pointer
+                    .map(|(x, y)| rect.contains(x, y))
+                    .unwrap_or(false);
+                let button = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(rect),
+                    radiusX: 16.0 * s,
+                    radiusY: 16.0 * s,
+                };
+                self.d2d.FillRoundedRectangle(
+                    &button,
+                    if hot { &self.sidebar_hover } else { &self.sidebar_chip },
+                );
+                let cx = (rect.left + rect.right) * 0.5;
+                let cy = (rect.top + rect.bottom) * 0.5;
+                let brush = if hot {
+                    &self.accent_blue
+                } else {
+                    &self.sidebar_text_dim
+                };
+                let path = if previous {
+                    "M 10.2 3.2 L 5.4 8.0 L 10.2 12.8"
+                } else {
+                    "M 5.8 3.2 L 10.6 8.0 L 5.8 12.8"
+                };
+                self.icon_path(path, 16.0, 16.0, cx, cy, 1.25 * s, brush, 1.8 * s, false);
+            }
+        }
         let selected_owner = owners.get(owner_index);
         let owner_missing = owner_count == 0 && info.owner.trim().is_empty();
         let owner = selected_owner
@@ -4116,10 +4163,10 @@ impl Overlay {
         let ring_size = 60.0 * s;
         let avatar_size = 54.0 * s;
         let ring = Rect {
-            left: owner_rect.left + 16.0 * s,
-            top: owner_rect.top + (owner_rect.height() - ring_size) * 0.5,
-            right: owner_rect.left + 16.0 * s + ring_size,
-            bottom: owner_rect.top + (owner_rect.height() + ring_size) * 0.5,
+            left: card.left + 16.0 * s,
+            top: card.top + (card.height() - ring_size) * 0.5,
+            right: card.left + 16.0 * s + ring_size,
+            bottom: card.top + (card.height() + ring_size) * 0.5,
         };
         let avatar = Rect {
             left: ring.left + (ring_size - avatar_size) * 0.5,
@@ -4170,9 +4217,9 @@ impl Overlay {
             owner,
             Rect {
                 left: name_left,
-                top: owner_rect.top + 30.0 * s,
-                right: owner_rect.right - 64.0 * s,
-                bottom: owner_rect.top + 56.0 * s,
+                top: card.top + 30.0 * s,
+                right: card.right - 16.0 * s,
+                bottom: card.top + 56.0 * s,
             },
             &self.title_format,
             if owner_missing {
@@ -4195,68 +4242,14 @@ impl Overlay {
             &owner_meta,
             Rect {
                 left: name_left,
-                top: owner_rect.top + 58.0 * s,
-                right: owner_rect.right - 64.0 * s,
-                bottom: owner_rect.top + 78.0 * s,
+                top: card.top + 58.0 * s,
+                right: card.right - 16.0 * s,
+                bottom: card.top + 78.0 * s,
             },
             &self.info_label_format,
             &self.sidebar_text_dim,
             0,
         );
-        let owner_tag = if owner_count > 1 {
-            format!("{} / {}", owner_index + 1, owner_count)
-        } else {
-            "UP主".to_string()
-        };
-        self.text_box(
-            &owner_tag,
-            Rect {
-                left: owner_rect.right - 56.0 * s,
-                top: owner_rect.top + 44.0 * s,
-                right: owner_rect.right - 16.0 * s,
-                bottom: owner_rect.top + 64.0 * s,
-            },
-            &self.info_label_format,
-            &self.sidebar_text_faint,
-            2,
-        );
-        if owner_count > 1 {
-            for (index, dot) in owner_dot_rects(owner_rect, s, owner_count)
-                .iter()
-                .enumerate()
-            {
-                let active = index == owner_index;
-                let hot = model
-                    .pointer
-                    .map(|(x, y)| dot.contains(x, y))
-                    .unwrap_or(false);
-                let radius = if active {
-                    2.9 * s
-                } else if hot {
-                    2.5 * s
-                } else {
-                    2.1 * s
-                };
-                let brush = if active {
-                    &self.accent_blue
-                } else if hot {
-                    &self.sidebar_text
-                } else {
-                    &self.sidebar_text_faint
-                };
-                self.d2d.FillEllipse(
-                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                        point: Vector2::new(
-                            (dot.left + dot.right) * 0.5,
-                            (dot.top + dot.bottom) * 0.5,
-                        ),
-                        radiusX: radius,
-                        radiusY: radius,
-                    },
-                    brush,
-                );
-            }
-        }
 
         // Meta row: BVID + copy on the left, play count and date on the right.
         let stats = shifted(layout.info_stats);
@@ -12446,24 +12439,33 @@ mod tests {
     }
 
     #[test]
-    fn owner_dots_fit_the_uploader_card() {
-        let card = Rect {
+    fn owner_nav_buttons_match_card_height() {
+        let rect = Rect {
             left: 10.0,
             top: 20.0,
             right: 346.0,
             bottom: 128.0,
         };
-        assert!(owner_dot_rects(card, 1.0, 1).is_empty());
-        let dots = owner_dot_rects(card, 1.0, 3);
-        assert_eq!(dots.len(), 3);
-        for dot in &dots {
-            assert!(dot.left >= card.left && dot.right <= card.right);
-            assert!(dot.top >= card.top && dot.bottom <= card.bottom);
-        }
-        assert!(dots.windows(2).all(|pair| pair[0].right <= pair[1].left));
-        let many = owner_dot_rects(card, 1.0, 12);
-        assert_eq!(many.len(), 12);
-        assert!(many.last().unwrap().right <= card.right);
+        let single = owner_nav_layout(rect, 1.0, false);
+        assert_eq!(single.card.left, rect.left);
+        assert_eq!(single.card.right, rect.right);
+        assert_eq!(single.prev.width(), 0.0);
+        assert_eq!(single.next.width(), 0.0);
+
+        let nav = owner_nav_layout(rect, 1.0, true);
+        assert!((nav.prev.top - rect.top).abs() < 0.01);
+        assert!((nav.prev.bottom - rect.bottom).abs() < 0.01);
+        assert!((nav.next.top - rect.top).abs() < 0.01);
+        assert!((nav.next.bottom - rect.bottom).abs() < 0.01);
+        assert!((nav.prev.height() - rect.height()).abs() < 0.01);
+        assert!((nav.next.height() - rect.height()).abs() < 0.01);
+        assert!(nav.prev.width() >= 40.0);
+        assert!(nav.next.width() >= 40.0);
+        assert!(nav.prev.right < nav.card.left);
+        assert!(nav.card.right < nav.next.left);
+        assert!((nav.card.height() - rect.height()).abs() < 0.01);
+        assert!(nav.card.width() > 200.0);
+        assert!((nav.card.left + nav.card.right) * 0.5 == (rect.left + rect.right) * 0.5);
     }
 
     #[test]

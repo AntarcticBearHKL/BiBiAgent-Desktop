@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.183\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.184\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,9 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.184 联合投稿 UP 卡片改为左右切换按钮**：
+  - 联合投稿（多名 UP）不再使用底部圆点 / 「1 / N」走马灯；改为卡片左右两侧的上一个 / 下一个按钮，按钮与 UP 卡片同高（40×108 逻辑像素），点击循环切换投稿人。
+  - 单 UP 视频保持整宽 UP 卡片；卡片内头像、名字、UID / 角色布局随收窄调整，点击卡片仍打开当前选中的 UP 主页。
 - **0.9.183 评论图片与正文行距统一**：
   - 删除评论 / 回复图片上方额外的 31px `strip_gap`，第一张图片从正文下一行开始，图片上方间距与文字行距一致。
   - 评论正文行高 22 → 20（14px × 1.4），回复正文行高 21 → 19（13.5px × 1.4），与字体自然行距一致；正文换行、回复和图片共用同一行距节奏。
@@ -1041,6 +1044,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.184.exe`（待构建）。
+- `release-0.9.184/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.184 验证：`native_player` 122 项测试通过（新增 `owner_nav_buttons_match_card_height` 断言左右按钮与 UP 卡片同高、宽度 ≥40、卡片居中）。
 - 产物：`release/O11A1 Setup 0.9.183.exe`（228,324,288 字节，SHA-256 `A573A2BB23489EB4E5FF6801E040753507E64D9DE41EAB7FC5B8E5A0FA4D1716`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.183/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.183 验证：`native_player` 122 项测试通过；1920×1080 全屏评论区（`BV1VBs76qE16`）实拍确认评论 / 回复行距收紧、正文多行行距一致（图片间距由布局常量 `strip_gap=0` 与正文行盒衔接）。

@@ -8912,23 +8912,33 @@ impl Engine {
                     return self.handle_fav_picker_click(x, y, layout);
                 }
                 let y = y + self.sidebar_scroll;
-                if let Some(info) = self.info.as_ref() {
-                    if info.owners.len() > 1 {
-                        let dots = crate::overlay::owner_dot_rects(
-                            layout.info_owner,
-                            self.scale,
-                            info.owners.len(),
-                        );
-                        if let Some(index) = dots.iter().position(|dot| dot.contains(x, y)) {
-                            if let Some(info) = self.info.as_mut() {
-                                info.owner_index = index;
-                            }
-                            self.ui_dirty = true;
-                            return true;
+                let owner_count = self
+                    .info
+                    .as_ref()
+                    .map(|info| info.owners.len())
+                    .unwrap_or(0);
+                let owner_nav = crate::overlay::owner_nav_layout(
+                    layout.info_owner,
+                    self.scale,
+                    owner_count > 1,
+                );
+                if owner_count > 1 {
+                    let step = if owner_nav.prev.contains(x, y) {
+                        Some(owner_count - 1)
+                    } else if owner_nav.next.contains(x, y) {
+                        Some(1)
+                    } else {
+                        None
+                    };
+                    if let Some(step) = step {
+                        if let Some(info) = self.info.as_mut() {
+                            info.owner_index = (info.owner_index + step) % owner_count;
                         }
+                        self.ui_dirty = true;
+                        return true;
                     }
                 }
-                if layout.info_owner.contains(x, y) {
+                if owner_nav.card.contains(x, y) {
                     let mid = self.info.as_ref().and_then(|info| {
                         info.owners
                             .get(info.owner_index)
