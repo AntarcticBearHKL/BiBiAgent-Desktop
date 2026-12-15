@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.190\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.191\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,9 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.191 Agent 对话所有块默认展开**：
+  - 主对话 `AgentTrace` 新增 `expandAll`：思考、Agent 回复（含历史回复）、工具调用、工具调用结果、错误块默认全部展开，仍可点击单个块手动折叠；折叠状态不会被流式更新强制改回。
+  - 主动巡逻页与旧版看片页保持各自原有折叠策略（`foldAll` / 仅展开最新回复）。
 - **0.9.190 analyze_taste 输入全部保留批次并标记 / 汇总已打开视频**：
   - `analyze_taste` 固定输入数据库保留的全部首页视频流批次（最多最近 50 批），移除原先 40 批 / 12,000 字符截断；每条视频列出 bvid、标题、UP、时长、标签。
   - 视频行首标记 `[已打开·已观看]` / `[已打开·未观看]` / `[未打开]`，并在所有批次后附加「已打开的视频汇总」，列出全部打开过的视频及观看时长 / 进度 / watched_ms；工具内部 LLM 继续生成观察并写入 `rec_taste` 供后续对话注入。
@@ -1066,6 +1069,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.191.exe`（待构建）。
+- `release-0.9.191/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.191 验证：`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测对话完成后全部 8 个思考 / 工具调用 / 工具结果块与 2 个 Agent 回复均为 `open`，截图为全展开状态。
 - 产物：`release/O11A1 Setup 0.9.190.exe`（228,372,645 字节，SHA-256 `368408AD7361311D2DF7112CCEF50BC6EA4676001553C75ED579F66D5C4ACE2A`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.190/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.190 验证：`o11a1-core` 310 项测试通过（新增全部 50 批、>12,000 字符输入不截断与已打开汇总标记测试；保留 50 批裁剪断言）；`npm run typecheck` 通过。

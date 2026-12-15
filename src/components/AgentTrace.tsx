@@ -717,12 +717,14 @@ function AgentStepRow({
   fallbackAt = 0,
   rawTools = false,
   foldAll = false,
+  expandAll = false,
 }: {
   step: FishAgentStep;
   index: number;
   fallbackAt?: number;
   rawTools?: boolean;
   foldAll?: boolean;
+  expandAll?: boolean;
 }) {
   const state = STATE_LABEL[step.state] || STATE_LABEL.running;
   const thinking = step.kind === 'thinking';
@@ -735,7 +737,7 @@ function AgentStepRow({
   // Errors and live blocks (thinking / tool result) open themselves unless
   // the caller asks every block to stay folded. Once opened they stay open so
   // the finished answer does not vanish the moment streaming stops.
-  const autoOpen = !foldAll && (error || (running && (thinking || result)));
+  const autoOpen = !foldAll && (expandAll || error || (running && (thinking || result)));
   const [open, setOpen] = useState(autoOpen);
   const wasAuto = useRef(autoOpen);
 
@@ -974,6 +976,7 @@ export function AgentTrace({
   rawTools = false,
   startAtTop = false,
   foldAll = false,
+  expandAll = false,
 }: {
   agent: FishAgent | null;
   full?: boolean;
@@ -989,6 +992,9 @@ export function AgentTrace({
   /// Keep every row folded, including errors and the latest reply. The active
   /// page uses this so the owner opens only the evidence they want.
   foldAll?: boolean;
+  /// Main chat: every thinking / reply / tool call / tool result block starts
+  /// expanded (the reader can still fold individual blocks manually).
+  expandAll?: boolean;
 }) {
   const threadRef = useRef<HTMLDivElement>(null);
   const stick = useRef(!startAtTop);
@@ -1003,6 +1009,7 @@ export function AgentTrace({
   const systemText = agent?.system_prompt || systemPrompt || '';
   const userText = agent?.user_prompt || userPrompt || '';
   const fallbackAt = Number(agent?.started_at || 0) * 1000;
+  const openAll = expandAll && !foldAll;
   const rows = expandTranscriptSteps(steps);
   const hasLiveBlock = rows.some(
     (row) =>
@@ -1080,7 +1087,7 @@ export function AgentTrace({
                 step={step}
                 index={index}
                 fallbackAt={fallbackAt}
-                defaultOpen={foldAll ? false : index === lastAssistant}
+                defaultOpen={foldAll ? false : (openAll || index === lastAssistant)}
                 foldAll={foldAll}
               />
             )
@@ -1092,6 +1099,7 @@ export function AgentTrace({
                 fallbackAt={fallbackAt}
                 rawTools={rawTools}
                 foldAll={foldAll}
+                expandAll={openAll}
               />
             )
         ))}
