@@ -1954,6 +1954,10 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .rec_record_feed(&source, &label, &items)
                 .map_err(e)
         }
+        "fish.rec.stats" => {
+            let engine = fish_engine(app).await?;
+            engine.rec_stats().map_err(e)
+        }
         "fish.rec.list" => {
             let engine = fish_engine(app).await?;
             let limit = params

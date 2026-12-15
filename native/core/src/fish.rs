@@ -1593,6 +1593,7 @@ fn tool_retryable(name: &str) -> bool {
             | "player_now"
             | "my_followings"
             | "web_search"
+            | "watch_stats"
     )
 }
 
@@ -6958,6 +6959,7 @@ impl FishEngine {
             "wait" => self.tool_wait(&args),
             "web_search" => self.tool_web_search(&args),
             "analyze_taste" => self.tool_analyze_taste(),
+            "watch_stats" => self.tool_watch_stats(&args),
             other => Err(anyhow!("未知工具：{other}")),
         }?;
         if outcome.content.trim().is_empty() {
@@ -9921,11 +9923,138 @@ impl FishEngine {
             .unwrap_or("")
             .trim();
         let summary = if summary.is_empty() {
-            "已更新推荐口味".to_string()
+            "已更新初步观察".to_string()
         } else {
-            format!("已更新口味：{}", clip(summary, 60))
+            format!("已更新初步观察：{}", clip(summary, 60))
         };
         Ok(plain_tool_outcome(taste, summary))
+    }
+
+    /// Chat tool: read the user's recent home-stream click/watch records.
+    /// Watching time comes from the player's local watch ledger (read-only)
+    /// and is only counted after a card was opened.
+    fn tool_watch_stats(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let days = args
+            .get("days")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(7)
+            .clamp(1, 90) as i64;
+        let limit = args
+            .get("limit")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 50) as usize;
+        let bvid = args
+            .get("bvid")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let marks = local_watch_marks();
+        self.rec_sync_watch_with(&marks)?;
+        let cutoff = if bvid.is_empty() {
+            now() - days * 86_400
+        } else {
+            0
+        };
+        let db = self.lock_db()?;
+        let where_clause = "FROM rec_items i JOIN rec_groups g ON g.id = i.group_id \
+             WHERE g.source LIKE 'home%' AND i.opened_at IS NOT NULL \
+             AND (?1 = '' OR i.bvid = ?1) AND (?1 <> '' OR i.opened_at >= ?2)";
+        let (count, watched_count, finished_count, total_watched): (i64, i64, i64, i64) = db
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*), \
+                     COALESCE(SUM(CASE WHEN i.watched_ms > 0 THEN 1 ELSE 0 END), 0), \
+                     COALESCE(SUM(CASE WHEN i.progress >= 0.9 THEN 1 ELSE 0 END), 0), \
+                     COALESCE(SUM(i.watched_ms), 0) {}",
+                    where_clause
+                ),
+                params![bvid, cutoff],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap_or((0, 0, 0, 0));
+        let mut items = Vec::new();
+        if count > 0 {
+            let mut statement = db.prepare(&format!(
+                "SELECT i.bvid, i.title, i.up_name, i.duration_s, i.opened_at, \
+                 i.watched_ms, i.progress, g.label {} \
+                 ORDER BY i.opened_at DESC, i.rowid DESC LIMIT ?3",
+                where_clause
+            ))?;
+            let rows = statement.query_map(params![bvid, cutoff, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })?;
+            for row in rows {
+                let (bvid, title, up_name, duration_s, opened_at, watched_ms, progress, label) =
+                    row?;
+                let watched_ms = watched_ms.max(0) as u64;
+                items.push(serde_json::json!({
+                    "bvid": bvid,
+                    "title": title,
+                    "up_name": up_name,
+                    "duration": mmss(duration_s.max(0) as u64),
+                    "opened_at": opened_at,
+                    "watched_ms": watched_ms,
+                    "watched": mmss(watched_ms / 1000),
+                    "progress": progress.clamp(0.0, 1.0),
+                    "progress_percent": (progress.clamp(0.0, 1.0) * 100.0).round() as i64,
+                    "source_batch": label,
+                }));
+            }
+        }
+        let total_watched = total_watched.max(0) as u64;
+        let output = serde_json::json!({
+            "bvid": if bvid.is_empty() { serde_json::Value::Null } else { serde_json::json!(bvid) },
+            "days": if bvid.is_empty() { serde_json::json!(days) } else { serde_json::Value::Null },
+            "count": count.max(0),
+            "summary": {
+                "opened": count.max(0),
+                "watched": watched_count.max(0),
+                "finished": finished_count.max(0),
+                "watched_ms": total_watched,
+                "watched_total": mmss(total_watched / 1000),
+            },
+            "items": items,
+            "note": "只统计首页视频流里点开过的视频；观看时长和进度来自播放器本地的观看位置，未点开的不在列表里。",
+        });
+        let summary = if count <= 0 {
+            if bvid.is_empty() {
+                format!("最近 {days} 天没有点开过首页视频流里的视频")
+            } else {
+                format!("{bvid} 没有点开记录")
+            }
+        } else if bvid.is_empty() {
+            format!(
+                "最近 {days} 天点开 {} 个 · 有观看 {} 个 · 累计 {}",
+                count,
+                watched_count,
+                mmss(total_watched / 1000)
+            )
+        } else {
+            format!(
+                "{} 已点开 · 观看 {}",
+                clip(
+                    items
+                        .first()
+                        .and_then(|item| item.get("title"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&bvid),
+                    30
+                ),
+                mmss(total_watched / 1000)
+            )
+        };
+        Ok(plain_tool_outcome(output, summary))
     }
 
     fn enqueue_candidates(&self, videos: &[Candidate]) -> Result<()> {
@@ -11185,6 +11314,14 @@ impl FishEngine {
                     ],
                 )?;
             }
+            // Keep the database bounded: only the latest 50 home-stream groups
+            // survive, and legacy Agent-chat groups are dropped entirely.
+            tx.execute("DELETE FROM rec_groups WHERE source NOT LIKE 'home%'", [])?;
+            tx.execute(
+                "DELETE FROM rec_groups WHERE id NOT IN (SELECT id FROM rec_groups \
+                 WHERE source LIKE 'home%' ORDER BY created_at DESC, id DESC LIMIT 50)",
+                [],
+            )?;
             tx.commit()?;
             group_id
         };
@@ -11299,6 +11436,48 @@ impl FishEngine {
         self.rec_group_value(group_id)
     }
 
+    /// Numeric summary only (for the compact stats page). Counts come from
+    /// the retained home-stream groups (at most the latest 50).
+    pub fn rec_stats(&self) -> Result<serde_json::Value> {
+        let db = self.lock_db()?;
+        let total_groups: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM rec_groups WHERE source LIKE 'home%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let total_items: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM rec_items WHERE group_id IN \
+                 (SELECT id FROM rec_groups WHERE source LIKE 'home%')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let opened_items: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM rec_items WHERE opened_at IS NOT NULL \
+                 AND group_id IN (SELECT id FROM rec_groups WHERE source LIKE 'home%')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let open_rate = if total_items > 0 {
+            opened_items as f64 / total_items as f64
+        } else {
+            0.0
+        };
+        Ok(serde_json::json!({
+            "summary": {
+                "groups": total_groups.max(0),
+                "items": total_items.max(0),
+                "opened": opened_items.max(0),
+                "open_rate": open_rate,
+            }
+        }))
+    }
+
     /// All recommendation groups (newest first) plus aggregate stats and the
     /// latest LLM taste profile.
     pub fn rec_list(&self, limit: usize) -> Result<serde_json::Value> {
@@ -11362,10 +11541,10 @@ impl FishEngine {
         }))
     }
 
-    /// Ask the model to summarize what the owner likes from the recommendation
-    /// groups (what was recommended, what was opened, how long it was watched).
-    /// The result is stored in `kv('rec_taste')` and injected into future chat
-    /// turns so later recommendations follow it.
+    /// Ask the model to summarize tentative preferences from the recent home
+    /// stream groups. The prompt forbids absolute claims: one or two batches
+    /// can only suggest directions to test, never a fixed user profile. The
+    /// result is stored in `kv('rec_taste')` and injected into later chat turns.
     pub async fn rec_analyze(&self) -> Result<serde_json::Value> {
         let config = self.config()?;
         if config.key.trim().is_empty() {
@@ -11380,10 +11559,32 @@ impl FishEngine {
         if groups.is_empty() {
             bail!("还没有首页视频流记录，先在首页加载一批视频");
         }
+        let mut videos_analyzed = 0usize;
+        let mut opened_analyzed = 0usize;
+        for group in &groups {
+            let items = group
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            videos_analyzed += items.len();
+            opened_analyzed += items
+                .iter()
+                .filter(|item| {
+                    item.get("opened")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                })
+                .count();
+        }
 
-        let mut user = String::from(
+        let mut user = format!(
             "以下是用户最近在首页视频流加载过的视频组，以及每组里哪些视频被点开、看了多久（最新在前）。\n\
+             样本：最近 {} 批，共 {} 个视频，点开 {} 个。\n\
              watched_ms 是视频看到的位置（毫秒），progress 是观看进度 0–1。\n\n",
+            groups.len(),
+            videos_analyzed,
+            opened_analyzed
         );
         let mut used = 0usize;
         for (index, group) in groups.iter().enumerate() {
@@ -11421,10 +11622,6 @@ impl FishEngine {
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(0);
                 let tags = string_items(item.get("tags"), 6, 20).join("/");
-                let reason = item
-                    .get("reason")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
                 let opened = item
                     .get("opened")
                     .and_then(serde_json::Value::as_bool)
@@ -11460,9 +11657,6 @@ impl FishEngine {
                 if !tags.is_empty() {
                     line.push_str(&format!(" 标签:{}", tags));
                 }
-                if !reason.is_empty() {
-                    line.push_str(&format!(" 推荐理由:{}", clip(reason, 80)));
-                }
                 line.push_str(&format!(" → {}", outcome));
                 block.push_str(&line);
                 block.push('\n');
@@ -11474,25 +11668,40 @@ impl FishEngine {
             user.push_str(&block);
         }
 
-        let system = "你是 O11A1 的首页视频流口味分析器。根据用户首页视频流每次加载的一组视频，以及每组里哪些视频被点开、观看了多久，\
-判断用户真正喜欢什么视频，供之后推荐参考。\n\
+        let system = "你是 O11A1 的首页视频流点击观察分析器。根据用户首页视频流最近加载的若干批视频，\
+以及其中哪些视频被点开、观看了多久，给出暂时的、可继续验证的偏好假设，供之后推荐做小范围测试参考。\n\
+这是少量点击行为的观察，不是对用户长期偏好的定论。\n\
 规则：\n\
-1. 只根据给出的视频流加载与点开/观看记录推断，不要编造。\n\
-2. 被点开且看得多（观看时长长或进度高）是强正反馈；点开后很快关掉是弱正反馈；未点开是弱负反馈。\n\
-3. 结合标题、UP 主、时长、tag，总结内容主题、视频形态、时长偏好和明显的雷区。\n\
-4. 用简短、可直接指导下一次推荐的话表达，不要长篇大论。\n\
-5. 只输出 JSON：{\"summary\":\"一段不超过 120 字的总结\",\"likes\":[\"多推荐的方向\"],\"dislikes\":[\"少推荐的方向\"],\"patterns\":[\"观察到的模式\"],\"confidence\":\"low|medium|high\"}。likes/dislikes 最多 6 条，patterns 最多 4 条。不要 Markdown、不要解释。";
+1. 只描述给出的样本：用「最近 N 批里」「点开的 M 个中」这类带范围的说法，不要说成全称结论。\n\
+2. 禁止绝对化表达：不要使用 绝对、从不、永远、一定、完全、只喜欢、讨厌、反感、用户是… 等词语；\
+也不要把未点开或短时间观看直接说成不喜欢。\n\
+3. 未点开可能是位置、封面、标题、时段、已看过等原因；点开但很快关掉可能是误点或已看过。\n\
+4. 输出分三层：observations（样本里实际发生了什么，带数量）、tentative_likes（下次可以少量测试的方向）、\
+tentative_avoids（可以暂时降低权重、但仍需验证的方向）、next_test（下一步如何小范围验证）。\n\
+5. 置信度：推荐组少于 5 或点开少于 3 时 confidence 必须是 low，且 summary 要明确说样本太少、暂时看不出稳定偏好；其余最多 medium。\n\
+6. summary 不超过 120 字，只说当前观察与不确定性。\n\
+7. 只输出 JSON：{\"summary\":\"...\",\"observations\":[\"...\"],\"tentative_likes\":[\"...\"],\
+\"tentative_avoids\":[\"...\"],\"next_test\":[\"...\"],\"confidence\":\"low|medium|high\"}。\
+observations 最多 6 条，tentative_likes / tentative_avoids 最多 6 条，next_test 最多 4 条。不要 Markdown、不要解释。";
         let started = Instant::now();
         let asked = self
             .ask(&config, &config.model, system, &user, 1_400)
             .await?;
         let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        let profile = parse_rec_taste(&asked.content, groups.len(), &config.model);
+        let profile = parse_rec_taste(
+            &asked.content,
+            groups.len(),
+            videos_analyzed,
+            opened_analyzed,
+            &config.model,
+        );
         self.rec_taste_store(&profile)?;
         let run = serde_json::json!({
             "created_at": now(),
             "model": config.model,
             "groups_analyzed": groups.len(),
+            "videos_analyzed": videos_analyzed,
+            "opened_analyzed": opened_analyzed,
             "system": system,
             "input": user,
             "raw": asked.content,
@@ -11505,8 +11714,10 @@ impl FishEngine {
         });
         self.rec_taste_run_store(&run)?;
         crate::debug_log(&format!(
-            "rec taste updated groups={} model={}",
+            "rec taste updated groups={} videos={} opened={} model={}",
             groups.len(),
+            videos_analyzed,
+            opened_analyzed,
             config.model
         ));
         Ok(serde_json::json!({ "taste": profile, "run": run }))
@@ -11722,28 +11933,75 @@ impl FishEngine {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .trim();
-        let likes = string_items(taste.get("likes"), 8, 60);
-        let dislikes = string_items(taste.get("dislikes"), 8, 60);
-        let patterns = string_items(taste.get("patterns"), 6, 80);
-        if summary.is_empty() && likes.is_empty() && dislikes.is_empty() {
+        let observations = string_items(taste.get("observations"), 6, 160);
+        let likes = string_items(
+            taste
+                .get("tentative_likes")
+                .filter(|value| value.as_array().map(|rows| !rows.is_empty()).unwrap_or(false))
+                .or_else(|| taste.get("likes")),
+            6,
+            80,
+        );
+        let avoids = string_items(
+            taste
+                .get("tentative_avoids")
+                .filter(|value| value.as_array().map(|rows| !rows.is_empty()).unwrap_or(false))
+                .or_else(|| taste.get("dislikes")),
+            6,
+            80,
+        );
+        let next_test = string_items(taste.get("next_test"), 4, 120);
+        let confidence = taste
+            .get("confidence")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("low");
+        let groups_n = taste
+            .get("groups_analyzed")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let opened_n = taste
+            .get("opened_analyzed")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let sample_note = taste
+            .get("sample_note")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if summary.is_empty() && observations.is_empty() && likes.is_empty() && avoids.is_empty() {
             return String::new();
         }
         let mut out =
-            String::from("## 用户推荐口味（根据首页视频流加载与点开记录自动总结，供推荐时参考）\n");
-        if !summary.is_empty() {
-            out.push_str(summary);
+            String::from("## 首页视频流点击观察（初步，样本有限）\n");
+        if groups_n > 0 || opened_n > 0 || !confidence.is_empty() {
+            out.push_str(&format!(
+                "样本：最近 {} 批 · 点开 {} 个 · 置信度 {}\n",
+                groups_n, opened_n, confidence
+            ));
+        }
+        if !sample_note.is_empty() {
+            out.push_str(sample_note);
             out.push('\n');
         }
+        if !summary.is_empty() {
+            out.push_str(&format!("当前观察：{}\n", summary));
+        }
+        if !observations.is_empty() {
+            out.push_str(&format!("记录到的现象：{}\n", observations.join("；")));
+        }
         if !likes.is_empty() {
-            out.push_str(&format!("多推荐：{}\n", likes.join("、")));
+            out.push_str(&format!("可以先少量试试：{}\n", likes.join("、")));
         }
-        if !dislikes.is_empty() {
-            out.push_str(&format!("少推荐：{}\n", dislikes.join("、")));
+        if !avoids.is_empty() {
+            out.push_str(&format!("暂时少推（待验证）：{}\n", avoids.join("、")));
         }
-        if !patterns.is_empty() {
-            out.push_str(&format!("观察：{}\n", patterns.join("；")));
+        if !next_test.is_empty() {
+            out.push_str(&format!("下一步测试：{}\n", next_test.join("；")));
         }
-        out.push_str("推荐时优先参考这些偏好，同时保持多样性，不要只推同一种内容。");
+        out.push_str(
+            "规则：以上只是根据少量点击得到的假设，不是用户画像。推荐时最多作为参考，保持多样性；\
+对用户描述时说「这几批里看起来…，可以试试」，禁止说「你绝对 / 从不 / 只喜欢 / 讨厌…」。",
+        );
         out
     }
 
@@ -11815,9 +12073,16 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
     marks
 }
 
-/// Parse the taste analyzer answer into the stored profile. Falls back to the
-/// plain answer text when the model did not return JSON.
-fn parse_rec_taste(raw: &str, groups_analyzed: usize, model: &str) -> serde_json::Value {
+/// Parse the taste analyzer answer into the stored tentative profile. The
+/// sample counts come from the database, not the model: confidence is clamped
+/// to low/medium by sample size and an explicit sample note is always added.
+fn parse_rec_taste(
+    raw: &str,
+    groups_analyzed: usize,
+    videos_analyzed: usize,
+    opened_analyzed: usize,
+    model: &str,
+) -> serde_json::Value {
     let parsed = extract_json_object(raw)
         .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
     let summary = parsed
@@ -11828,36 +12093,87 @@ fn parse_rec_taste(raw: &str, groups_analyzed: usize, model: &str) -> serde_json
         .filter(|text| !text.is_empty())
         .map(|text| clip(text, 240))
         .unwrap_or_else(|| clip(raw.trim(), 240));
-    let likes = string_items(
-        parsed.as_ref().and_then(|value| value.get("likes")),
+    let observations = string_items(
+        parsed.as_ref().and_then(|value| value.get("observations")),
         6,
-        50,
+        160,
     );
-    let dislikes = string_items(
-        parsed.as_ref().and_then(|value| value.get("dislikes")),
-        6,
-        50,
-    );
-    let patterns = string_items(
-        parsed.as_ref().and_then(|value| value.get("patterns")),
+    let likes = {
+        let primary = string_items(
+            parsed
+                .as_ref()
+                .and_then(|value| value.get("tentative_likes")),
+            6,
+            80,
+        );
+        if primary.is_empty() {
+            string_items(
+                parsed.as_ref().and_then(|value| value.get("likes")),
+                6,
+                80,
+            )
+        } else {
+            primary
+        }
+    };
+    let avoids = {
+        let primary = string_items(
+            parsed
+                .as_ref()
+                .and_then(|value| value.get("tentative_avoids")),
+            6,
+            80,
+        );
+        if primary.is_empty() {
+            string_items(
+                parsed.as_ref().and_then(|value| value.get("dislikes")),
+                6,
+                80,
+            )
+        } else {
+            primary
+        }
+    };
+    let next_test = string_items(
+        parsed.as_ref().and_then(|value| value.get("next_test")),
         4,
-        80,
+        120,
     );
-    let confidence = parsed
+    let model_confidence = parsed
         .as_ref()
         .and_then(|value| value.get("confidence"))
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
-        .filter(|value| matches!(*value, "low" | "medium" | "high"))
-        .unwrap_or("medium");
+        .unwrap_or("low");
+    let low_sample = groups_analyzed < 5 || opened_analyzed < 3;
+    let confidence = if low_sample || model_confidence == "low" {
+        "low"
+    } else {
+        "medium"
+    };
+    let sample_note = if low_sample {
+        format!(
+            "仅基于最近 {} 批、点开 {} 个视频，样本较少，暂时无法判断稳定偏好，只能作为试探方向。",
+            groups_analyzed, opened_analyzed
+        )
+    } else {
+        format!(
+            "基于最近 {} 批、点开 {} 个视频的点击观察，仍只是初步假设。",
+            groups_analyzed, opened_analyzed
+        )
+    };
     serde_json::json!({
         "summary": summary,
-        "likes": likes,
-        "dislikes": dislikes,
-        "patterns": patterns,
+        "observations": observations,
+        "tentative_likes": likes,
+        "tentative_avoids": avoids,
+        "next_test": next_test,
         "confidence": confidence,
-        "updated_at": now(),
+        "sample_note": sample_note,
         "groups_analyzed": groups_analyzed,
+        "videos_analyzed": videos_analyzed,
+        "opened_analyzed": opened_analyzed,
+        "updated_at": now(),
         "model": model,
     })
 }
@@ -14719,20 +15035,6 @@ mod tests {
         assert_eq!(group["opened_count"], 0);
         assert_eq!(group["items"][0]["bvid"], "BV1recTestA");
 
-        // Older Agent-chat groups stay in the table but are not part of the
-        // home-feed statistics.
-        engine
-            .rec_record(
-                "chat",
-                "旧对话",
-                &[RecInput {
-                    bvid: "BV1chatOnly".to_string(),
-                    title: "旧对话里的视频".to_string(),
-                    ..RecInput::default()
-                }],
-            )
-            .expect("record old chat group");
-
         let list = engine.rec_list(10).expect("list");
         assert_eq!(list["summary"]["groups"], 1);
         assert_eq!(list["summary"]["items"], 2);
@@ -14770,10 +15072,18 @@ mod tests {
         assert!((after_fresh["items"][0]["progress"].as_f64().unwrap() - 0.5).abs() < 1e-6);
 
         let profile = parse_rec_taste(
-            r#"{"summary":"喜欢短片","likes":["Rust"],"dislikes":["长片"],"patterns":["晚上点开"],"confidence":"high"}"#,
+            r#"{"summary":"最近 1 批只点开 1 个，样本较少","observations":["点开 1 个"],"tentative_likes":["Rust 可以试试"],"tentative_avoids":["长片暂时少推"],"next_test":["下次混入 1 个类似视频"],"confidence":"high"}"#,
+            1,
+            2,
             1,
             "test-model",
         );
+        assert_eq!(profile["confidence"], "low");
+        assert_eq!(profile["tentative_likes"][0], "Rust 可以试试");
+        assert!(profile["sample_note"]
+            .as_str()
+            .unwrap()
+            .contains("样本较少"));
         engine.rec_taste_store(&profile).expect("store taste");
         engine
             .rec_taste_run_store(&serde_json::json!({
@@ -14784,16 +15094,74 @@ mod tests {
             }))
             .expect("store taste run");
         let block = engine.rec_taste_block();
-        assert!(block.contains("喜欢短片"));
-        assert!(block.contains("Rust"));
+        assert!(block.contains("首页视频流点击观察"));
+        assert!(block.contains("Rust 可以试试"));
+        assert!(block.contains("暂时少推"));
+        assert!(block.contains("禁止说"));
 
         let list = engine.rec_list(10).expect("list final");
         assert_eq!(list["summary"]["opened"], 1);
         assert_eq!(list["summary"]["watched_ms"], 300_000);
-        assert_eq!(list["taste"]["likes"][0], "Rust");
+        assert_eq!(list["taste"]["tentative_likes"][0], "Rust 可以试试");
         assert_eq!(list["run"]["raw"], "模型原始回答");
         assert_eq!(list["run"]["input"], "统计输入");
+        let stats = engine.rec_stats().expect("stats");
+        assert_eq!(stats["summary"]["groups"], 1);
+        assert_eq!(stats["summary"]["items"], 2);
+        assert_eq!(stats["summary"]["opened"], 1);
+        assert!(stats["summary"].get("watched_ms").is_none());
+
+        let watch_tool = engine
+            .tool_watch_stats(&serde_json::json!({ "days": 7, "limit": 10 }))
+            .expect("watch_stats tool");
+        let watch_json: serde_json::Value =
+            serde_json::from_str(&watch_tool.output).expect("watch_json");
+        assert_eq!(watch_json["count"], 1);
+        assert_eq!(watch_json["items"][0]["bvid"], "BV1recTestA");
+        assert_eq!(watch_json["summary"]["watched_ms"], 300_000);
+        assert_eq!(watch_json["summary"]["watched"], 1);
+
         assert!(engine.rec_open(id, "BV1missing").is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn recent_home_groups_are_capped_at_fifty() {
+        let path = temp_db("rec-cap");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let mut first_id = 0i64;
+        let mut last_id = 0i64;
+        for index in 0..55 {
+            let group = engine
+                .rec_record_feed(
+                    "home_more",
+                    "加载更多",
+                    &[serde_json::json!({
+                        "bvid": format!("BV1keep{index:04}"),
+                        "title": format!("视频 {index}"),
+                        "owner": "测试UP",
+                        "duration": 60,
+                    })],
+                )
+                .expect("record feed group");
+            let id = group["id"].as_i64().expect("group id");
+            if index == 0 {
+                first_id = id;
+            }
+            last_id = id;
+        }
+        let list = engine.rec_list(100).expect("list");
+        assert_eq!(list["groups"].as_array().unwrap().len(), 50);
+        assert_eq!(list["summary"]["groups"], 50);
+        assert_eq!(list["summary"]["items"], 50);
+        assert!(engine.rec_group(first_id).is_err(), "oldest group removed");
+        assert!(engine.rec_group(last_id).is_ok(), "newest group kept");
+        let item_rows: i64 = {
+            let db = engine.lock_db().expect("db");
+            db.query_row("SELECT COUNT(*) FROM rec_items", [], |row| row.get(0))
+                .unwrap_or(-1)
+        };
+        assert_eq!(item_rows, 50, "items of removed groups cascade-deleted");
         cleanup(&path);
     }
 

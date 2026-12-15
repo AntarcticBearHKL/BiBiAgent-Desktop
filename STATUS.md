@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.180\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.181\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.181 统计精简、观看统计工具化、保留最近 50 批、分析去绝对化**：
+  - 养鱼「统计」页只保留四个数值：加载批次 / 加载视频 / 已点开 / 点开率（`fish.rec.stats`）；去掉逐条记录列表、观看时长区块和 AI 分析面板。底部两个按钮「在对话里分析偏好」「在对话里看观看统计」跳转对话并预填请求。
+  - 新聊天工具 `watch_stats`：按 `days` / `limit` / 单个 `bvid` 查询首页视频流里点开过的视频、观看时长与进度；观看数据仍记录在 `rec_items`（从播放器本地观看位置只读同步），但不再出现在统计页。
+  - `rec_record` 写入新组时只保留最新 50 个 `home*` 批次（按 `created_at DESC, id DESC` 删除超出部分并级联删除 `rec_items`），同时清掉旧的 `chat` 组。
+  - `analyze_taste` 改为“初步观察 + 可测试方向”：输出 `observations / tentative_likes / tentative_avoids / next_test`；prompt 禁止绝对化词语，未点开 / 短观看不等同于不喜欢；后端按样本强制 `confidence`（少于 5 批或点开少于 3 个一律 `low`，最高 `medium`）并生成 `sample_note`。注入对话的分析块改为「首页视频流点击观察（初步，样本有限）」，明确要求不得对用户说绝对偏好。
 - **0.9.180 汇总应用全部变更并重新打包**：
   - 合并共享仓库中 0.9.179 之后播放器端的全部改动，统一构建 renderer / sidecar engine / native player，解决测试期间免安装目录 `runtime\o11a1-engine.exe` 被单独构建的 `native_player.exe` 覆盖导致的引擎通信冲突（主界面停留在启动引擎、播放器自动打开默认视频）。
   - 播放器侧新增：评论回复每次加载 5 条；性能页移入设置并移除工具栏按钮；单 P 视频隐藏分 P 标签与工具栏按钮；倍速滚轮并入精准定位面板底行；赛博松树按钮移到设置旁边；工具栏新增 AI 区域与独立侧栏占位。
@@ -1028,6 +1033,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.181.exe`（待构建）。
+- `release-0.9.181/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.181 验证：`o11a1-core` 302 项测试通过（新增最近 50 批保留 / 级联删除测试、`watch_stats` 工具断言、口味分析低样本强制 low 与 `sample_note` 断言），TypeScript typecheck 通过；统计页仅保留四个数值和两个对话工具入口，聊天工具表 41 项（新增 `watch_stats`）。
 - 产物：`release/O11A1 Setup 0.9.180.exe`（228,289,775 字节，SHA-256 `DD1FC9FFD9B37920C130FD9D5E0D12F9DDFF3B9D8EA4F32245792D56AE396581`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.180/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步；`resources/runtime/o11a1-engine.exe` 为 26,253,824 字节 sidecar（SHA-256 `12BB1BA01614A6C365B8D41BAA36661644E1260B36ACCA67C1EE24CCE3BFD31A`），已恢复为可响应 `O11A1-ENGINE READY` / `player.open` RPC 的引擎。
 - 0.9.180 验证：`native_player` 122 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过；打包后的免安装版隔离 profile 冒烟返回 `version=0.9.180`、`engineStatus.ready=true`；安装包与 `release/win-unpacked` 引擎二进制一致。

@@ -584,15 +584,25 @@ export interface RecSummary {
   watched_ms: number;
 }
 
-/// LLM summary of what the owner likes, derived from recommendation groups.
+/// Tentative preference hypothesis from recent home-stream clicks. Never a
+/// fixed user profile: small samples clamp confidence to "low" and add a
+/// sample_note explaining the limits.
 export interface RecTaste {
   summary: string;
-  likes: string[];
-  dislikes: string[];
-  patterns?: string[];
+  observations?: string[];
+  tentative_likes?: string[];
+  tentative_avoids?: string[];
+  next_test?: string[];
+  sample_note?: string;
   confidence?: string;
   updated_at?: number;
   groups_analyzed?: number;
+  videos_analyzed?: number;
+  opened_analyzed?: number;
+  /// Legacy fields from older analysis versions.
+  likes?: string[];
+  dislikes?: string[];
+  patterns?: string[];
 }
 
 /// One LLM taste-analysis invocation: the exact statistics shown to the model
