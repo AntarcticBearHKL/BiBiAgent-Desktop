@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.178\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.179\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.179 修复预取与左键替换画质不一致，预热真正命中**：
+  - 根因：首页/悬停预取通过 `prefetch_media` 套用了 `player_state` 的画质 / 编码 / 音轨偏好（如 HEVC），但左键 `player.replace` 没有套用而走自动编码（AV1），两者缓存 key 不同；4K 视频预热完成后点击仍冷启动，实测约 1.8s。
+  - 统一 `fill_saved_stream_prefs` / `apply_saved_stream_prefs`：`Player::open`、`player.replace`、`prefetch_media` 三处使用完全相同的流选择；实测 4K HEVC 预取完成后左键替换到起播约 121ms（解析 0ms、会话 44ms、音频等待 32ms）。
+  - 悬停 `video.prefetch` 改为 priority 热通道（独立于普通 feed 预取队列立即执行）；普通 feed 预取并发 2，视口内最多预热 6 张卡；普通预取请求可升级为悬停热请求。
+  - `SOURCE_CACHE_TTL` 30s → 180s（签名地址有效期约 78 分钟）：卡片在屏停留稍久后点击仍命中 view/playurl 缓存，避免再付 200–500ms 解析。
 - **0.9.178 统计对象改为首页视频流加载块**：
   - 首页视频流每次加载一块视频（初始加载 / 换一批 / 触底加载更多）就记成一批写入 `rec_groups` / `rec_items`（`fish.feed.record`），记录该批视频的 bvid / 标题 / UP / 封面 / 时长快照；不再统计 Agent 对话推荐清单。
   - 首页卡片携带所属批次 id，点击首页卡片（含 Ctrl 复用/新窗和键盘打开）时写该项 `opened_at`（`fish.rec.open`）；悬停预览不算点击。观看时长 / 进度仍只读播放器本地 `watch_progress.json` 并只统计点开之后的记录。
@@ -1019,6 +1024,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.179.exe`（待构建）。
+- `release-0.9.179/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.179 验证：隔离 `O11A1_HOME` 冷缓存实测 4K HEVC 预取完成后 `player.replace` 起播 121ms；未预热冷打开剩余耗时拆解：解析 0–500ms、CDN 探测+首块 ~0.8–1.4s、会话/解码/音频 ~50–200ms、新窗口创建 ~200–230ms；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
 - 产物：`release/O11A1 Setup 0.9.178.exe`（待构建）。
 - `release-0.9.178/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.178 验证：`o11a1-core` 301 项测试通过（推荐组测试改为 `home_initial` 批次并验证旧 `chat` 组不计入首页统计），TypeScript typecheck 通过；首页批次记录 / 点击回写 / 观看进度 / AI 分析流程已接入。
