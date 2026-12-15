@@ -137,7 +137,7 @@ impl SidebarTab {
 }
 
 /// The 设置 tab's rows, in draw/hit-test order.
-pub const SETTINGS_ROWS: usize = 8;
+pub const SETTINGS_ROWS: usize = 9;
 
 /// Right-side 赛博松树 editor page. It is wider than the normal sidebar so
 /// the timeline and option chips have room to breathe.
@@ -723,8 +723,6 @@ pub struct Layout {
     pub toolbar_buttons: [Rect; 10],
     /// Two-button-wide AI button in its own region between 弹幕 and 视频信息.
     pub ai_btn: Rect,
-    pub divider1: Rect,
-    pub divider2: Rect,
     /// Danmaku / AI separator.
     pub divider3: Rect,
     /// AI / video-info separator.
@@ -865,17 +863,20 @@ impl Layout {
         let bar_sep_w = s;
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
-        // Compact row: loop, precision, speed | mute, danmaku | AI | info,
-        // related, comments [, series] | 赛博松树, settings. No performance
-        // button, play cell (spacebar), clock column or volume slider.
-        // Single-part videos drop the 选集 cell and the row tightens around
-        // the remaining cells. The AI cell is two regular buttons wide.
-        let visible_buttons = if has_episodes { 10usize } else { 9usize };
+        // Compact row: loop, precision, mute, danmaku | AI | info, related,
+        // comments [, series], settings. The speed button is gone (the
+        // precision panel already includes the speed wheel) and 赛博松树 lives
+        // inside 设置. No performance button, play cell (spacebar), clock
+        // column or volume slider. Single-part videos drop the 选集 cell and
+        // the row tightens around the remaining cells. The AI cell is two
+        // regular buttons wide.
+        let visible_buttons = if has_episodes { 8usize } else { 7usize };
         let ai_w = bar_cell * 2.0;
+        let regular_gaps = if has_episodes { 7.0 } else { 6.0 };
         let bar_content_w = bar_cell * (1.0 + visible_buttons as f32)
             + ai_w
-            + bar_gap * (visible_buttons as f32 - 3.0)
-            + bar_sep * 4.0;
+            + bar_gap * regular_gaps
+            + bar_sep * 2.0;
         let bar_w = (bar_pad_x * 2.0 + bar_content_w).min((ui_w - 8.0 * s).max(320.0 * s));
         let bar_h = bar_pad_y * 2.0 + bar_cell + bar_seek_h + bar_gap;
         let bar_top = (height - 112.0 * s).max(0.0);
@@ -900,18 +901,16 @@ impl Layout {
         };
         let mut toolbar_buttons = [Rect::default(); 10];
         let mut x = loop_btn.right + bar_gap;
-        let last_before_settings = if has_episodes { TB_SERIES } else { TB_COMMENTS };
-        // 赛博松树 sits in the settings group, directly before 设置.
+        // 设置 follows 评论 (and 选集 when present) directly with no separator;
+        // 赛博松树 is now a row inside 设置.
         let order = [
             TB_PRECISION,
-            TB_SPEED,
             TB_MUTE,
             TB_DANMAKU,
             TB_INFO,
             TB_RELATED,
             TB_COMMENTS,
             TB_SERIES,
-            TB_CLIP,
             TB_SETTINGS,
         ];
         let mut ai_btn = Rect::default();
@@ -936,35 +935,24 @@ impl Layout {
                 bottom: row_top + bar_cell,
             };
             let gap = match index {
-                TB_SPEED | TB_DANMAKU => bar_sep,
-                _ if index == last_before_settings => bar_sep,
+                TB_DANMAKU => bar_sep,
                 _ => bar_gap,
             };
             x += bar_cell + gap;
         }
-        let divider1 = Rect {
-            left: toolbar_buttons[TB_SPEED].right + bar_sep_pad,
-            top: row_top + (bar_cell - 14.0 * s) * 0.5,
-            right: toolbar_buttons[TB_SPEED].right + bar_sep_pad + bar_sep_w,
-            bottom: row_top + (bar_cell + 14.0 * s) * 0.5,
-        };
-        let divider2 = Rect {
-            left: toolbar_buttons[last_before_settings].right + bar_sep_pad,
-            top: divider1.top,
-            right: toolbar_buttons[last_before_settings].right + bar_sep_pad + bar_sep_w,
-            bottom: divider1.bottom,
-        };
+        let divider_top = row_top + (bar_cell - 14.0 * s) * 0.5;
+        let divider_bottom = row_top + (bar_cell + 14.0 * s) * 0.5;
         let divider3 = Rect {
             left: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad,
-            top: divider1.top,
+            top: divider_top,
             right: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad + bar_sep_w,
-            bottom: divider1.bottom,
+            bottom: divider_bottom,
         };
         let divider4 = Rect {
             left: ai_btn.right + bar_sep_pad,
-            top: divider1.top,
+            top: divider_top,
             right: ai_btn.right + bar_sep_pad + bar_sep_w,
-            bottom: divider1.bottom,
+            bottom: divider_bottom,
         };
         let menu_row_h = 34.0 * s;
         let menu_bottom = toolbar.top - 12.0 * s;
@@ -1366,8 +1354,6 @@ impl Layout {
             loop_btn,
             toolbar_buttons,
             ai_btn,
-            divider1,
-            divider2,
             divider3,
             divider4,
             loop_menu,
@@ -7667,6 +7653,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                     true,
                 ),
                 ("性能", "查看".to_string(), true),
+                ("赛博松树", "打开".to_string(), true),
             ]
         };
         let menu_state = if model.is_live {
@@ -9114,9 +9101,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             loop_active,
         );
 
-        // Divider rules between the three groups.
-        self.fill(layout.divider1, &self.panel_border);
-        self.fill(layout.divider2, &self.panel_border);
+        // Divider rules around the AI region only.
         self.fill(layout.divider3, &self.panel_border);
         self.fill(layout.divider4, &self.panel_border);
 
@@ -10308,36 +10293,35 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         );
     }
 
+    /// 视频信息: a rounded video frame with a centered play glyph — a modern
+    /// media-card mark instead of the old circled letter "i".
     unsafe fn icon_info(&self, cx: f32, cy: f32, s: f32, b: &ID2D1SolidColorBrush) {
         self.icon_path(
-            "M 8 1.9 A 6.1 6.1 0 0 1 8 14.1 A 6.1 6.1 0 0 1 8 1.9",
+            "M 2.3 3.6 C 2.3 2.88 2.88 2.3 3.6 2.3 L 12.4 2.3 \
+             C 13.12 2.3 13.7 2.88 13.7 3.6 L 13.7 12.4 \
+             C 13.7 13.12 13.12 13.7 12.4 13.7 L 3.6 13.7 \
+             C 2.88 13.7 2.3 13.12 2.3 12.4 Z",
             16.0,
             16.0,
             cx,
             cy,
             s,
             b,
-            1.5 * s,
+            1.4 * s,
             false,
         );
-        let top = cy - 8.0 * s;
-        self.fill(
-            Rect {
-                left: cx - 1.1 * s,
-                top: top + 4.5 * s,
-                right: cx + 1.1 * s,
-                bottom: top + 6.7 * s,
-            },
+        self.icon_path(
+            "M 6.55 5.55 C 6.55 5.24 6.88 5.05 7.15 5.21 L 10.5 7.49 \
+             C 10.75 7.65 10.75 8.02 10.5 8.18 L 7.15 10.46 \
+             C 6.88 10.62 6.55 10.43 6.55 10.12 Z",
+            16.0,
+            16.0,
+            cx,
+            cy,
+            s,
             b,
-        );
-        self.fill(
-            Rect {
-                left: cx - 1.1 * s,
-                top: top + 8.1 * s,
-                right: cx + 1.1 * s,
-                bottom: top + 12.3 * s,
-            },
-            b,
+            0.0,
+            true,
         );
     }
 
@@ -10355,11 +10339,46 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         );
     }
 
-    /// 相关视频: a compact 2×2 grid, distinct from the 选集 list icon.
+    /// 相关视频: two stacked rounded video cards with a play glyph on the
+    /// front card — related videos as a linked stack, not the old 2×2 grid.
     unsafe fn icon_related(&self, cx: f32, cy: f32, s: f32, b: &ID2D1SolidColorBrush) {
         self.icon_path(
-            "M 1.6 1.6 L 7.0 1.6 L 7.0 7.0 L 1.6 7.0 Z M 9.0 1.6 L 14.4 1.6 L 14.4 7.0 L 9.0 7.0 Z M 1.6 9.0 L 7.0 9.0 L 7.0 14.4 L 1.6 14.4 Z M 9.0 9.0 L 14.4 9.0 L 14.4 14.4 L 9.0 14.4 Z",
-            16.0, 16.0, cx, cy, s, b, 1.4 * s, false,
+            "M 5.4 2.4 L 12.6 2.4 C 13.55 2.4 14.2 3.05 14.2 4.0 L 14.2 9.0",
+            16.0,
+            16.0,
+            cx,
+            cy,
+            s,
+            b,
+            1.4 * s,
+            false,
+        );
+        self.icon_path(
+            "M 3.4 5.3 L 9.6 5.3 C 10.6 5.3 11.4 6.1 11.4 7.1 L 11.4 11.9 \
+             C 11.4 12.9 10.6 13.7 9.6 13.7 L 3.4 13.7 \
+             C 2.4 13.7 1.6 12.9 1.6 11.9 L 1.6 7.1 \
+             C 1.6 6.1 2.4 5.3 3.4 5.3 Z",
+            16.0,
+            16.0,
+            cx,
+            cy,
+            s,
+            b,
+            1.4 * s,
+            false,
+        );
+        self.icon_path(
+            "M 5.0 7.6 C 5.0 7.38 5.24 7.24 5.44 7.36 L 8.2 9.06 \
+             C 8.39 9.18 8.39 9.44 8.2 9.56 L 5.44 11.26 \
+             C 5.24 11.38 5.0 11.24 5.0 11.02 Z",
+            16.0,
+            16.0,
+            cx,
+            cy,
+            s,
+            b,
+            0.0,
+            true,
         );
     }
 
@@ -12623,7 +12642,7 @@ mod tests {
         assert!((windowed.sidebar.left - 1600.0).abs() < 0.01);
         assert!((windowed.sidebar.right - 1960.0).abs() < 0.01);
         assert!((windowed.uncovered_right(true) - 1600.0).abs() < 0.01);
-        assert!((windowed.panel.left - 484.0).abs() < 0.01);
+        assert!((windowed.panel.left - 541.0).abs() < 0.01);
 
         // Fullscreen: the lane covers the right edge, but the toolbar keeps
         // the same centred position instead of shifting left.
@@ -12632,7 +12651,7 @@ mod tests {
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
-        assert!((fullscreen.panel.left - 484.0).abs() < 0.01);
+        assert!((fullscreen.panel.left - 541.0).abs() < 0.01);
     }
 
     #[test]
@@ -12643,31 +12662,34 @@ mod tests {
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
         assert_eq!(layout.sidebar.top, 0.0);
         assert_eq!(layout.sidebar.bottom, 600.0);
-        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 632 wide at 100%
-        // (two-button-wide AI cell adds 72 + one extra separator).
+        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 518 wide at 100%
+        // (two-button-wide AI cell adds 72 + two separators around AI).
         assert!((layout.panel.height() - 86.0).abs() < 0.01);
-        assert!((layout.panel.width() - 632.0).abs() < 0.01);
+        assert!((layout.panel.width() - 518.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
         assert!((layout.ai_btn.width() - 72.0).abs() < 0.01);
         assert!((layout.ai_btn.height() - 36.0).abs() < 0.01);
         assert_eq!(layout.toolbar_buttons.len(), 10);
-        // Cell order: precision, speed | mute, danmaku | AI
-        // | info, related, comments, series | 赛博松树, settings. Play,
-        // performance and the clock column are gone.
+        // Cell order: precision, mute, danmaku | AI
+        // | info, related, comments, series, settings. The speed button and
+        // the 赛博松树 button are gone; 赛博松树 lives in 设置.
         let mut cells = layout.toolbar_buttons.to_vec();
         cells.push(layout.ai_btn);
         cells.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
         for pair in cells.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
+        assert_eq!(layout.toolbar_buttons[TB_SPEED].width(), 0.0);
+        assert_eq!(layout.toolbar_buttons[TB_CLIP].width(), 0.0);
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
+        assert!(layout.toolbar_buttons[TB_PRECISION].right <= layout.toolbar_buttons[TB_MUTE].left);
+        assert!(layout.toolbar_buttons[TB_MUTE].right <= layout.toolbar_buttons[TB_DANMAKU].left);
         assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.ai_btn.left);
         assert!(layout.ai_btn.right <= layout.toolbar_buttons[TB_INFO].left);
-        assert!(layout.toolbar_buttons[TB_SERIES].right <= layout.toolbar_buttons[TB_CLIP].left);
-        assert!(layout.toolbar_buttons[TB_CLIP].right <= layout.toolbar_buttons[TB_SETTINGS].left);
-        assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
-        assert!(layout.divider2.left >= layout.toolbar_buttons[TB_SERIES].right);
-        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_CLIP].left);
+        assert!(layout.toolbar_buttons[TB_INFO].right <= layout.toolbar_buttons[TB_RELATED].left);
+        assert!(layout.toolbar_buttons[TB_RELATED].right <= layout.toolbar_buttons[TB_COMMENTS].left);
+        assert!(layout.toolbar_buttons[TB_COMMENTS].right <= layout.toolbar_buttons[TB_SERIES].left);
+        assert!(layout.toolbar_buttons[TB_SERIES].right <= layout.toolbar_buttons[TB_SETTINGS].left);
         assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
         assert!(layout.divider3.right <= layout.ai_btn.left);
         assert!(layout.ai_btn.right <= layout.divider4.left);
@@ -12746,10 +12768,10 @@ mod tests {
         assert!(
             (layout.sidebar_tabs[2].left - (layout.sidebar.left + 18.0 + tab_w)).abs() < 0.01
         );
-        // Toolbar drops the 选集 cell: 11 cells incl. loop and the wide AI
-        // button, 6 gaps, 4 dividers.
+        // Toolbar drops the 选集 cell: 9 cells incl. loop and the wide AI
+        // button, with settings directly after 评论 and no divider.
         assert_eq!(layout.toolbar_buttons[TB_SERIES].width(), 0.0);
-        assert!((layout.panel.width() - 588.0).abs() < 0.01);
+        assert!((layout.panel.width() - 474.0).abs() < 0.01);
         let mut cells = vec![layout.loop_btn];
         cells.extend(
             layout
@@ -12760,7 +12782,7 @@ mod tests {
         );
         cells.push(layout.ai_btn);
         cells.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
-        assert_eq!(cells.len(), 11);
+        assert_eq!(cells.len(), 9);
         for pair in cells.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
@@ -12769,11 +12791,7 @@ mod tests {
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
         assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.ai_btn.left);
         assert!(layout.ai_btn.right <= layout.toolbar_buttons[TB_INFO].left);
-        assert!(layout.toolbar_buttons[TB_COMMENTS].right <= layout.toolbar_buttons[TB_CLIP].left);
-        assert!(layout.toolbar_buttons[TB_CLIP].right <= layout.toolbar_buttons[TB_SETTINGS].left);
-        assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
-        assert!(layout.divider2.left >= layout.toolbar_buttons[TB_COMMENTS].right);
-        assert!(layout.divider2.right <= layout.toolbar_buttons[TB_CLIP].left);
+        assert!(layout.toolbar_buttons[TB_COMMENTS].right <= layout.toolbar_buttons[TB_SETTINGS].left);
         assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
         assert!(layout.divider3.right <= layout.ai_btn.left);
         assert!(layout.ai_btn.right <= layout.divider4.left);

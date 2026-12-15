@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.181\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.182\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.182 播放器工具栏精简、赛博松树移入设置、新图标**：
+  - 工具栏移除「播放速度」按钮（进阶精度面板底部已有播放速度滚轮）与「赛博松树」按钮；同步收紧工具栏宽度与间距，仅保留 AI 两侧两条分割线。
+  - 「设置」移到「评论」（有分P时在选集之后）紧邻位置，不再单独占一个分割线区域；「进阶进度条」后的分割线删除，precision / mute / danmaku 合并为一组。
+  - 设置列表新增「赛博松树 · 打开」行（第 9 行），点击调用既有剪辑窗口流程；直播设置保持 4 行。
+  - 视频信息图标换成圆角视频框 + 实心播放三角；相关视频图标换成双层圆角视频卡片 + 播放三角，保持 16px 线性风格。
 - **0.9.181 统计精简、观看统计工具化、保留最近 50 批、分析去绝对化**：
   - 养鱼「统计」页只保留四个数值：加载批次 / 加载视频 / 已点开 / 点开率（`fish.rec.stats`）；去掉逐条记录列表、观看时长区块和 AI 分析面板。底部两个按钮「在对话里分析偏好」「在对话里看观看统计」跳转对话并预填请求。
   - 新聊天工具 `watch_stats`：按 `days` / `limit` / 单个 `bvid` 查询首页视频流里点开过的视频、观看时长与进度；观看数据仍记录在 `rec_items`（从播放器本地观看位置只读同步），但不再出现在统计页。
@@ -1033,6 +1038,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.182.exe`（待构建）。
+- `release-0.9.182/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.182 验证：`native_player` 122 项测试通过（工具栏宽度 / 单元格顺序 / 移除速度与赛博松树按钮 / 仅 AI 两侧分割线断言，窗口宽 1600 居中位置更新为 541），TypeScript typecheck 通过。
 - 产物：`release/O11A1 Setup 0.9.181.exe`（228,300,971 字节，SHA-256 `876C52C4F0A31E1E0E5B43F940EDAED900691A9A6A60C45A04D18F20E53A7F3E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.181/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.181 验证：`o11a1-core` 302 项测试通过（新增最近 50 批保留 / 级联删除测试、`watch_stats` 工具断言、口味分析低样本强制 low 与 `sample_note` 断言），TypeScript typecheck 通过；统计页仅保留四个数值和两个对话工具入口，聊天工具表 41 项（新增 `watch_stats`）；打包后的引擎 RPC 冒烟通过 `fish.feed.record` → `fish.rec.open` → `fish.rec.stats`（1 组 / 2 个 / 已点开 1 / 点开率 0.5，且无 `watched_ms` 字段）。

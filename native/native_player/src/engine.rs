@@ -48,8 +48,8 @@ use crate::overlay::{
     StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
-    TB_CLIP, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PRECISION, TB_RELATED,
-    TB_SERIES, TB_SETTINGS, TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
+    TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PRECISION, TB_RELATED,
+    TB_SERIES, TB_SETTINGS, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
     clip_page_layout, ClipPageLayout, CLIP_FPS_OPTIONS, CLIP_RESOLUTIONS,
 };
 use crate::source::{MediaSource, TrackRequest};
@@ -8569,7 +8569,6 @@ impl Engine {
         self.loop_menu_open = false;
         match index {
             TB_PRECISION => self.toggle_precision(),
-            TB_SPEED => self.toggle_speed(),
             TB_MUTE => self.toggle_mute(),
             TB_DANMAKU => {
                 if !self.danmaku_popup {
@@ -8587,7 +8586,6 @@ impl Engine {
             TB_COMMENTS => self.open_sidebar_tab(SidebarTab::Comments),
             TB_SERIES => self.open_sidebar_tab(SidebarTab::Episodes),
             TB_SETTINGS => self.open_sidebar_tab(SidebarTab::Settings),
-            TB_CLIP => self.request_clip_window(),
             _ => {}
         }
     }
@@ -10721,6 +10719,7 @@ impl Engine {
             }
             6 => self.toggle_audio_only(),
             7 => self.open_performance_page(),
+            8 => self.request_clip_window(),
             _ => {}
         }
     }
