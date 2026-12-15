@@ -95,6 +95,9 @@ pub enum SidebarTab {
     Settings = 5,
     /// Legacy danmaku-history body; no longer a tab in the Rust strip.
     History = 6,
+    /// Standalone AI sidebar: not part of the tab strip, mutually exclusive
+    /// with the normal sidebar pages.
+    Ai = 7,
 }
 
 impl SidebarTab {
@@ -106,6 +109,7 @@ impl SidebarTab {
             Self::Comments => "评论",
             Self::Settings => "设置",
             Self::History => "历史",
+            Self::Ai => "AI",
         }
     }
 
@@ -127,6 +131,7 @@ impl SidebarTab {
             Self::Related => Some(2),
             Self::Comments | Self::History => Some(3),
             Self::Settings => Some(4),
+            Self::Ai => None,
         }
     }
 }
@@ -716,11 +721,14 @@ pub struct Layout {
     pub track: Rect,
     pub loop_btn: Rect,
     pub toolbar_buttons: [Rect; 10],
+    /// Two-button-wide AI button in its own region between 弹幕 and 视频信息.
+    pub ai_btn: Rect,
     pub divider1: Rect,
     pub divider2: Rect,
-    /// Danmaku / video-info separator, with the same side padding as the two
-    /// group dividers.
+    /// Danmaku / AI separator.
     pub divider3: Rect,
+    /// AI / video-info separator.
+    pub divider4: Rect,
     /// 播放结束行为 menu (原地暂停 / 循环播放 / 下一首或关闭 / 下一分P).
     pub loop_menu: Rect,
     pub loop_rows: [Rect; 4],
@@ -857,15 +865,17 @@ impl Layout {
         let bar_sep_w = s;
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
-        // Compact row: loop, precision, speed | mute, danmaku | info,
+        // Compact row: loop, precision, speed | mute, danmaku | AI | info,
         // related, comments [, series] | 赛博松树, settings. No performance
         // button, play cell (spacebar), clock column or volume slider.
         // Single-part videos drop the 选集 cell and the row tightens around
-        // the remaining cells.
+        // the remaining cells. The AI cell is two regular buttons wide.
         let visible_buttons = if has_episodes { 10usize } else { 9usize };
+        let ai_w = bar_cell * 2.0;
         let bar_content_w = bar_cell * (1.0 + visible_buttons as f32)
+            + ai_w
             + bar_gap * (visible_buttons as f32 - 3.0)
-            + bar_sep * 3.0;
+            + bar_sep * 4.0;
         let bar_w = (bar_pad_x * 2.0 + bar_content_w).min((ui_w - 8.0 * s).max(320.0 * s));
         let bar_h = bar_pad_y * 2.0 + bar_cell + bar_seek_h + bar_gap;
         let bar_top = (height - 112.0 * s).max(0.0);
@@ -904,9 +914,20 @@ impl Layout {
             TB_CLIP,
             TB_SETTINGS,
         ];
+        let mut ai_btn = Rect::default();
         for &index in &order {
             if index == TB_SERIES && !has_episodes {
                 continue;
+            }
+            if index == TB_INFO {
+                // AI has its own separated region between 弹幕 and 视频信息.
+                ai_btn = Rect {
+                    left: x,
+                    top: row_top,
+                    right: x + ai_w,
+                    bottom: row_top + bar_cell,
+                };
+                x += ai_w + bar_sep;
             }
             toolbar_buttons[index] = Rect {
                 left: x,
@@ -937,6 +958,12 @@ impl Layout {
             left: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad,
             top: divider1.top,
             right: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad + bar_sep_w,
+            bottom: divider1.bottom,
+        };
+        let divider4 = Rect {
+            left: ai_btn.right + bar_sep_pad,
+            top: divider1.top,
+            right: ai_btn.right + bar_sep_pad + bar_sep_w,
             bottom: divider1.bottom,
         };
         let menu_row_h = 34.0 * s;
@@ -1338,9 +1365,11 @@ impl Layout {
             track,
             loop_btn,
             toolbar_buttons,
+            ai_btn,
             divider1,
             divider2,
             divider3,
+            divider4,
             loop_menu,
             loop_rows,
             popup,
@@ -3892,6 +3921,17 @@ impl Overlay {
             },
             &self.sidebar_panel_line,
         );
+        // The AI sidebar is its own page: no tab strip, just the centred
+        // under-development placeholder in the standalone lane.
+        if model.sidebar_tab == SidebarTab::Ai {
+            self.text_centered(
+                "正在开发",
+                layout.sidebar,
+                &self.tab_active_format,
+                &self.sidebar_text_dim,
+            );
+            return;
+        }
         // The selected tab sits on one shared ink pill that slides between
         // slots, mirroring the home-page bottom navigation.
         if let Some(index) = model
@@ -3963,6 +4003,7 @@ impl Overlay {
             SidebarTab::Comments => self.draw_comments(model, layout),
             SidebarTab::History => self.draw_history(model, layout),
             SidebarTab::Settings => self.draw_settings(model, layout),
+            SidebarTab::Ai => {}
         }
         self.d2d.PopAxisAlignedClip();
     }
@@ -9077,6 +9118,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         self.fill(layout.divider1, &self.panel_border);
         self.fill(layout.divider2, &self.panel_border);
         self.fill(layout.divider3, &self.panel_border);
+        self.fill(layout.divider4, &self.panel_border);
 
         // Storyboard / time bubble above the seek band. The time sits on an
         // opaque warm-paper pill so it stays legible over any video frame.
@@ -9219,6 +9261,25 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 _ => {}
             }
         }
+        // Two-cell AI button in its own separated region.
+        let ai_hot = model
+            .pointer
+            .map(|(x, y)| layout.ai_btn.contains(x, y))
+            .unwrap_or(false);
+        let ai_active = model.sidebar_open && model.sidebar_tab == SidebarTab::Ai;
+        self.draw_toolbar_cell(layout.ai_btn, ai_active, ai_hot, s);
+        self.text_centered(
+            "AI",
+            layout.ai_btn,
+            &self.tab_active_format,
+            if ai_active {
+                &self.accent
+            } else if ai_hot {
+                &self.accent_blue
+            } else {
+                &self.text
+            },
+        );
     }
 
     unsafe fn draw_toolbar_tooltip(&self, model: &UiModel, layout: &Layout) {
@@ -9238,6 +9299,9 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
                 }
                 .to_string(),
             );
+        } else if layout.ai_btn.contains(px, py) {
+            anchor = Some(layout.ai_btn);
+            label = Some("AI".to_string());
         } else {
             for (index, rect) in layout.toolbar_buttons.iter().enumerate() {
                 if rect.width() <= 0.0 || !rect.contains(px, py) {
@@ -12309,6 +12373,8 @@ mod tests {
         assert_eq!(SidebarTab::Settings.label(), "设置");
         assert_eq!(SidebarTab::Related.tab_index(), Some(2));
         assert_eq!(SidebarTab::Settings.tab_index(), Some(4));
+        assert_eq!(SidebarTab::Ai.label(), "AI");
+        assert_eq!(SidebarTab::Ai.tab_index(), None);
         assert_eq!(
             SidebarTab::History.tab_index(),
             SidebarTab::Comments.tab_index()
@@ -12557,7 +12623,7 @@ mod tests {
         assert!((windowed.sidebar.left - 1600.0).abs() < 0.01);
         assert!((windowed.sidebar.right - 1960.0).abs() < 0.01);
         assert!((windowed.uncovered_right(true) - 1600.0).abs() < 0.01);
-        assert!((windowed.panel.left - 530.5).abs() < 0.01);
+        assert!((windowed.panel.left - 484.0).abs() < 0.01);
 
         // Fullscreen: the lane covers the right edge, but the toolbar keeps
         // the same centred position instead of shifting left.
@@ -12566,7 +12632,7 @@ mod tests {
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
-        assert!((fullscreen.panel.left - 530.5).abs() < 0.01);
+        assert!((fullscreen.panel.left - 484.0).abs() < 0.01);
     }
 
     #[test]
@@ -12577,28 +12643,35 @@ mod tests {
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
         assert_eq!(layout.sidebar.top, 0.0);
         assert_eq!(layout.sidebar.bottom, 600.0);
-        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 539 wide at 100%.
+        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 632 wide at 100%
+        // (two-button-wide AI cell adds 72 + one extra separator).
         assert!((layout.panel.height() - 86.0).abs() < 0.01);
-        assert!((layout.panel.width() - 539.0).abs() < 0.01);
+        assert!((layout.panel.width() - 632.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
+        assert!((layout.ai_btn.width() - 72.0).abs() < 0.01);
+        assert!((layout.ai_btn.height() - 36.0).abs() < 0.01);
         assert_eq!(layout.toolbar_buttons.len(), 10);
-        // Cell order: precision, speed | mute, danmaku
+        // Cell order: precision, speed | mute, danmaku | AI
         // | info, related, comments, series | 赛博松树, settings. Play,
         // performance and the clock column are gone.
         let mut cells = layout.toolbar_buttons.to_vec();
+        cells.push(layout.ai_btn);
         cells.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
         for pair in cells.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
-        assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.toolbar_buttons[TB_INFO].left);
+        assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.ai_btn.left);
+        assert!(layout.ai_btn.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!(layout.toolbar_buttons[TB_SERIES].right <= layout.toolbar_buttons[TB_CLIP].left);
         assert!(layout.toolbar_buttons[TB_CLIP].right <= layout.toolbar_buttons[TB_SETTINGS].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
         assert!(layout.divider2.left >= layout.toolbar_buttons[TB_SERIES].right);
         assert!(layout.divider2.right <= layout.toolbar_buttons[TB_CLIP].left);
         assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
-        assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
+        assert!(layout.divider3.right <= layout.ai_btn.left);
+        assert!(layout.ai_btn.right <= layout.divider4.left);
+        assert!(layout.divider4.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!((layout.precision.width() - 760.0).abs() < 0.01);
         assert!((layout.precision.height() - 170.0).abs() < 0.01);
         assert!(layout.speed_wheel.top > layout.precision_wheel.bottom);
@@ -12673,9 +12746,10 @@ mod tests {
         assert!(
             (layout.sidebar_tabs[2].left - (layout.sidebar.left + 18.0 + tab_w)).abs() < 0.01
         );
-        // Toolbar drops the 选集 cell: 10 cells incl. loop, 6 gaps, 3 dividers.
+        // Toolbar drops the 选集 cell: 11 cells incl. loop and the wide AI
+        // button, 6 gaps, 4 dividers.
         assert_eq!(layout.toolbar_buttons[TB_SERIES].width(), 0.0);
-        assert!((layout.panel.width() - 495.0).abs() < 0.01);
+        assert!((layout.panel.width() - 588.0).abs() < 0.01);
         let mut cells = vec![layout.loop_btn];
         cells.extend(
             layout
@@ -12684,22 +12758,26 @@ mod tests {
                 .copied()
                 .filter(|rect| rect.width() > 0.0),
         );
+        cells.push(layout.ai_btn);
         cells.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
-        assert_eq!(cells.len(), 10);
+        assert_eq!(cells.len(), 11);
         for pair in cells.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
         assert!((cells[0].width() - 36.0).abs() < 0.01);
         assert!((cells.last().unwrap().right - (layout.panel.right - 12.0)).abs() < 0.01);
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
-        assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.toolbar_buttons[TB_INFO].left);
+        assert!(layout.toolbar_buttons[TB_DANMAKU].right <= layout.ai_btn.left);
+        assert!(layout.ai_btn.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!(layout.toolbar_buttons[TB_COMMENTS].right <= layout.toolbar_buttons[TB_CLIP].left);
         assert!(layout.toolbar_buttons[TB_CLIP].right <= layout.toolbar_buttons[TB_SETTINGS].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
         assert!(layout.divider2.left >= layout.toolbar_buttons[TB_COMMENTS].right);
         assert!(layout.divider2.right <= layout.toolbar_buttons[TB_CLIP].left);
         assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
-        assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
+        assert!(layout.divider3.right <= layout.ai_btn.left);
+        assert!(layout.ai_btn.right <= layout.divider4.left);
+        assert!(layout.divider4.right <= layout.toolbar_buttons[TB_INFO].left);
     }
 }
 

@@ -1177,6 +1177,8 @@ enum QaKind {
     SidebarComments,
     SidebarPerformance,
     SidebarSettings,
+    /// QA only: standalone AI sidebar placeholder.
+    AiSidebar,
     /// QA only: 赛博松树 panel / export.
     Clip,
     ClipExport,
@@ -8347,13 +8349,17 @@ impl Engine {
             self.ui_dirty = true;
         }
         if self.sidebar_open {
-            for (index, rect) in layout.sidebar_tabs.iter().enumerate() {
-                if rect.width() <= 0.0 {
-                    continue;
-                }
-                if rect.contains(px, py) {
-                    self.select_sidebar_tab(SidebarTab::from_index(index));
-                    return;
+            // The standalone AI sidebar has no tab strip; its lane only shows
+            // the centred placeholder, so tab hit targets stay inactive.
+            if self.sidebar_tab != SidebarTab::Ai {
+                for (index, rect) in layout.sidebar_tabs.iter().enumerate() {
+                    if rect.width() <= 0.0 {
+                        continue;
+                    }
+                    if rect.contains(px, py) {
+                        self.select_sidebar_tab(SidebarTab::from_index(index));
+                        return;
+                    }
                 }
             }
             if layout.sidebar_content.contains(px, py) && self.handle_sidebar_click(px, py, &layout)
@@ -8397,6 +8403,10 @@ impl Engine {
                     "loop menu={}",
                     u8::from(self.loop_menu_open)
                 ));
+                return;
+            }
+            if layout.ai_btn.contains(px, py) {
+                self.toggle_ai_sidebar();
                 return;
             }
             for (index, rect) in layout.toolbar_buttons.iter().enumerate() {
@@ -8830,6 +8840,26 @@ impl Engine {
         self.set_sidebar(true, tab);
     }
 
+    /// Toolbar AI button: open the standalone AI sidebar, or close it when it
+    /// is already showing. The lane is shared with the normal sidebar pages,
+    /// so the two are always mutually exclusive.
+    fn toggle_ai_sidebar(&mut self) {
+        if self.sidebar_open && self.sidebar_tab == SidebarTab::Ai {
+            self.set_sidebar(false, SidebarTab::Ai);
+            log::line("ai sidebar closed");
+        } else {
+            self.set_sidebar(true, SidebarTab::Ai);
+            log::line("ai sidebar opened");
+        }
+    }
+
+    fn open_ai_sidebar(&mut self) {
+        if !(self.sidebar_open && self.sidebar_tab == SidebarTab::Ai) {
+            self.set_sidebar(true, SidebarTab::Ai);
+        }
+        log::line("ai sidebar opened");
+    }
+
     /// Left-clicking a top tab only switches the panel. Unlike the toolbar's
     /// active button it never closes the lane; right-click / Esc own closing.
     fn select_sidebar_tab(&mut self, tab: SidebarTab) {
@@ -8993,6 +9023,9 @@ impl Engine {
                         return true;
                     }
                 }
+            }
+            SidebarTab::Ai => {
+                return true;
             }
             SidebarTab::Settings => {
                 if self.clip_open {
@@ -12873,6 +12906,10 @@ impl Engine {
                     log::line("qa sidebar settings");
                     self.open_sidebar_tab(SidebarTab::Settings);
                 }
+                QaKind::AiSidebar => {
+                    log::line("qa ai sidebar");
+                    self.open_ai_sidebar();
+                }
                 QaKind::Clip => {
                     self.request_clip_window();
                     log::line("qa clip window");
@@ -13664,6 +13701,7 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
             "comments" | "comment" => QaKind::SidebarComments,
             "performance" | "perf" => QaKind::SidebarPerformance,
             "settings" | "set" => QaKind::SidebarSettings,
+            "ai" | "aisidebar" => QaKind::AiSidebar,
             "clip" => QaKind::Clip,
             "clipexport" | "clip_export" => QaKind::ClipExport,
             "clipgif" | "clip_gif" => QaKind::ClipGifExport,
