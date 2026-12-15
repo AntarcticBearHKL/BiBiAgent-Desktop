@@ -11436,10 +11436,12 @@ impl FishEngine {
             (groups, summary)
         };
         let taste = self.rec_taste_get()?;
+        let run = self.rec_taste_run_get()?;
         Ok(serde_json::json!({
             "groups": groups,
             "summary": summary,
             "taste": taste,
+            "run": run,
         }))
     }
 
@@ -11563,17 +11565,34 @@ impl FishEngine {
 3. 结合标题、UP 主、时长、tag、推荐理由，总结内容主题、视频形态、时长偏好和明显的雷区。\n\
 4. 用简短、可直接指导下一次推荐的话表达，不要长篇大论。\n\
 5. 只输出 JSON：{\"summary\":\"一段不超过 120 字的总结\",\"likes\":[\"多推荐的方向\"],\"dislikes\":[\"少推荐的方向\"],\"patterns\":[\"观察到的模式\"],\"confidence\":\"low|medium|high\"}。likes/dislikes 最多 6 条，patterns 最多 4 条。不要 Markdown、不要解释。";
+        let started = Instant::now();
         let asked = self
             .ask(&config, &config.model, system, &user, 1_400)
             .await?;
+        let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let profile = parse_rec_taste(&asked.content, groups.len(), &config.model);
         self.rec_taste_store(&profile)?;
+        let run = serde_json::json!({
+            "created_at": now(),
+            "model": config.model,
+            "groups_analyzed": groups.len(),
+            "system": system,
+            "input": user,
+            "raw": asked.content,
+            "taste": profile,
+            "tokens_in": asked.tokens_in,
+            "tokens_out": asked.tokens_out,
+            "tokens_cached": asked.tokens_cached,
+            "cost_cny": asked.cost_cny,
+            "elapsed_ms": elapsed_ms,
+        });
+        self.rec_taste_run_store(&run)?;
         crate::debug_log(&format!(
             "rec taste updated groups={} model={}",
             groups.len(),
             config.model
         ));
-        Ok(serde_json::json!({ "taste": profile }))
+        Ok(serde_json::json!({ "taste": profile, "run": run }))
     }
 
     fn rec_group_value(&self, group_id: i64) -> Result<serde_json::Value> {
@@ -11750,6 +11769,28 @@ impl FishEngine {
             "INSERT INTO kv (k, v) VALUES ('rec_taste', ?1) \
              ON CONFLICT(k) DO UPDATE SET v = excluded.v",
             params![serde_json::to_string(profile)?],
+        )?;
+        Ok(())
+    }
+
+    fn rec_taste_run_get(&self) -> Result<Option<serde_json::Value>> {
+        let db = self.lock_db()?;
+        let raw: Option<String> = db
+            .query_row(
+                "SELECT v FROM kv WHERE k = 'rec_taste_run'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    fn rec_taste_run_store(&self, run: &serde_json::Value) -> Result<()> {
+        let db = self.lock_db()?;
+        db.execute(
+            "INSERT INTO kv (k, v) VALUES ('rec_taste_run', ?1) \
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            params![serde_json::to_string(run)?],
         )?;
         Ok(())
     }
@@ -14802,6 +14843,14 @@ mod tests {
             "test-model",
         );
         engine.rec_taste_store(&profile).expect("store taste");
+        engine
+            .rec_taste_run_store(&serde_json::json!({
+                "created_at": 123,
+                "input": "统计输入",
+                "raw": "模型原始回答",
+                "model": "test-model"
+            }))
+            .expect("store taste run");
         let block = engine.rec_taste_block();
         assert!(block.contains("喜欢短片"));
         assert!(block.contains("Rust"));
@@ -14810,6 +14859,8 @@ mod tests {
         assert_eq!(list["summary"]["opened"], 1);
         assert_eq!(list["summary"]["watched_ms"], 300_000);
         assert_eq!(list["taste"]["likes"][0], "Rust");
+        assert_eq!(list["run"]["raw"], "模型原始回答");
+        assert_eq!(list["run"]["input"], "统计输入");
         assert!(engine.rec_open(id, "BV1missing").is_err());
         cleanup(&path);
     }

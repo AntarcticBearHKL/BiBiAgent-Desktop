@@ -593,10 +593,28 @@ export interface RecTaste {
   groups_analyzed?: number;
 }
 
+/// One LLM taste-analysis invocation: the exact statistics shown to the model
+/// and its raw answer, kept so the owner can audit how the analysis was made.
+export interface RecAnalysisRun {
+  created_at: number;
+  model: string;
+  groups_analyzed: number;
+  system?: string;
+  input: string;
+  raw: string;
+  taste?: RecTaste;
+  tokens_in?: number;
+  tokens_out?: number;
+  tokens_cached?: number;
+  cost_cny?: number;
+  elapsed_ms?: number;
+}
+
 export interface RecListResponse {
   groups: RecGroup[];
   summary: RecSummary;
   taste: RecTaste | null;
+  run?: RecAnalysisRun | null;
 }
 
 /// One tool exposed to the continuous 养鱼 agent (`fish.agent.tools`).

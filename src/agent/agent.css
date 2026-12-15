@@ -3434,3 +3434,103 @@
   .rec-item-cover { width: 72px; height: 46px; }
   .rec-item-side { width: 84px; }
 }
+/* 养鱼 › 统计页：逐条推荐记录 + AI 分析输入输出 */
+.rec-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 6px 0 26px;
+  overflow-y: auto;
+  -webkit-app-region: no-drag;
+}
+.rec-page .rec-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.rec-legend {
+  flex: none;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 45%, transparent);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.rec-legend summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-weight: 600;
+  list-style: none;
+}
+.rec-legend summary::-webkit-details-marker { display: none; }
+.rec-legend summary::before { content: '▸ '; color: var(--text-faint); }
+.rec-legend[open] summary::before { content: '▾ '; }
+.rec-legend ul { margin: 8px 0 0; padding-left: 18px; }
+.rec-legend li + li { margin-top: 4px; }
+.rec-ai .rec-taste-head { align-items: center; }
+.rec-ai-title { display: inline-flex; align-items: baseline; gap: 8px; }
+.rec-ai-title code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text-faint);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.rec-run {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.rec-run-meta {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.rec-run-fold {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-2) 42%, transparent);
+}
+.rec-run-fold summary {
+  padding: 7px 10px;
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  list-style: none;
+}
+.rec-run-fold summary::-webkit-details-marker { display: none; }
+.rec-run-fold summary::before { content: '▸ '; color: var(--text-faint); }
+.rec-run-fold[open] summary::before { content: '▾ '; }
+.rec-run-pre {
+  max-height: 240px;
+  margin: 0;
+  padding: 0 10px 10px;
+  overflow: auto;
+  color: var(--text-dim);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.rec-record {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.rec-record:first-of-type { border-top: 0; padding-top: 0; }
+.rec-record .rec-group-meta { padding: 0 2px; }
+@media (max-width: 760px) {
+  .rec-page .rec-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

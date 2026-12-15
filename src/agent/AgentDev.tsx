@@ -10,6 +10,7 @@ import type {
   FishChatList,
   FishChatMeta,
   FishState,
+  RecAnalysisRun,
   RecListResponse,
   RecTaste,
 } from '../types';
@@ -791,10 +792,10 @@ function AgentChat() {
   const [chatsOpen, setChatsOpen] = useState(false);
   const [switchingChat, setSwitchingChat] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
-  const [panel, setPanel] = useState<'tools' | 'inbox' | 'memory' | 'trace' | 'rec' | null>(null);
-  const [mode, setMode] = useState<'active' | 'chat' | 'lake' | 'knowledge'>(() => {
+  const [panel, setPanel] = useState<'tools' | 'inbox' | 'memory' | 'trace' | null>(null);
+  const [mode, setMode] = useState<'active' | 'chat' | 'rec' | 'lake' | 'knowledge'>(() => {
     const saved = localStorage.getItem('o11a1:agent-mode');
-    return saved === 'active' || saved === 'lake' || saved === 'knowledge'
+    return saved === 'active' || saved === 'rec' || saved === 'lake' || saved === 'knowledge'
       ? saved
       : 'chat';
   });
@@ -1025,7 +1026,7 @@ function AgentChat() {
     }
   };
 
-  const switchMode = (next: 'active' | 'chat' | 'lake' | 'knowledge') => {
+  const switchMode = (next: 'active' | 'chat' | 'rec' | 'lake' | 'knowledge') => {
     if (next === 'lake') setPosterId('');
     setMode(next);
     try {
@@ -1070,6 +1071,15 @@ function AgentChat() {
                 onClick={() => switchMode('chat')}
               >
                 对话
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'rec'}
+                className={mode === 'rec' ? 'on' : ''}
+                onClick={() => switchMode('rec')}
+              >
+                统计
               </button>
               <button
                 type="button"
@@ -1144,12 +1154,12 @@ function AgentChat() {
               ) : null}
               <button
                 type="button"
-                className={`agent-dev-icon${panel === 'rec' ? ' active' : ''}`}
-                title="推荐统计"
+                className={`agent-dev-icon${mode === 'rec' ? ' active' : ''}`}
+                title="推荐记录与统计"
                 onClick={() => {
                   setChatsOpen(false);
                   setMenuOpen(false);
-                  setPanel('rec');
+                  switchMode('rec');
                 }}
               >
                 <StatsIcon />
@@ -1338,6 +1348,8 @@ function AgentChat() {
             )}
           </footer>
             </>
+          ) : mode === 'rec' ? (
+            <RecRecordsPane />
           ) : mode === 'lake' ? (
             posterId ? (
               <PosterPage id={posterId} onBack={() => setPosterId('')} />
@@ -1376,8 +1388,6 @@ function AgentChat() {
               <MemoryPanel onClose={() => setPanel(null)} />
             ) : panel === 'trace' ? (
               <TracePanel onClose={() => setPanel(null)} />
-            ) : panel === 'rec' ? (
-              <RecPanel onClose={() => setPanel(null)} />
             ) : (
               <ToolsPanel onClose={() => setPanel(null)} />
             )}
@@ -2322,10 +2332,10 @@ function KnowledgePane() {
   );
 }
 
-/// Recommendation statistics: each group the Agent recommended, which items
-/// were opened, how long they were watched, and the LLM taste summary used by
-/// later recommendations.
-function RecPanel({ onClose }: { onClose: () => void }) {
+/// 养鱼 › 统计: recommendation records one by one, plus the exact statistics
+/// sent to the LLM and its raw reply so the owner can audit what is tracked
+/// and how analyze_taste reads it.
+function RecRecordsPane() {
   const { toast, show } = useToast();
   const [data, setData] = useState<RecListResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2362,9 +2372,13 @@ function RecPanel({ onClose }: { onClose: () => void }) {
     if (analyzing || loading || !data?.groups?.length) return;
     setAnalyzing(true);
     try {
-      const result = await call<{ taste: RecTaste }>('fish.rec.analyze');
-      setData((current) => (current ? { ...current, taste: result.taste } : current));
-      show('口味偏好已更新');
+      const result = await call<{ taste: RecTaste; run?: RecAnalysisRun | null }>('fish.rec.analyze');
+      setData((current) =>
+        current
+          ? { ...current, taste: result.taste, run: result.run || current.run || null }
+          : current,
+      );
+      show('AI 口味分析已更新');
       await load(true);
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
@@ -2375,6 +2389,7 @@ function RecPanel({ onClose }: { onClose: () => void }) {
 
   const summary = data?.summary;
   const taste = data?.taste || null;
+  const run = data?.run || null;
   const groups = data?.groups || [];
   const likes = Array.isArray(taste?.likes) ? taste?.likes || [] : [];
   const dislikes = Array.isArray(taste?.dislikes) ? taste?.dislikes || [] : [];
@@ -2395,99 +2410,175 @@ function RecPanel({ onClose }: { onClose: () => void }) {
   ]
     .filter(Boolean)
     .join(' · ');
+  const runMeta = run
+    ? [
+        run.model || '',
+        run.groups_analyzed ? `${run.groups_analyzed} 组` : '',
+        run.elapsed_ms ? `${(Number(run.elapsed_ms) / 1000).toFixed(1)}s` : '',
+        run.tokens_in || run.tokens_out
+          ? `输入 ${formatCount(run.tokens_in || 0)} / 输出 ${formatCount(run.tokens_out || 0)} tok`
+          : '',
+        run.created_at
+          ? new Date(Number(run.created_at) * 1000).toLocaleString('zh-CN', {
+              month: 'numeric',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            })
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
 
   return (
-    <PanelFrame title="推荐统计" onClose={onClose}>
-      <div className="rec-panel">
-        {error ? <div className="agent-lake-error">{error}</div> : null}
-        <div className="rec-summary">
-          <div className="rec-stat">
-            <span>推荐</span>
-            <b>{summary?.items ?? 0}</b>
-            <em>{summary?.groups ?? 0} 组</em>
-          </div>
-          <div className="rec-stat">
-            <span>已点开</span>
-            <b>{summary?.opened ?? 0}</b>
-            <em>点开率 {Math.round(Number(summary?.open_rate || 0) * 100)}%</em>
-          </div>
-          <div className="rec-stat">
-            <span>观看时长</span>
-            <b>{watchedSeconds > 0 ? formatDuration(watchedSeconds) : '0:00'}</b>
-            <em>已点开视频的观看位置</em>
-          </div>
+    <main className="rec-page">
+      <section className="agent-lake-head">
+        <div>
+          <h2>推荐记录</h2>
+          <p>
+            逐条显示 Agent 推荐了什么、你点开了哪些、看了多久；点「调用 analyze_taste」直接让 AI 根据这些记录分析你的口味。
+          </p>
         </div>
+        <span className="agent-lake-count">
+          {loading && !data ? '读取中…' : `${groups.length} 组`}
+        </span>
+      </section>
 
-        <section className="rec-taste">
-          <div className="rec-taste-head">
-            <span>分析出的口味</span>
-            <button
-              type="button"
-              className="rec-analyze"
-              disabled={analyzing || loading || !groups.length}
-              onClick={() => void analyze()}
-            >
-              {analyzing ? '分析中…' : hasTaste ? '重新分析' : '分析偏好'}
-            </button>
-          </div>
-          {hasTaste ? (
-            <>
-              {taste?.summary ? <p className="rec-taste-summary">{taste.summary}</p> : null}
-              {likes.length ? (
-                <div className="rec-taste-row">
-                  <span>多推</span>
-                  <div>
-                    {likes.map((tag) => (
-                      <span className="rec-tag like" key={tag}>
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-              {dislikes.length ? (
-                <div className="rec-taste-row">
-                  <span>少推</span>
-                  <div>
-                    {dislikes.map((tag) => (
-                      <span className="rec-tag dislike" key={tag}>
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-              {patterns.length ? (
-                <div className="rec-taste-row">
-                  <span>观察</span>
-                  <div>
-                    {patterns.map((tag) => (
-                      <span className="rec-tag" key={tag}>
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-              {tasteMeta ? <div className="rec-taste-meta">{tasteMeta}</div> : null}
-            </>
-          ) : (
-            <p className="rec-taste-empty">
-              {groups.length
-                ? '还没有分析过。积累一些点开和观看记录后，点「分析偏好」让模型总结你喜欢什么，之后的推荐会参考它。'
-                : '还没有推荐记录。在对话里让 Agent 推荐一组视频后，这里会记录每组推荐、被点开的视频和观看时长。'}
-            </p>
-          )}
-        </section>
+      {error ? <div className="agent-lake-error">{error}</div> : null}
 
-        <section className="rec-groups">
-          <div className="rec-groups-head">
-            <span>推荐记录</span>
-            <span>{loading && !data ? '读取中…' : `${groups.length} 组`}</span>
+      <div className="rec-summary">
+        <div className="rec-stat">
+          <span>推荐组</span>
+          <b>{summary?.groups ?? 0}</b>
+          <em>每次推荐一组</em>
+        </div>
+        <div className="rec-stat">
+          <span>推荐视频</span>
+          <b>{summary?.items ?? 0}</b>
+          <em>所有组累计</em>
+        </div>
+        <div className="rec-stat">
+          <span>已点开</span>
+          <b>{summary?.opened ?? 0}</b>
+          <em>点开率 {Math.round(Number(summary?.open_rate || 0) * 100)}%</em>
+        </div>
+        <div className="rec-stat">
+          <span>观看时长</span>
+          <b>{watchedSeconds > 0 ? formatDuration(watchedSeconds) : '0:00'}</b>
+          <em>按观看位置累计</em>
+        </div>
+      </div>
+
+      <details className="rec-legend">
+        <summary>这里统计了什么？</summary>
+        <ul>
+          <li>每组推荐：时间、来源、推荐顺序，以及每个视频的标题 / UP / 时长 / 标签 / 推荐理由快照。</li>
+          <li>点开：你点击推荐视频的时间（opened_at）；没有点开的项显示「未点开」。</li>
+          <li>观看：该视频点开之后的观看位置和进度（watched_ms / progress），只读取播放器的本地观看记录，不控制播放器。</li>
+          <li>AI 分析：把最近最多 40 组上述记录交给模型，总结多推 / 少推方向和观察到的模式；结果会注入之后的对话推荐。</li>
+        </ul>
+      </details>
+
+      <section className="rec-taste rec-ai">
+        <div className="rec-taste-head">
+          <span className="rec-ai-title">
+            AI 如何分析 <code>analyze_taste</code>
+          </span>
+          <button
+            type="button"
+            className="rec-analyze"
+            disabled={analyzing || loading || !groups.length}
+            onClick={() => void analyze()}
+          >
+            {analyzing ? '分析中…' : hasTaste ? '重新调用 analyze_taste' : '调用 analyze_taste 分析'}
+          </button>
+        </div>
+        {analyzing ? (
+          <p className="rec-taste-empty">
+            正在把最近 {groups.length} 组推荐记录发给模型分析…
+          </p>
+        ) : null}
+        {hasTaste ? (
+          <>
+            {taste?.summary ? <p className="rec-taste-summary">{taste.summary}</p> : null}
+            {likes.length ? (
+              <div className="rec-taste-row">
+                <span>多推</span>
+                <div>
+                  {likes.map((tag) => (
+                    <span className="rec-tag like" key={tag}>
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {dislikes.length ? (
+              <div className="rec-taste-row">
+                <span>少推</span>
+                <div>
+                  {dislikes.map((tag) => (
+                    <span className="rec-tag dislike" key={tag}>
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {patterns.length ? (
+              <div className="rec-taste-row">
+                <span>观察</span>
+                <div>
+                  {patterns.map((tag) => (
+                    <span className="rec-tag" key={tag}>
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {tasteMeta ? <div className="rec-taste-meta">{tasteMeta}</div> : null}
+          </>
+        ) : !analyzing ? (
+          <p className="rec-taste-empty">
+            {groups.length
+              ? '还没有分析过。点上面的按钮直接调用 analyze_taste，让模型查看这些记录并总结你喜欢什么。'
+              : '还没有推荐记录。在对话里让 Agent 推荐一组视频后，这里会逐条记录每组推荐、被点开的视频和观看时长。'}
+          </p>
+        ) : null}
+        {run ? (
+          <div className="rec-run">
+            {runMeta ? <div className="rec-run-meta">{runMeta}</div> : null}
+            <details className="rec-run-fold" open>
+              <summary>AI 收到的统计输入</summary>
+              <pre className="rec-run-pre">{run.input || ''}</pre>
+            </details>
+            <details className="rec-run-fold">
+              <summary>AI 原始回答</summary>
+              <pre className="rec-run-pre">{run.raw || ''}</pre>
+            </details>
+            {run.system ? (
+              <details className="rec-run-fold">
+                <summary>系统提示词</summary>
+                <pre className="rec-run-pre">{run.system}</pre>
+              </details>
+            ) : null}
           </div>
-          {groups.length ? (
-            groups.map((group) => (
-              <div className="rec-group-line" key={group.id}>
+        ) : null}
+      </section>
+
+      <section className="rec-groups">
+        <div className="rec-groups-head">
+          <span>逐条记录</span>
+          <span>{loading && !data ? '读取中…' : `${groups.length} 组`}</span>
+        </div>
+        {groups.length ? (
+          groups.map((group) => {
+            const seconds = Math.floor(Number(group.watched_ms || 0) / 1000);
+            return (
+              <article className="rec-record" key={group.id}>
                 <div className="rec-group-meta">
                   <span>
                     {new Date(Number(group.created_at || 0) * 1000).toLocaleString('zh-CN', {
@@ -2496,30 +2587,35 @@ function RecPanel({ onClose }: { onClose: () => void }) {
                       hour: '2-digit',
                       minute: '2-digit',
                       hour12: false,
-                    })}
+                    })}{' '}
+                    · {group.label || (group.source === 'chat' ? '对话推荐' : group.source)}
                   </span>
-                  <span>{group.source === 'chat' ? '对话' : group.source}</span>
+                  <span>
+                    统计：推荐 {group.item_count} · 点开 {group.opened_count} · 观看{' '}
+                    {seconds > 0 ? formatDuration(seconds) : '0:00'}
+                  </span>
                 </div>
                 <RecGroupCard
                   groupId={group.id}
                   initial={group}
                   polling={false}
+                  idleLabel="未点开"
                   onChanged={() => void load(true)}
                 />
-              </div>
-            ))
-          ) : loading && !data ? (
-            <div className="rec-groups-loading">读取中…</div>
-          ) : (
-            <div className="agent-lake-empty">
-              <p>还没有推荐记录。</p>
-              <p>让 Agent 推荐视频后，它会在这里记录每组推荐和点开情况。</p>
-            </div>
-          )}
-        </section>
-      </div>
+              </article>
+            );
+          })
+        ) : loading && !data ? (
+          <div className="rec-groups-loading">读取中…</div>
+        ) : (
+          <div className="agent-lake-empty">
+            <p>还没有推荐记录。</p>
+            <p>让 Agent 推荐视频后，它会在这里逐条记录每组推荐和点开情况。</p>
+          </div>
+        )}
+      </section>
       {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
-    </PanelFrame>
+    </main>
   );
 }
 

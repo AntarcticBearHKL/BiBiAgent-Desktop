@@ -18,11 +18,13 @@ export function RecGroupCard({
   groupId,
   initial,
   polling = false,
+  idleLabel = '点击观看',
   onChanged,
 }: {
   groupId: number;
   initial?: RecGroup | null;
   polling?: boolean;
+  idleLabel?: string;
   onChanged?: () => void;
 }) {
   const [group, setGroup] = useState<RecGroup | null>(initial || null);
@@ -163,7 +165,7 @@ export function RecGroupCard({
                     )}
                   </>
                 ) : (
-                  <span className="rec-open-hint">点击观看</span>
+                  <span className="rec-open-hint">{idleLabel}</span>
                 )}
               </span>
             </button>
