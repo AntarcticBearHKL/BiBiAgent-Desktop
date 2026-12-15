@@ -1,6 +1,6 @@
 ﻿# O11A1 实现状态
 
-更新：2026-12-15
+更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
 > 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.192\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
@@ -150,6 +150,10 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.193 画报恢复完整文字内容**：
+  - `make_poster` schema 与系统提示恢复 `text` 正文块以及 `content_type`、`title`、`value_note`、`take`、`tags`、`takeaways`、`actionables`、`appreciation`、`next_question`、`next_options` 字段，要求至少 1 个正文 text 块（200–800 字，可分多段）并保留至少 1 张图 + 1 段短视频及 2–3 道旁敲侧击选择题；`blocks` 上限恢复为 12（clip 最多 5 段、image 最多 6 张）。
+  - `ensure_poster_visuals` 不再丢弃 text 块；模型漏写正文时自动用 `take` / `summary` / `takeaways` / 视频简介补出正文块，并只为缺失的视觉块补 clip / image；`poster.rs` 恢复正文 4000 字、summary 600 字、clip 说明 800 字、图注 400 字与「画报标题 → 视频标题 + 画报」标题规则。
+  - 画报页面恢复类型 / 作者日期 / 媒体计数、value_note、summary、take 引用、tags、关键收获、直接可用、欣赏提示、text 小标题、图片标题与图注、片段标题与说明，以及末尾「下一条推荐」卡片；评价卡与旁敲侧击选择题保留。
 - **0.9.192 Agent 对话只显示耗时，不再显示时间点**：
   - 移除用户消息、思考、Agent 回复、工具调用、工具调用结果、错误块的时钟时间（`HH:MM:SS` / 跨天日期）显示；保留各块完成后的耗时（ms / s）以及 token / bytes 信息。
   - 后端 `AgentStepView.at` 仍保留用于排序与兼容旧历史，不在界面展示。

@@ -7969,9 +7969,9 @@ impl FishEngine {
         Ok(plain_tool_outcome(made, format!("新建文件夹 {path}")))
     }
 
-    /// A poster must show moving pictures, not just paragraphs. The model is
-    /// asked for one image and one clip, but if it ignores the schema this
-    /// fills the missing pieces from the video's own timeline.
+    /// A poster must be a readable article with text, not just pictures. Keep
+    /// every text block, cap clips/images, and fill in any missing text body
+    /// or visual from the draft / video timeline.
     fn ensure_poster_visuals(
         draft: &mut poster::PosterDraft,
         opened: Option<&OpenedVideo>,
@@ -7983,19 +7983,60 @@ impl FishEngine {
         let mut images = 0usize;
         for block in draft.blocks.drain(..) {
             match block {
-                poster::PosterBlockDraft::Text { .. } => {}
+                text @ poster::PosterBlockDraft::Text { .. } => kept.push(text),
                 clip @ poster::PosterBlockDraft::Clip { .. } => {
-                    if clips < poster::MAX_CLIPS && kept.len() < poster::MAX_BLOCKS {
+                    if clips < poster::MAX_CLIPS {
                         clips += 1;
                         kept.push(clip);
                     }
                 }
                 image @ poster::PosterBlockDraft::Image { .. } => {
-                    if images < poster::MAX_IMAGES && kept.len() < poster::MAX_BLOCKS {
+                    if images < poster::MAX_IMAGES {
                         images += 1;
                         kept.push(image);
                     }
                 }
+            }
+        }
+        let has_text = kept.iter().any(|block| {
+            matches!(block, poster::PosterBlockDraft::Text { text, .. } if !text.trim().is_empty())
+        });
+        if !has_text {
+            let mut parts = Vec::new();
+            if !draft.take.trim().is_empty() {
+                parts.push(draft.take.trim().to_string());
+            }
+            if !draft.summary.trim().is_empty() {
+                parts.push(draft.summary.trim().to_string());
+            }
+            if !draft.takeaways.is_empty() {
+                let bullets = draft
+                    .takeaways
+                    .iter()
+                    .map(|item| item.trim())
+                    .filter(|item| !item.is_empty())
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !bullets.is_empty() {
+                    parts.push(bullets);
+                }
+            }
+            if parts.is_empty() {
+                if let Some(opened) = opened {
+                    let desc = opened.desc.trim();
+                    if !desc.is_empty() {
+                        parts.push(desc.to_string());
+                    } else {
+                        parts.push(format!("《{}》的图文画报。", opened.title.trim()));
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                kept.push(poster::PosterBlockDraft::Text {
+                    title: String::new(),
+                    text: parts.join("\n\n"),
+                });
             }
         }
         draft.blocks = kept;
@@ -8007,11 +8048,33 @@ impl FishEngine {
             .blocks
             .iter()
             .any(|block| matches!(block, poster::PosterBlockDraft::Image { .. }));
+        let mut add_clip = !has_clip && duration >= 2.0;
+        let mut add_image = !has_image;
+        while draft.blocks.len()
+            + usize::from(add_clip)
+            + usize::from(add_image)
+            > poster::MAX_BLOCKS
+        {
+            let Some(position) = draft
+                .blocks
+                .iter()
+                .rposition(|block| matches!(block, poster::PosterBlockDraft::Text { .. }))
+            else {
+                break;
+            };
+            draft.blocks.remove(position);
+        }
+        if draft.blocks.len() + usize::from(add_clip) + usize::from(add_image)
+            > poster::MAX_BLOCKS
+        {
+            add_clip = false;
+            add_image = false;
+        }
         let mut clip_range = draft.blocks.iter().find_map(|block| match block {
             poster::PosterBlockDraft::Clip { start_s, end_s, .. } => Some((*start_s, *end_s)),
             _ => None,
         });
-        if !has_clip && duration >= 2.0 {
+        if add_clip {
             let preferred = opened
                 .and_then(|opened| {
                     let low = duration * 0.18;
@@ -8029,17 +8092,17 @@ impl FishEngine {
                 .unwrap_or(duration * 0.28);
             let start = preferred.clamp(0.0, (duration - 1.0).max(0.0));
             let end = (start + 6.0).min(duration);
-            if end - start >= 1.0 && draft.blocks.len() < poster::MAX_BLOCKS {
+            if end - start >= 1.0 {
                 clip_range = Some((start, end));
                 draft.blocks.push(poster::PosterBlockDraft::Clip {
                     start_s: start,
                     end_s: end,
                     title: "关键片段".to_string(),
-                    text: String::new(),
+                    text: "画面演示".to_string(),
                 });
             }
         }
-        if !has_image && draft.blocks.len() < poster::MAX_BLOCKS {
+        if add_image {
             let mut at = (duration * 0.62).clamp(0.0, (duration - 0.1).max(0.0));
             if let Some((start, end)) = clip_range {
                 if at >= start && at <= end {
@@ -8051,7 +8114,7 @@ impl FishEngine {
             }
             draft.blocks.push(poster::PosterBlockDraft::Image {
                 at_s: at,
-                title: String::new(),
+                title: "关键画面".to_string(),
                 caption: String::new(),
             });
         }
@@ -17895,10 +17958,15 @@ mod tests {
             ..poster::PosterDraft::default()
         };
         FishEngine::ensure_poster_visuals(&mut draft, Some(&opened), 120);
-        assert!(draft
-            .blocks
-            .iter()
-            .all(|block| !matches!(block, poster::PosterBlockDraft::Text { .. })));
+        assert_eq!(
+            draft
+                .blocks
+                .iter()
+                .filter(|block| matches!(block, poster::PosterBlockDraft::Text { .. }))
+                .count(),
+            1,
+            "text blocks must be preserved"
+        );
         assert_eq!(
             draft
                 .blocks
@@ -17915,6 +17983,7 @@ mod tests {
                 .count(),
             1
         );
+        assert_eq!(draft.blocks.len(), 3);
     }
 
 }

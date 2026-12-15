@@ -574,26 +574,76 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "make_poster",
-                "description": "只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 必须同时有至少 1 张图和 1 段短视频（共 1–3 个，不要 text 块）。再用 probe_questions 写 2–3 道旁敲侧击选择题，用来判断用户喜欢看什么、供之后推荐；每题 2–4 个选项，全部是选择，不要让用户输入文字。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。省略 bvid 时用当前打开的视频。",
+                "description": "把视频整理成一篇可读的图文画报：先判断 content_type，再按类型提炼。知识/菜谱/游戏要给出 takeaways 和 actionables（菜谱写食材、用量、步骤、火候；游戏写出装、连招、思路）；故事/生活/资讯按人物冲突、体验、事实时间线组织；performance（舞蹈/音乐/纯欣赏）只写 appreciation，不要强行总结知识。summary、take、text 要有自己的判断和情绪，用第一人称讲人话。必须写真正的正文：blocks 里至少 1 个 text 块写出这一段的观点与依据，同时至少 1 张图和 1 段短视频，不要只放图；text 正文要写完整（可分多段、200–800 字），不要只写一句。绝对不要写「第几分几秒」「4:42」「视频里说」这类时间戳和复述；start_s/end_s 只给后台剪片用，不能出现在任何可见文字里。blocks 按论点/体验排列，不按视频时间线。末尾写 next_question/next_options，并写 2–3 道旁敲侧击选择题（probe_questions），每题 2–4 个选项，全部是选择，用来判断用户喜欢看什么、供之后推荐；不要问视频内容细节，不要让用户输入文字。省略 bvid 时用当前打开的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频" },
-                        "title": { "type": "string", "description": "视频原标题；不要改写，省略时后台用视频标题" },
-                        "summary": { "type": "string", "description": "一句总评，不超过 20 字；像看完视频后给朋友的一句结论，不要背景、分点、时间戳" },
+                        "content_type": {
+                            "type": "string",
+                            "enum": ["knowledge", "recipe", "game", "story", "lifestyle", "performance", "news", "other"],
+                            "description": "先判断视频的主要价值类型：知识解释 / 菜谱 / 游戏教程 / 故事 / 生活体验 / 表演欣赏 / 资讯观点 / 其他。混合型选主导类型。"
+                        },
+                        "title": { "type": "string", "description": "画报标题，省略时用视频标题 + 画报" },
+                        "summary": { "type": "string", "description": "一句话结论/价值：看完这份画报能得到什么；不要写成视频剧情梗概，不要出现时间戳" },
+                        "value_note": { "type": "string", "description": "一句话说明这份画报的用途，例如「可以直接照做的菜谱」「10 分钟看懂一个行业」「纯欣赏，不用做知识总结」" },
+                        "take": { "type": "string", "description": "你看完后的第一人称判断/情绪，一句话，有立场，例如「这期最值钱的是它把账算明白了，但结论我还是不完全买账」。不要中立摘要。" },
                         "cover_s": { "type": "number", "minimum": 0, "description": "封面取帧时间（秒），默认 1" },
-                        "blocks": {
+                        "tags": { "type": "array", "items": { "type": "string" }, "description": "最多 8 个短标签" },
+                        "takeaways": {
                             "type": "array",
-                            "minItems": 1,
+                            "maxItems": 6,
+                            "items": { "type": "string" },
+                            "description": "3–6 条最重要的结论/结果/数字；recipe/game/knowledge 尽量给，performance 可空。每条一句，不要写「视频讲了」。"
+                        },
+                        "actionables": {
+                            "type": "array",
                             "maxItems": 3,
-                            "description": "1–3 个关键片段或图，必须至少 1 张图和 1 段短视频；不要再加 text 块。不要小标题、不要图注、不要时间戳。",
+                            "description": "可直接使用的内容：菜谱（食材/用量/步骤/火候）、游戏教程（出装/连招/时间点/思路）、操作清单。没有就留空。",
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "type": { "type": "string", "enum": ["clip", "image"] },
-                                    "start_s": { "type": "number", "minimum": 0, "description": "clip 开始时间（秒），只给后台剪片用" },
-                                    "end_s": { "type": "number", "minimum": 1, "description": "clip 结束时间（秒），只给后台剪片用" },
-                                    "at_s": { "type": "number", "minimum": 0, "description": "image 取帧时间（秒）" }
+                                    "title": { "type": "string", "description": "例如「菜谱」「游戏思路」「操作清单」" },
+                                    "note": { "type": "string", "description": "适用条件、关键提醒或失败点" },
+                                    "items": {
+                                        "type": "array",
+                                        "maxItems": 12,
+                                        "items": { "type": "string" },
+                                        "description": "食材/步骤/连招/出装/清单，每条一句"
+                                    }
+                                },
+                                "required": ["title"]
+                            }
+                        },
+                        "appreciation": {
+                            "type": "string",
+                            "description": "纯欣赏类（舞蹈/音乐/舞台/运动）专用：3–5 句说明风格、氛围、看点、适合谁看。不要强行提取知识；其他类型留空。"
+                        },
+                        "next_question": {
+                            "type": "string",
+                            "description": "画报末尾唯一的推荐问题，只问下一条视频方向，例如「下一条给你推什么？」；不要问延展阅读。"
+                        },
+                        "next_options": {
+                            "type": "array",
+                            "maxItems": 4,
+                            "items": { "type": "string" },
+                            "description": "2–4 个具体选项，例如「同主题深挖」「相邻主题」「换个领域」。"
+                        },
+                        "blocks": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 12,
+                            "description": "按论点/体验排列，不要按视频时间线。至少 1 个 text 正文块（写清楚观点、依据和结论，200–800 字，可分多段）、至少 1 张 image、至少 1 段 clip；其余用 text/clip/image 组织全文（clip 1–20 秒、最多 5 段；image 最多 6 张）。所有可见文字（title/text/caption）都不能写时间戳、几分几秒或「视频里说」。",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "type": { "type": "string", "enum": ["text", "clip", "image"] },
+                                    "title": { "type": "string", "description": "这一段的小标题" },
+                                    "text": { "type": "string", "description": "text 块填总结正文；clip 块填为什么看这一段" },
+                                    "start_s": { "type": "number", "minimum": 0, "description": "clip 开始时间（秒），只给后台剪片用，不要写进文字" },
+                                    "end_s": { "type": "number", "minimum": 1, "description": "clip 结束时间（秒），只给后台剪片用，不要写进文字" },
+                                    "at_s": { "type": "number", "minimum": 0, "description": "image 取帧时间（秒）" },
+                                    "caption": { "type": "string", "description": "image 的图注" }
                                 },
                                 "required": ["type"]
                             }
@@ -618,7 +668,7 @@ fn extra_chat_tools() -> serde_json::Value {
                             }
                         }
                     },
-                    "required": ["summary", "blocks", "probe_questions"]
+                    "required": ["content_type", "summary", "blocks", "probe_questions"]
                 }
             }
         },
@@ -1232,7 +1282,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 用户问「我最近喜欢看什么 / 分析我的口味」时，用 analyze_taste 分析首页视频流加载与点击记录；结果只是基于少量点击的初步假设，必须说明样本范围和不确定性，不要对用户下绝对偏好结论，禁止说「你绝对 / 从不 / 只喜欢 / 讨厌…」。\n\
 - 用户问「我最近看了哪些视频 / 各看了多久 / 观看统计」时，用 watch_stats 查询最近点开过的首页视频及观看时长、进度。\n\
-- 画报：用 make_poster。只做极简看图报告：summary 一句话、不超过 20 字，像看完视频后给朋友的一句结论；blocks 必须同时有至少 1 张图和 1 段短视频（共 1–3 个，不要再加 text 块）。另外必须写 2–3 道旁敲侧击选择题（probe_questions），每题 2–4 个选项，全部是选择，用来判断用户喜欢看什么、供之后推荐；不要问视频内容细节，不要让用户输入文字。不要写 takeaways、actionables、appreciation、tags、value_note、take、next_question；不要小标题、分点、表格、时间戳、客套话。title 用视频原标题，不要改写。start_s/end_s 只给后台剪片，不能进任何可见文字。\n\
+- 画报：用 make_poster。你是刚看完视频的人在给朋友写一份图文画报，要有判断和情绪，不写中立审核报告，也不要只放图：必须写真正的文字正文（blocks 里至少有 1 个 text 块，200–800 字，写清观点与依据，可分多段），同时包含至少 1 张图和 1 段短视频（共不超过 12 块）。先判断 content_type：知识/菜谱/游戏要提炼 takeaways 与 actionables（菜谱写食材、用量、步骤、火候；游戏写出装、连招、思路）；故事/生活/资讯按人物冲突、体验、事实时间线组织；舞蹈/音乐/纯欣赏只写 appreciation（风格、氛围、看点、适合谁），不要强行总结知识。summary、take、text 要讲人话、有立场；文本块用 title 小标题 + text 正文，clip 用 title/text 说明为什么看这段，image 用 title/caption 说明画面是什么。绝对不要写「第几分几秒」「4:42」「视频里说」这类时间戳和复述；start_s/end_s 只给后台剪片，不能进任何可见文字。末尾写 next_question/next_options，并写 2–3 道旁敲侧击选择题（probe_questions），每题 2–4 个选项，全部是选择，用来判断用户喜欢看什么、供之后推荐；不要问视频内容细节，不要让用户输入文字。\n\
 - 用户要「每 10 秒关键词 / 关键字 / 记忆标签 / 匹配标签」时，用 video_keywords；interval_s 默认 10，直接把它返回的 JSON 给用户，不要改写，也不要再总结成表格。如果用户给了关注点（例如「有什么」「是什么」「适合谁」），原样放进 focus 数组，返回会按关注点分组。\n\
 - 没有官方字幕时，video_keywords 会自动抽帧让 DeepSeek 直接看画面；需要每段文字时传 include_text=true。不要拿弹幕或评论当字幕。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
@@ -1684,6 +1734,52 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn make_poster_schema_keeps_article_text_fields() {
+        let schema = chat_tool_definitions();
+        let poster = schema
+            .as_array()
+            .and_then(|items| {
+                items.iter().find(|tool| {
+                    tool.pointer("/function/name").and_then(|value| value.as_str())
+                        == Some("make_poster")
+                })
+            })
+            .cloned()
+            .expect("make_poster schema");
+        let params = &poster["function"]["parameters"];
+        let block_types = &params["properties"]["blocks"]["items"]["properties"]["type"]["enum"];
+        assert!(block_types
+            .as_array()
+            .map(|items| items.iter().any(|item| item.as_str() == Some("text")))
+            .unwrap_or(false));
+        for field in [
+            "content_type",
+            "title",
+            "summary",
+            "value_note",
+            "take",
+            "tags",
+            "takeaways",
+            "actionables",
+            "appreciation",
+            "next_question",
+            "next_options",
+            "probe_questions",
+        ] {
+            assert!(
+                params["properties"].get(field).is_some(),
+                "make_poster schema lost {field}"
+            );
+        }
+        assert_eq!(params["properties"]["blocks"]["maxItems"], 12);
+        let required = params["required"].as_array().expect("required fields");
+        assert!(required.iter().any(|item| item.as_str() == Some("blocks")));
+        assert!(required
+            .iter()
+            .any(|item| item.as_str() == Some("probe_questions")));
     }
 
     #[test]

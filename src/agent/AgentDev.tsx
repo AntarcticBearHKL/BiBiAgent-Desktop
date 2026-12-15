@@ -1620,6 +1620,10 @@ function PosterClip({ block }: { block: PosterBlock }) {
           </button>
         )}
       </div>
+      <figcaption>
+        {block.title ? <h3>{block.title}</h3> : null}
+        {block.text ? <PosterText text={block.text} /> : null}
+      </figcaption>
     </figure>
   );
 }
@@ -1629,7 +1633,13 @@ function PosterImage({ block }: { block: PosterBlock }) {
   if (!media) return null;
   return (
     <figure className="agent-poster-image">
-      <img src={media} alt="" loading="lazy" />
+      <img src={media} alt={block.caption || block.title || '关键画面'} loading="lazy" />
+      {block.title || block.caption ? (
+        <figcaption>
+          {block.title ? <strong>{block.title}</strong> : null}
+          {block.caption ? <span>{block.caption}</span> : null}
+        </figcaption>
+      ) : null}
     </figure>
   );
 }
@@ -1962,6 +1972,15 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
   }, [id]);
 
   const blocks = Array.isArray(poster?.blocks) ? poster.blocks : [];
+  const clips = blocks.filter((block) => block.type === 'clip').length;
+  const images = blocks.filter((block) => block.type === 'image').length;
+  const takeaways = Array.isArray(poster?.takeaways)
+    ? poster.takeaways.map((item) => String(item || '').trim()).filter(Boolean)
+    : [];
+  const actionables = Array.isArray(poster?.actionables)
+    ? poster.actionables.filter((item) => item && (item.title || item.note || item.items?.length))
+    : [];
+  const appreciation = String(poster?.appreciation || '').trim();
 
   return (
     <main className="agent-poster">
@@ -1982,14 +2001,76 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
         <div className="agent-lake-error">{error}</div>
       ) : poster ? (
         <>
-          <article className="agent-poster-sheet agent-poster-sheet-plain">
+          <article className="agent-poster-sheet">
             {poster.cover ? (
               <img className="agent-poster-hero" src={posterMediaUrl(poster.cover)} alt="" />
-            ) : null}
+            ) : (
+              <div className="agent-poster-hero agent-poster-hero-empty" />
+            )}
             <header className="agent-poster-head">
+              <div className="agent-poster-type-row">
+                <span className="agent-poster-kicker">赛博画报</span>
+                <span className="agent-poster-type">{contentLabel(poster.content_type)}</span>
+              </div>
               <h1>{poster.title || '未命名画报'}</h1>
+              <p className="agent-poster-byline">
+                {[
+                  poster.author,
+                  posterDate(Number(poster.created_at || 0)),
+                  clips ? `${clips} 段视频` : '',
+                  images ? `${images} 张图` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+              {poster.value_note ? <p className="agent-poster-value-note">{poster.value_note}</p> : null}
               {poster.summary ? <p className="agent-poster-summary">{poster.summary}</p> : null}
+              {poster.take ? <blockquote className="agent-poster-take">{poster.take}</blockquote> : null}
+              {poster.tags?.length ? (
+                <div className="agent-poster-tags">
+                  {poster.tags.map((tag, index) => (
+                    <span key={`${tag}-${index}`}>{tag}</span>
+                  ))}
+                </div>
+              ) : null}
             </header>
+
+            {takeaways.length ? (
+              <section className="agent-poster-takeaways">
+                <span className="agent-poster-kicker">关键收获</span>
+                <ul>
+                  {takeaways.map((item, index) => (
+                    <li key={`takeaway-${index}`}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {actionables.length ? (
+              <section className="agent-poster-actionables">
+                <span className="agent-poster-kicker">直接可用</span>
+                {actionables.map((action, index) => (
+                  <div className="agent-poster-actionable" key={`actionable-${index}`}>
+                    <h3>{action.title || '操作清单'}</h3>
+                    {action.note ? <p>{action.note}</p> : null}
+                    {action.items?.length ? (
+                      <ol>
+                        {action.items.map((item, itemIndex) => (
+                          <li key={`actionable-${index}-${itemIndex}`}>{item}</li>
+                        ))}
+                      </ol>
+                    ) : null}
+                  </div>
+                ))}
+              </section>
+            ) : null}
+
+            {appreciation ? (
+              <section className="agent-poster-appreciation">
+                <span className="agent-poster-kicker">欣赏提示</span>
+                <p>{appreciation}</p>
+              </section>
+            ) : null}
 
             <div className="agent-poster-body">
               {blocks.map((block, index) => {
@@ -2001,6 +2082,7 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
                 }
                 return (
                   <section className="agent-poster-text" key={`block-${index}`}>
+                    {block.title ? <h2>{block.title}</h2> : null}
                     <PosterText text={block.text} />
                   </section>
                 );
@@ -2012,6 +2094,12 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
               poster={poster}
               onSaved={(feedback) =>
                 setPoster((current) => (current ? { ...current, feedback } : current))
+              }
+            />
+            <PosterNextQuestion
+              poster={poster}
+              onChosen={(choice) =>
+                setPoster((current) => (current ? { ...current, next_choice: choice } : current))
               }
             />
             <PosterProbeCard
@@ -2153,8 +2241,10 @@ function LakePane({ onOpen, status }: { onOpen: (id: string) => void; status?: P
                       {poster.image_count ? ` · ${poster.image_count} 张图` : ''}
                     </span>
                     <strong>{poster.title || '未命名画报'}</strong>
-                    {poster.summary ? (
-                      <span className="agent-poster-card-summary">{poster.summary}</span>
+                    {poster.value_note || poster.summary ? (
+                      <span className="agent-poster-card-summary">
+                        {poster.value_note || poster.summary}
+                      </span>
                     ) : null}
                     <span className="agent-poster-card-meta">
                       {[poster.author, posterDate(Number(poster.created_at || 0))].filter(Boolean).join(' · ')}

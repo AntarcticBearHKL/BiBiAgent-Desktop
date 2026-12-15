@@ -22,9 +22,9 @@ use crate::fish::runtime;
 use crate::fishwatch::proc;
 
 const POSTER_FILE: &str = "poster.json";
-pub(crate) const MAX_BLOCKS: usize = 3;
-pub(crate) const MAX_CLIPS: usize = 2;
-pub(crate) const MAX_IMAGES: usize = 2;
+pub(crate) const MAX_BLOCKS: usize = 12;
+pub(crate) const MAX_CLIPS: usize = 5;
+pub(crate) const MAX_IMAGES: usize = 6;
 const MAX_CLIP_S: f64 = 20.0;
 const MIN_CLIP_S: f64 = 1.0;
 
@@ -759,14 +759,12 @@ fn build(
         }
     }
 
-    let title = if meta.title.trim().is_empty() {
-        if draft.title.trim().is_empty() {
-            "未命名画报".to_string()
-        } else {
-            draft.title.trim().to_string()
-        }
+    let title = if !draft.title.trim().is_empty() {
+        draft.title.trim().to_string()
+    } else if !meta.title.trim().is_empty() {
+        format!("{} · 画报", meta.title.trim())
     } else {
-        meta.title.trim().to_string()
+        "未命名画报".to_string()
     };
     let poster = Poster {
         id: id.to_string(),
@@ -1117,8 +1115,8 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
     for block in &mut draft.blocks {
         match block {
             PosterBlockDraft::Text { title, text } => {
-                *title = strip_moment_refs(title.trim()).chars().take(40).collect();
-                *text = strip_moment_refs(text.trim()).chars().take(120).collect();
+                *title = strip_moment_refs(title.trim()).chars().take(60).collect();
+                *text = strip_moment_refs(text.trim()).chars().take(4000).collect();
                 if text.is_empty() {
                     *text = "这段只做背景补充。".to_string();
                 }
@@ -1141,11 +1139,11 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
                 }
                 *start_s = start;
                 *end_s = end;
-                *title = strip_moment_refs(title.trim()).chars().take(40).collect();
+                *title = strip_moment_refs(title.trim()).chars().take(60).collect();
                 if title.is_empty() {
                     *title = "关键片段".to_string();
                 }
-                *text = strip_moment_refs(text.trim()).chars().take(80).collect();
+                *text = strip_moment_refs(text.trim()).chars().take(800).collect();
                 if text.is_empty() {
                     *text = "看这段是为了把过程看清楚。".to_string();
                 }
@@ -1160,8 +1158,8 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
                     bail!("画报最多 {MAX_IMAGES} 张图片");
                 }
                 *at_s = at_s.max(0.0);
-                *title = strip_moment_refs(title.trim()).chars().take(40).collect();
-                *caption = strip_moment_refs(caption.trim()).chars().take(60).collect();
+                *title = strip_moment_refs(title.trim()).chars().take(60).collect();
+                *caption = strip_moment_refs(caption.trim()).chars().take(400).collect();
             }
         }
     }
@@ -1171,7 +1169,7 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
         .collect();
     draft.summary = strip_moment_refs(draft.summary.trim())
         .chars()
-        .take(40)
+        .take(600)
         .collect();
     if !draft.cover_s.is_finite() || draft.cover_s <= 0.0 {
         draft.cover_s = default_cover_s();
