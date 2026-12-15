@@ -210,7 +210,7 @@ fn deepseek_cost_cny(cached: u64, miss: u64, output: u64, peak: bool) -> f64 {
         / 1_000_000.0
 }
 /// Bump when [`SCHEMA`] changes; stored in `kv('schema_version')`.
-const SCHEMA_VERSION: &str = "4";
+const SCHEMA_VERSION: &str = "5";
 /// Front of a transcript that is always kept, in characters.
 const PROMPT_HEAD_CHARS: usize = 12_000;
 /// Tail of a long transcript that is kept so the ending is never lost.
@@ -349,13 +349,35 @@ CREATE TABLE IF NOT EXISTS active_runs (
     cost_cny  REAL NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS rec_groups (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    source     TEXT NOT NULL DEFAULT '',
+    label      TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS rec_items (
+    group_id   INTEGER NOT NULL REFERENCES rec_groups(id) ON DELETE CASCADE,
+    bvid       TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    up_name    TEXT NOT NULL DEFAULT '',
+    cover      TEXT NOT NULL DEFAULT '',
+    duration_s INTEGER NOT NULL DEFAULT 0,
+    tags_json  TEXT NOT NULL DEFAULT '[]',
+    rank       INTEGER NOT NULL DEFAULT 0,
+    reason     TEXT NOT NULL DEFAULT '',
+    opened_at  INTEGER,
+    watched_ms INTEGER NOT NULL DEFAULT 0,
+    progress   REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_id, bvid)
+);
 CREATE INDEX IF NOT EXISTS idx_verdicts_at ON verdicts(at DESC);
 CREATE INDEX IF NOT EXISTS idx_queue_state ON queue(state, priority DESC);
 CREATE INDEX IF NOT EXISTS idx_watched_at ON watched(at DESC);
 CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_active_findings_at ON active_findings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_active_runs_at ON active_runs(created_at DESC);
-INSERT INTO kv (k, v) VALUES ('schema_version', '4') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
+CREATE INDEX IF NOT EXISTS idx_rec_groups_at ON rec_groups(created_at DESC);
+INSERT INTO kv (k, v) VALUES ('schema_version', '5') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
 "#;
 
 /// 养鱼出巡的流水线。
@@ -1589,6 +1611,27 @@ fn model_error_retryable(error: &anyhow::Error) -> bool {
         return false;
     }
     true
+}
+
+/// One video snapshot handed to [`FishEngine::rec_record`] when the Agent
+/// presents a recommendation group to the owner.
+#[derive(Clone, Debug, Default)]
+struct RecInput {
+    bvid: String,
+    title: String,
+    up_name: String,
+    cover: String,
+    duration_s: u64,
+    tags: Vec<String>,
+    reason: String,
+}
+
+/// Latest watch progress read from `watch_progress.json` for one BVID.
+#[derive(Clone, Copy, Debug)]
+struct WatchMark {
+    position_ms: u64,
+    progress: f64,
+    updated_at: i64,
 }
 
 /// The 养鱼 engine. Build it once via [`FishEngine::open`] and share the `Arc`.
@@ -6568,6 +6611,33 @@ impl FishEngine {
             self.agent_with(|agent| {
                 agent.note = format!("第 {} 轮 · 正在思考…", turn + 1);
             });
+            let mut system_content = agent_tools::CHAT_SYSTEM_PROMPT.to_string();
+            let taste = self.rec_taste_block();
+            if !taste.is_empty() {
+                system_content.push_str("\n\n");
+                system_content.push_str(&taste);
+            }
+            let has_system = chat
+                .messages
+                .first()
+                .and_then(|message| message.get("role"))
+                .and_then(serde_json::Value::as_str)
+                == Some("system");
+            if has_system {
+                if let Some(first) = chat.messages.first_mut() {
+                    first["content"] = serde_json::Value::String(system_content.clone());
+                }
+            } else {
+                chat.messages.insert(
+                    0,
+                    serde_json::json!({ "role": "system", "content": system_content.clone() }),
+                );
+            }
+            chat.tools.system_prompt = system_content.clone();
+            let view_prompt = system_content.clone();
+            self.agent_with(|agent| {
+                agent.system_prompt = view_prompt;
+            });
 
             let ask_started = Instant::now();
             let ask_result = runtime().block_on(async {
@@ -6887,6 +6957,8 @@ impl FishEngine {
             "follow" => self.tool_follow(session, state, &args),
             "wait" => self.tool_wait(&args),
             "web_search" => self.tool_web_search(&args),
+            "recommend_videos" => self.tool_recommend_videos(session, &args),
+            "analyze_taste" => self.tool_analyze_taste(),
             other => Err(anyhow!("未知工具：{other}")),
         }?;
         if outcome.content.trim().is_empty() {
@@ -9838,6 +9910,190 @@ impl FishEngine {
         Ok(plain_tool_outcome(output, summary))
     }
 
+    /// Present the final recommendation set to the owner and record it as one
+    /// recommendation group (what was recommended, later which items opened and
+    /// how long they were watched).
+    fn tool_recommend_videos(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let raw_items = args
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| anyhow!("recommend_videos 需要 items 数组"))?;
+        let label = args
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("对话推荐")
+            .trim();
+        let mut seen = HashSet::new();
+        let mut inputs: Vec<RecInput> = Vec::new();
+        let mut failures = 0usize;
+        for item in raw_items.iter().take(10) {
+            let bvid = item
+                .get("bvid")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if bvid.len() < 10 || !bvid.starts_with("BV") || !seen.insert(bvid.clone()) {
+                continue;
+            }
+            let mut title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut up_name = item
+                .get("up_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut cover = item
+                .get("cover")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut duration_s = item
+                .get("duration_s")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let mut tags: Vec<String> = item
+                .get("tags")
+                .and_then(serde_json::Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .take(8)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(cached) = self.cached_video_card(&bvid) {
+                if title.is_empty() {
+                    title = cached.0;
+                }
+                if up_name.is_empty() {
+                    up_name = cached.1;
+                }
+                if cover.is_empty() {
+                    cover = cached.2;
+                }
+                if duration_s == 0 {
+                    duration_s = cached.3;
+                }
+                if tags.is_empty() && !cached.4.trim().is_empty() {
+                    tags.push(cached.4);
+                }
+            }
+            let needs_meta = title.is_empty()
+                || up_name.is_empty()
+                || cover.is_empty()
+                || duration_s == 0
+                || tags.is_empty();
+            if needs_meta {
+                match runtime().block_on(session.fish_meta(&bvid)) {
+                    Ok(meta) => {
+                        if title.is_empty() {
+                            title = meta.title;
+                        }
+                        if up_name.is_empty() {
+                            up_name = meta.up_name;
+                        }
+                        if cover.is_empty() {
+                            cover = meta.cover;
+                        }
+                        if duration_s == 0 {
+                            duration_s = meta.duration_s;
+                        }
+                        if tags.is_empty() && !meta.tname.trim().is_empty() {
+                            tags.push(meta.tname);
+                        }
+                    }
+                    Err(error) => {
+                        failures += 1;
+                        crate::debug_log(&format!(
+                            "recommend_videos meta failed bvid={bvid}: {error:#}"
+                        ));
+                    }
+                }
+            }
+            if title.is_empty() {
+                title = bvid.clone();
+            }
+            let reason = item
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            inputs.push(RecInput {
+                bvid,
+                title,
+                up_name,
+                cover,
+                duration_s,
+                tags,
+                reason,
+            });
+        }
+        if inputs.is_empty() {
+            bail!("recommend_videos 需要至少一个有效的 bvid");
+        }
+        let count = inputs.len();
+        let group = self.rec_record("chat", label, &inputs)?;
+        Ok(plain_tool_outcome(
+            group,
+            format!("推荐 {count} 个视频{}", if failures > 0 { format!("（{failures} 个信息读取失败）") } else { String::new() }),
+        ))
+    }
+
+    fn cached_video_card(&self, bvid: &str) -> Option<(String, String, String, u64, String)> {
+        let db = self.lock_db().ok()?;
+        db.query_row(
+            "SELECT title, up_name, cover, duration_s, tname FROM videos WHERE bvid = ?1",
+            params![bvid],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?.max(0) as u64,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    fn tool_analyze_taste(&self) -> Result<AgentToolOutcome> {
+        let value = runtime().block_on(self.rec_analyze())?;
+        let taste = value
+            .get("taste")
+            .cloned()
+            .unwrap_or(value);
+        let summary = taste
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let summary = if summary.is_empty() {
+            "已更新推荐口味".to_string()
+        } else {
+            format!("已更新口味：{}", clip(summary, 60))
+        };
+        Ok(plain_tool_outcome(taste, summary))
+    }
+
     fn enqueue_candidates(&self, videos: &[Candidate]) -> Result<()> {
         let items: Vec<FeedItem> = videos
             .iter()
@@ -11040,6 +11296,498 @@ impl FishEngine {
         }
     }
 
+    // -- recommendation tracking -------------------------------------------
+
+    /// Persist one recommendation group (what the Agent recommended) and its
+    /// items. Clicking an item later only sets `opened_at` on that item; there
+    /// is no separate event log.
+    fn rec_record(
+        &self,
+        source: &str,
+        label: &str,
+        items: &[RecInput],
+    ) -> Result<serde_json::Value> {
+        let mut clean = Vec::new();
+        let mut seen = HashSet::new();
+        for item in items {
+            let bvid = item.bvid.trim().to_string();
+            if bvid.is_empty() || !seen.insert(bvid.clone()) {
+                continue;
+            }
+            let mut item = item.clone();
+            item.bvid = bvid;
+            clean.push(item);
+            if clean.len() >= 12 {
+                break;
+            }
+        }
+        if clean.is_empty() {
+            bail!("推荐清单里没有有效视频");
+        }
+        let group_id = {
+            let mut db = self.lock_db()?;
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO rec_groups (created_at, source, label) VALUES (?1, ?2, ?3)",
+                params![now(), source.trim(), clip(label.trim(), 80)],
+            )?;
+            let group_id = tx.last_insert_rowid();
+            for (rank, item) in clean.iter().enumerate() {
+                let tags =
+                    serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
+                tx.execute(
+                    "INSERT INTO rec_items (group_id, bvid, title, up_name, cover, duration_s, \
+                     tags_json, rank, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        group_id,
+                        item.bvid,
+                        clip(&item.title, 200),
+                        clip(&item.up_name, 120),
+                        item.cover,
+                        item.duration_s as i64,
+                        tags,
+                        rank as i64,
+                        clip(&item.reason, 300),
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            group_id
+        };
+        self.rec_group(group_id)
+    }
+
+    /// Mark one recommendation item as opened (idempotent) and refresh its
+    /// watch progress from the player's local ledger.
+    pub fn rec_open(&self, group_id: i64, bvid: &str) -> Result<serde_json::Value> {
+        let bvid = bvid.trim();
+        if bvid.is_empty() {
+            bail!("缺少 bvid");
+        }
+        {
+            let db = self.lock_db()?;
+            let exists: i64 = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rec_items WHERE group_id = ?1 AND bvid = ?2)",
+                params![group_id, bvid],
+                |row| row.get(0),
+            )?;
+            if exists == 0 {
+                bail!("推荐项不存在");
+            }
+            db.execute(
+                "UPDATE rec_items SET opened_at = ?3 \
+                 WHERE group_id = ?1 AND bvid = ?2 AND opened_at IS NULL",
+                params![group_id, bvid, now()],
+            )?;
+        }
+        let marks = local_watch_marks();
+        self.rec_sync_watch_with(&marks)?;
+        self.rec_group_value(group_id)
+    }
+
+    /// One recommendation group with live opened/watch state. The UI card
+    /// polls this while the video plays so the watched time catches up.
+    pub fn rec_group(&self, group_id: i64) -> Result<serde_json::Value> {
+        let marks = local_watch_marks();
+        self.rec_sync_watch_with(&marks)?;
+        self.rec_group_value(group_id)
+    }
+
+    /// All recommendation groups (newest first) plus aggregate stats and the
+    /// latest LLM taste profile.
+    pub fn rec_list(&self, limit: usize) -> Result<serde_json::Value> {
+        let marks = local_watch_marks();
+        self.rec_sync_watch_with(&marks)?;
+        let (groups, summary) = {
+            let db = self.lock_db()?;
+            let groups = self.rec_load_groups_with(&db, limit)?;
+            let total_groups: i64 = db
+                .query_row("SELECT COUNT(*) FROM rec_groups", [], |row| row.get(0))
+                .unwrap_or(0);
+            let total_items: i64 = db
+                .query_row("SELECT COUNT(*) FROM rec_items", [], |row| row.get(0))
+                .unwrap_or(0);
+            let opened_items: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM rec_items WHERE opened_at IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let watched_ms: i64 = db
+                .query_row(
+                    "SELECT COALESCE(SUM(watched_ms), 0) FROM rec_items",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let open_rate = if total_items > 0 {
+                opened_items as f64 / total_items as f64
+            } else {
+                0.0
+            };
+            let summary = serde_json::json!({
+                "groups": total_groups.max(0),
+                "items": total_items.max(0),
+                "opened": opened_items.max(0),
+                "open_rate": open_rate,
+                "watched_ms": watched_ms.max(0) as u64,
+            });
+            (groups, summary)
+        };
+        let taste = self.rec_taste_get()?;
+        Ok(serde_json::json!({
+            "groups": groups,
+            "summary": summary,
+            "taste": taste,
+        }))
+    }
+
+    /// Ask the model to summarize what the owner likes from the recommendation
+    /// groups (what was recommended, what was opened, how long it was watched).
+    /// The result is stored in `kv('rec_taste')` and injected into future chat
+    /// turns so later recommendations follow it.
+    pub async fn rec_analyze(&self) -> Result<serde_json::Value> {
+        let config = self.config()?;
+        if config.key.trim().is_empty() {
+            bail!("还没有配置模型 API Key，无法分析偏好");
+        }
+        let marks = local_watch_marks();
+        self.rec_sync_watch_with(&marks)?;
+        let groups = {
+            let db = self.lock_db()?;
+            self.rec_load_groups_with(&db, 40)?
+        };
+        if groups.is_empty() {
+            bail!("还没有推荐记录，先让 Agent 推荐一组视频");
+        }
+
+        let mut user = String::from(
+            "以下是用户最近收到的推荐组，以及每组里哪些视频被点开、看了多久（最新在前）。\n\
+             watched_ms 是视频看到的位置（毫秒），progress 是观看进度 0–1。\n\n",
+        );
+        let mut used = 0usize;
+        for (index, group) in groups.iter().enumerate() {
+            let items = group
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let created = group
+                .get("created_at")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            let label = group
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("推荐");
+            let mut block = format!(
+                "## 推荐组 {}（{}，时间戳 {}）\n",
+                index + 1,
+                label,
+                created
+            );
+            for item in items {
+                let title = item
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let up = item
+                    .get("up_name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let duration = item
+                    .get("duration_s")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let tags = string_items(item.get("tags"), 6, 20).join("/");
+                let reason = item
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let opened = item
+                    .get("opened")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let watched_ms = item
+                    .get("watched_ms")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let progress = item
+                    .get("progress")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                let outcome = if opened {
+                    if watched_ms > 0 {
+                        format!(
+                            "已点开，看到 {}（约 {}%，watched_ms={}）",
+                            mmss(watched_ms / 1000),
+                            (progress * 100.0).round() as i64,
+                            watched_ms
+                        )
+                    } else {
+                        "已点开，但观看时长为 0".to_string()
+                    }
+                } else {
+                    "未点开".to_string()
+                };
+                let mut line = format!(
+                    "- 《{}》 UP:{} 时长:{}",
+                    clip(title, 80),
+                    clip(up, 30),
+                    mmss(duration)
+                );
+                if !tags.is_empty() {
+                    line.push_str(&format!(" 标签:{}", tags));
+                }
+                if !reason.is_empty() {
+                    line.push_str(&format!(" 推荐理由:{}", clip(reason, 80)));
+                }
+                line.push_str(&format!(" → {}", outcome));
+                block.push_str(&line);
+                block.push('\n');
+            }
+            if used + block.len() > 12_000 {
+                break;
+            }
+            used += block.len();
+            user.push_str(&block);
+        }
+
+        let system = "你是 O11A1 的推荐口味分析器。根据用户收到的推荐组，以及每组里哪些视频被点开、观看了多久，\
+判断用户真正喜欢什么视频，供之后推荐参考。\n\
+规则：\n\
+1. 只根据给出的推荐与点开/观看记录推断，不要编造。\n\
+2. 被点开且看得多（观看时长长或进度高）是强正反馈；点开后很快关掉是弱正反馈；未点开是弱负反馈。\n\
+3. 结合标题、UP 主、时长、tag、推荐理由，总结内容主题、视频形态、时长偏好和明显的雷区。\n\
+4. 用简短、可直接指导下一次推荐的话表达，不要长篇大论。\n\
+5. 只输出 JSON：{\"summary\":\"一段不超过 120 字的总结\",\"likes\":[\"多推荐的方向\"],\"dislikes\":[\"少推荐的方向\"],\"patterns\":[\"观察到的模式\"],\"confidence\":\"low|medium|high\"}。likes/dislikes 最多 6 条，patterns 最多 4 条。不要 Markdown、不要解释。";
+        let asked = self
+            .ask(&config, &config.model, system, &user, 1_400)
+            .await?;
+        let profile = parse_rec_taste(&asked.content, groups.len(), &config.model);
+        self.rec_taste_store(&profile)?;
+        crate::debug_log(&format!(
+            "rec taste updated groups={} model={}",
+            groups.len(),
+            config.model
+        ));
+        Ok(serde_json::json!({ "taste": profile }))
+    }
+
+    fn rec_group_value(&self, group_id: i64) -> Result<serde_json::Value> {
+        let db = self.lock_db()?;
+        self.rec_group_value_with(&db, group_id)
+    }
+
+    fn rec_group_value_with(
+        &self,
+        db: &Connection,
+        group_id: i64,
+    ) -> Result<serde_json::Value> {
+        let (id, created_at, source, label): (i64, i64, String, String) = db
+            .query_row(
+                "SELECT id, created_at, source, label FROM rec_groups WHERE id = ?1",
+                params![group_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow!("推荐记录不存在"))?;
+        let mut statement = db.prepare(
+            "SELECT bvid, title, up_name, cover, duration_s, tags_json, rank, reason, \
+             opened_at, watched_ms, progress FROM rec_items WHERE group_id = ?1 \
+             ORDER BY rank ASC, rowid ASC",
+        )?;
+        let rows = statement.query_map(params![group_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+                row.get::<_, i64>(9)?,
+                row.get::<_, f64>(10)?,
+            ))
+        })?;
+        let mut items = Vec::new();
+        let mut opened_count = 0usize;
+        let mut total_watched = 0u64;
+        for row in rows {
+            let (
+                bvid,
+                title,
+                up_name,
+                cover,
+                duration_s,
+                tags_json,
+                rank,
+                reason,
+                opened_at,
+                watched_ms,
+                progress,
+            ) = row?;
+            let opened = opened_at.is_some();
+            if opened {
+                opened_count += 1;
+            }
+            let watched = watched_ms.max(0) as u64;
+            total_watched = total_watched.saturating_add(watched);
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            items.push(serde_json::json!({
+                "bvid": bvid,
+                "title": title,
+                "up_name": up_name,
+                "cover": cover,
+                "duration_s": duration_s.max(0) as u64,
+                "tags": tags,
+                "rank": rank,
+                "reason": reason,
+                "opened": opened,
+                "opened_at": opened_at,
+                "watched_ms": watched,
+                "progress": progress.clamp(0.0, 1.0),
+            }));
+        }
+        let item_count = items.len();
+        let open_rate = if item_count > 0 {
+            opened_count as f64 / item_count as f64
+        } else {
+            0.0
+        };
+        Ok(serde_json::json!({
+            "id": id,
+            "created_at": created_at,
+            "source": source,
+            "label": label,
+            "items": items,
+            "item_count": item_count,
+            "opened_count": opened_count,
+            "open_rate": open_rate,
+            "watched_ms": total_watched,
+        }))
+    }
+
+    fn rec_load_groups_with(
+        &self,
+        db: &Connection,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>> {
+        let ids: Vec<i64> = {
+            let mut statement = db.prepare(
+                "SELECT id FROM rec_groups ORDER BY created_at DESC, id DESC LIMIT ?1",
+            )?;
+            let mapped = statement.query_map(params![limit.clamp(1, 200) as i64], |row| {
+                row.get::<_, i64>(0)
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut groups = Vec::new();
+        for id in ids {
+            groups.push(self.rec_group_value_with(db, id)?);
+        }
+        Ok(groups)
+    }
+
+    fn rec_sync_watch_with(&self, marks: &HashMap<String, WatchMark>) -> Result<()> {
+        if marks.is_empty() {
+            return Ok(());
+        }
+        let db = self.lock_db()?;
+        let rows: Vec<(i64, String, i64)> = {
+            let mut statement = db.prepare(
+                "SELECT group_id, bvid, opened_at FROM rec_items WHERE opened_at IS NOT NULL",
+            )?;
+            let mapped = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (group_id, bvid, opened_at) in rows {
+            let Some(mark) = marks.get(&bvid) else {
+                continue;
+            };
+            if mark.position_ms == 0 || mark.updated_at < opened_at {
+                continue;
+            }
+            db.execute(
+                "UPDATE rec_items SET watched_ms = MAX(watched_ms, ?3), \
+                 progress = MAX(progress, ?4) WHERE group_id = ?1 AND bvid = ?2",
+                params![
+                    group_id,
+                    bvid,
+                    mark.position_ms as i64,
+                    mark.progress
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn rec_taste_get(&self) -> Result<Option<serde_json::Value>> {
+        let db = self.lock_db()?;
+        let raw: Option<String> = db
+            .query_row(
+                "SELECT v FROM kv WHERE k = 'rec_taste'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    fn rec_taste_store(&self, profile: &serde_json::Value) -> Result<()> {
+        let db = self.lock_db()?;
+        db.execute(
+            "INSERT INTO kv (k, v) VALUES ('rec_taste', ?1) \
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            params![serde_json::to_string(profile)?],
+        )?;
+        Ok(())
+    }
+
+    fn rec_taste_block(&self) -> String {
+        let Ok(Some(taste)) = self.rec_taste_get() else {
+            return String::new();
+        };
+        let summary = taste
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let likes = string_items(taste.get("likes"), 8, 60);
+        let dislikes = string_items(taste.get("dislikes"), 8, 60);
+        let patterns = string_items(taste.get("patterns"), 6, 80);
+        if summary.is_empty() && likes.is_empty() && dislikes.is_empty() {
+            return String::new();
+        }
+        let mut out =
+            String::from("## 用户推荐口味（根据推荐与点开记录自动总结，供推荐时参考）\n");
+        if !summary.is_empty() {
+            out.push_str(summary);
+            out.push('\n');
+        }
+        if !likes.is_empty() {
+            out.push_str(&format!("多推荐：{}\n", likes.join("、")));
+        }
+        if !dislikes.is_empty() {
+            out.push_str(&format!("少推荐：{}\n", dislikes.join("、")));
+        }
+        if !patterns.is_empty() {
+            out.push_str(&format!("观察：{}\n", patterns.join("；")));
+        }
+        out.push_str("推荐时优先参考这些偏好，同时保持多样性，不要只推同一种内容。");
+        out
+    }
+
     #[cfg(test)]
     fn start_for_test(&self, signals: Signals, config: EngineConfig) {
         if let Ok(mut slot) = self.config.lock() {
@@ -11047,6 +11795,112 @@ impl FishEngine {
         }
         self.spawn_with(signals);
     }
+}
+
+/// Read `watch_progress.json` (written by the native player) and keep the
+/// furthest position for each BVID. The recommendation tracker only reads this
+/// file to show how long an opened recommendation was watched; it never
+/// controls or binds the player.
+fn local_watch_marks() -> HashMap<String, WatchMark> {
+    let path = crate::paths::root().join("watch_progress.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return HashMap::new();
+    };
+    let Some(entries) = value.get("entries").and_then(|v| v.as_object()) else {
+        return HashMap::new();
+    };
+    let mut marks: HashMap<String, WatchMark> = HashMap::new();
+    for (key, entry) in entries {
+        let Some((bvid, _)) = key.split_once(':') else {
+            continue;
+        };
+        let bvid = bvid.trim();
+        if bvid.is_empty() {
+            continue;
+        }
+        let position_ms = entry
+            .get("position_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if position_ms == 0 {
+            continue;
+        }
+        let duration_ms = entry
+            .get("duration_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let updated_at = entry
+            .get("updated_at")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let progress = if duration_ms > 0 {
+            (position_ms as f64 / duration_ms as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mark = WatchMark {
+            position_ms,
+            progress,
+            updated_at,
+        };
+        match marks.get(bvid) {
+            Some(existing) if existing.position_ms >= mark.position_ms => {}
+            _ => {
+                marks.insert(bvid.to_string(), mark);
+            }
+        }
+    }
+    marks
+}
+
+/// Parse the taste analyzer answer into the stored profile. Falls back to the
+/// plain answer text when the model did not return JSON.
+fn parse_rec_taste(raw: &str, groups_analyzed: usize, model: &str) -> serde_json::Value {
+    let parsed = extract_json_object(raw)
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+    let summary = parsed
+        .as_ref()
+        .and_then(|value| value.get("summary"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| clip(text, 240))
+        .unwrap_or_else(|| clip(raw.trim(), 240));
+    let likes = string_items(
+        parsed.as_ref().and_then(|value| value.get("likes")),
+        6,
+        50,
+    );
+    let dislikes = string_items(
+        parsed.as_ref().and_then(|value| value.get("dislikes")),
+        6,
+        50,
+    );
+    let patterns = string_items(
+        parsed.as_ref().and_then(|value| value.get("patterns")),
+        4,
+        80,
+    );
+    let confidence = parsed
+        .as_ref()
+        .and_then(|value| value.get("confidence"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| matches!(*value, "low" | "medium" | "high"))
+        .unwrap_or("medium");
+    serde_json::json!({
+        "summary": summary,
+        "likes": likes,
+        "dislikes": dislikes,
+        "patterns": patterns,
+        "confidence": confidence,
+        "updated_at": now(),
+        "groups_analyzed": groups_analyzed,
+        "model": model,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -13872,6 +14726,91 @@ mod tests {
         assert!(list["items"].as_array().expect("items").is_empty());
         assert!(!work_dir.exists(), "deleted chat work dir removed");
         drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn recommendation_groups_track_opens_and_watch_time() {
+        let path = temp_db("rec");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let group = engine
+            .rec_record(
+                "chat",
+                "今晚推荐",
+                &[
+                    RecInput {
+                        bvid: "BV1recTestA".to_string(),
+                        title: "Rust 教程".to_string(),
+                        up_name: "测试UP".to_string(),
+                        cover: "https://example.com/a.jpg".to_string(),
+                        duration_s: 600,
+                        tags: vec!["Rust".to_string()],
+                        reason: "你在学 Rust".to_string(),
+                    },
+                    RecInput {
+                        bvid: "BV1recTestB".to_string(),
+                        title: "美食制作".to_string(),
+                        ..RecInput::default()
+                    },
+                ],
+            )
+            .expect("record group");
+        let id = group["id"].as_i64().expect("group id");
+        assert_eq!(group["item_count"], 2);
+        assert_eq!(group["opened_count"], 0);
+        assert_eq!(group["items"][0]["bvid"], "BV1recTestA");
+
+        let list = engine.rec_list(10).expect("list");
+        assert_eq!(list["summary"]["groups"], 1);
+        assert_eq!(list["summary"]["items"], 2);
+        assert_eq!(list["summary"]["opened"], 0);
+
+        let opened = engine.rec_open(id, "BV1recTestA").expect("open item");
+        assert_eq!(opened["opened_count"], 1);
+        assert_eq!(opened["items"][0]["opened"], true);
+        let opened_at = opened["items"][0]["opened_at"].as_i64().expect("opened_at");
+
+        let mut marks = HashMap::new();
+        marks.insert(
+            "BV1recTestA".to_string(),
+            WatchMark {
+                position_ms: 300_000,
+                progress: 0.5,
+                updated_at: opened_at - 100,
+            },
+        );
+        engine.rec_sync_watch_with(&marks).expect("sync stale watch");
+        let after_stale = engine.rec_group(id).expect("group after stale");
+        assert_eq!(after_stale["items"][0]["watched_ms"], 0);
+
+        marks.insert(
+            "BV1recTestA".to_string(),
+            WatchMark {
+                position_ms: 300_000,
+                progress: 0.5,
+                updated_at: opened_at + 5,
+            },
+        );
+        engine.rec_sync_watch_with(&marks).expect("sync fresh watch");
+        let after_fresh = engine.rec_group(id).expect("group after fresh");
+        assert_eq!(after_fresh["items"][0]["watched_ms"], 300_000);
+        assert!((after_fresh["items"][0]["progress"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+
+        let profile = parse_rec_taste(
+            r#"{"summary":"喜欢短片","likes":["Rust"],"dislikes":["长片"],"patterns":["晚上点开"],"confidence":"high"}"#,
+            1,
+            "test-model",
+        );
+        engine.rec_taste_store(&profile).expect("store taste");
+        let block = engine.rec_taste_block();
+        assert!(block.contains("喜欢短片"));
+        assert!(block.contains("Rust"));
+
+        let list = engine.rec_list(10).expect("list final");
+        assert_eq!(list["summary"]["opened"], 1);
+        assert_eq!(list["summary"]["watched_ms"], 300_000);
+        assert_eq!(list["taste"]["likes"][0], "Rust");
+        assert!(engine.rec_open(id, "BV1missing").is_err());
         cleanup(&path);
     }
 

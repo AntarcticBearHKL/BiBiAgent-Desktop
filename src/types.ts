@@ -544,6 +544,61 @@ export interface FishChatList {
   items: FishChatMeta[];
 }
 
+/// One video inside a recommendation group shown by the Agent.
+export interface RecItem {
+  bvid: string;
+  title: string;
+  up_name: string;
+  cover: string;
+  duration_s: number;
+  tags: string[];
+  rank: number;
+  reason: string;
+  opened: boolean;
+  opened_at: number | null;
+  watched_ms: number;
+  progress: number;
+}
+
+/// One recommendation group: what was recommended together, which items were
+/// opened and how long they were watched.
+export interface RecGroup {
+  id: number;
+  created_at: number;
+  source: string;
+  label: string;
+  items: RecItem[];
+  item_count: number;
+  opened_count: number;
+  open_rate: number;
+  watched_ms: number;
+}
+
+export interface RecSummary {
+  groups: number;
+  items: number;
+  opened: number;
+  open_rate: number;
+  watched_ms: number;
+}
+
+/// LLM summary of what the owner likes, derived from recommendation groups.
+export interface RecTaste {
+  summary: string;
+  likes: string[];
+  dislikes: string[];
+  patterns?: string[];
+  confidence?: string;
+  updated_at?: number;
+  groups_analyzed?: number;
+}
+
+export interface RecListResponse {
+  groups: RecGroup[];
+  summary: RecSummary;
+  taste: RecTaste | null;
+}
+
 /// One tool exposed to the continuous 养鱼 agent (`fish.agent.tools`).
 export interface FishAgentTool {
   name: string;

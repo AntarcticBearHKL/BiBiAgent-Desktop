@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { call, formatCount } from '../api';
-import type { FishAgent, FishAgentImage, FishAgentStep } from '../types';
+import type { FishAgent, FishAgentImage, FishAgentStep, RecGroup } from '../types';
+import { RecGroupCard } from './RecGroupCard';
 
 /// Load one contact sheet only when its row is on screen. The snapshot carries
 /// a key, not megabytes of base64, so a one-second poll stays small.
@@ -639,6 +640,18 @@ function AgentStepRow({
     // false, so this never fights an explicit toggle.
     setOpen(autoOpen);
   }, [autoOpen]);
+
+  if (!thinking && !error && step.tool === 'recommend_videos' && step.state === 'ok') {
+    const data = parseJson(step.output);
+    const groupId = Number(data?.id || 0);
+    if (groupId > 0) {
+      return (
+        <div className="agent-rec-row" data-step-index={index}>
+          <RecGroupCard groupId={groupId} initial={data as RecGroup} polling />
+        </div>
+      );
+    }
+  }
 
   if (error) {
     return (

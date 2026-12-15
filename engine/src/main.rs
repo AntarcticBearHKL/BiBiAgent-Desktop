@@ -1850,6 +1850,30 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.delete_chat(&id).map_err(e)?;
             Ok(json!({ "deleted": id, "snapshot": engine.snapshot() }))
         }
+        "fish.rec.list" => {
+            let engine = fish_engine(app).await?;
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(60)
+                .clamp(1, 200) as usize;
+            engine.rec_list(limit).map_err(e)
+        }
+        "fish.rec.group" => {
+            let engine = fish_engine(app).await?;
+            let id = num(&params, "id");
+            engine.rec_group(id).map_err(e)
+        }
+        "fish.rec.open" => {
+            let engine = fish_engine(app).await?;
+            let id = num(&params, "id");
+            let bvid = text(&params, "bvid");
+            engine.rec_open(id, &bvid).map_err(e)
+        }
+        "fish.rec.analyze" => {
+            let engine = fish_engine(app).await?;
+            engine.rec_analyze().await.map_err(e)
+        }
         "fish.agent.active.start" => {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;
