@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.192\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.193\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -1076,6 +1076,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.193.exe`（228,356,050 字节，SHA-256 `369A847F9F9A2DD66AE40A39717B1AC3D559CD9B7226DEABEFA693A1CE8FE0E9`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.193/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.193 验证：`o11a1-core` 311 项测试通过（新增 `make_poster` schema 保留 text 与正文字段断言；更新 `ensure_poster_visuals` 保留 text 块断言）；`npm run typecheck` 通过；Electron 隔离 profile 打开测试画报，确认类型 / 作者日期、value_note、summary、take 引用、tags、关键收获、直接可用、正文段落、图片标题与图注、下一条推荐及评价 / 旁敲侧击卡片均正常显示；两份 `o11a1-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs`。
 - 产物：`release/O11A1 Setup 0.9.192.exe`（228,371,502 字节，SHA-256 `BAD6753511C2736AB09B512732D5298158E8FE513FCC97AD13DA68B632E093D1`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.192/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.192 验证：`npm run typecheck` 通过；移除 `formatCallTime` 与 `.agent-call-time` / `.agent-msg-time`，界面仅显示耗时。
