@@ -53,26 +53,28 @@ export function prepareVideo(bvid?: string, cid?: number): void {
   callRaw('video.prepare', { bvid: id, cid: part }).catch(() => {});
 }
 
-const prefetchedVideos = new Map<string, number>();
+const prefetchedVideos = new Map<string, { at: number; hot: boolean }>();
 const PREFETCH_TTL = 30_000;
 const PREFETCH_MAX = 96;
 
 /// Warm a short prefix (a few 512 KB chunks) of the exact player video/audio
-/// cache for a feed card. Returns true when a new request was sent. The engine
-/// serializes these jobs; repeated calls for the same card are deduped here.
-export function prefetchVideo(bvid?: string, cid?: number): boolean {
+/// cache for a feed card. Returns true when a new request was sent. Normal
+/// feed lookahead is queued (two at a time); `hot` (pointer hover) bypasses
+/// that queue so the card under the mouse warms first.
+export function prefetchVideo(bvid?: string, cid?: number, hot = false): boolean {
   const id = String(bvid || '').trim();
   if (!id) return false;
   const part = Number(cid || 0);
   const key = `${id}:${part}`;
-  const at = prefetchedVideos.get(key);
-  if (at && Date.now() - at < PREFETCH_TTL) return false;
-  if (prefetchedVideos.size >= PREFETCH_MAX) {
+  const entry = prefetchedVideos.get(key);
+  const fresh = entry && Date.now() - entry.at < PREFETCH_TTL;
+  if (fresh && (!hot || entry.hot)) return false;
+  if (prefetchedVideos.size >= PREFETCH_MAX && !entry) {
     const oldest = prefetchedVideos.keys().next().value;
     if (oldest) prefetchedVideos.delete(oldest);
   }
-  prefetchedVideos.set(key, Date.now());
-  callRaw('video.prefetch', { bvid: id, cid: part }).catch(() => {});
+  prefetchedVideos.set(key, { at: Date.now(), hot: hot || Boolean(fresh && entry.hot) });
+  callRaw('video.prefetch', { bvid: id, cid: part, priority: hot }).catch(() => {});
   return true;
 }
 

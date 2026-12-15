@@ -3,10 +3,12 @@
 use super::*;
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// The hover prefetch and the native player ask for the same two responses
-/// within a few seconds. Keep them just long enough to make that second ask
-/// free, without serving a stale URL or statistic for a normal page visit.
-const SOURCE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// The hover/feed prefetch and the native player ask for the same two
+/// responses; a feed card can stay on screen for a couple of minutes before
+/// the click, so keep the resolved playurl/view longer than a hover. Signed
+/// media URLs stay valid for roughly an hour, so three minutes is safe and
+/// removes the 200–500 ms resolve round-trip on an already prefetched card.
+const SOURCE_CACHE_TTL: Duration = Duration::from_secs(180);
 const SOURCE_CACHE_MAX: usize = 16;
 
 /// Upper bound for `BILI_FEED_PAGES` (each page is one signed request).

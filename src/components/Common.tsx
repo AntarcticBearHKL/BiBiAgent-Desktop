@@ -335,7 +335,7 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
     // cache even when the click follows right behind the hover.
     if (!scrolling) {
       prepareVideo(bvid, cid);
-      prefetchVideo(bvid, cid);
+      prefetchVideo(bvid, cid, true);
     }
     if (scrolling || !cid) return;
     const key = `${bvid}:${cid}`;

@@ -28,8 +28,8 @@ const SCROLL_IDLE_MS = 140;
 /// Only cards currently visible plus about one row below are media-prefetched,
 /// and at most this many at a time. Older blocks are unmounted by the sliding
 /// window, so their queued prefetch work is dropped on trim/refresh.
-const FEED_PREFETCH_CARDS = 4;
-const FEED_PREFETCH_AHEAD_PX = 360;
+const FEED_PREFETCH_CARDS = 6;
+const FEED_PREFETCH_AHEAD_PX = 420;
 const FEED_PREFETCH_DELAY_MS = 700;
 
 /// Remounts of Home should open a fresh stream. The first entry in a session

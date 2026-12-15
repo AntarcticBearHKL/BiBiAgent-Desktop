@@ -249,7 +249,11 @@ struct App {
 struct PrefetchState {
     generation: AtomicU64,
     queued: std::sync::Mutex<HashSet<String>>,
+    /// Normal feed lookahead: two cards at a time.
     slots: Arc<tokio::sync::Semaphore>,
+    /// Hover priority: starts immediately without waiting behind the feed
+    /// lookahead queue, so the card the pointer is on warms first.
+    hot_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl PrefetchState {
@@ -257,7 +261,8 @@ impl PrefetchState {
         Self {
             generation: AtomicU64::new(0),
             queued: std::sync::Mutex::new(HashSet::new()),
-            slots: Arc::new(tokio::sync::Semaphore::new(1)),
+            slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            hot_slots: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 }
@@ -1268,8 +1273,16 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             if bvid.is_empty() {
                 return Ok(json!(false));
             }
+            let priority = params
+                .get("priority")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let generation = app.prefetch.generation.load(Ordering::SeqCst);
-            let key = format!("{generation}:{bvid}:{cid}");
+            let key = if priority {
+                format!("h:{generation}:{bvid}:{cid}")
+            } else {
+                format!("{generation}:{bvid}:{cid}")
+            };
             {
                 let Ok(mut queued) = app.prefetch.queued.lock() else {
                     return Ok(json!(false));
@@ -1279,9 +1292,14 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 }
             }
             let state = app.prefetch.clone();
+            let slots = if priority {
+                state.hot_slots.clone()
+            } else {
+                state.slots.clone()
+            };
             let job_params = params.clone();
             tokio::spawn(async move {
-                let Ok(permit) = state.slots.clone().acquire_owned().await else {
+                let Ok(permit) = slots.acquire_owned().await else {
                     if let Ok(mut queued) = state.queued.lock() {
                         queued.remove(&key);
                     }
@@ -2886,7 +2904,12 @@ fn config_from_params(
 async fn replace_player(app: &Arc<App>, params: Value) -> Rpc<Value> {
     let id = player_id(&params);
     let settings = settings::load();
-    let config = config_from_params(&params, &settings, None);
+    // Left-click replace bypasses Player::open, so apply the same saved
+    // quality / codec / audio preference the feed prefetch used. Otherwise
+    // prefetch warms one DASH representation and replace opens another.
+    let config = native_player::apply_saved_stream_prefs(config_from_params(
+        &params, &settings, None,
+    ));
     {
         let guard = app.players.lock().await;
         let Some(player) = guard.get(&id) else {

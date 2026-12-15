@@ -96,12 +96,11 @@ pub fn prewarm_gpu(done: impl FnOnce() + Send + 'static) -> bool {
         .is_ok()
 }
 
-/// Resolve the exact player source for one video/audio configuration and warm
-/// only its opening cache chunks. Feed cards call this ahead of the click, so
-/// the player finds chunk 0 and the first audio chunk already on disk without
-/// downloading the whole file for videos the owner never opens.
-pub fn prefetch_media(mut config: PlayerConfig) -> Result<()> {
-    let state = PlayerState::load();
+/// Fill fields the caller left open with the saved player stream preference.
+/// `Player::open`, left-click replace and feed prefetch must all resolve the
+/// exact same video/audio representation or their cache keys would differ
+/// (HEVC prefix vs AV1 player, which made prefetch useless on 4K VBR videos).
+fn fill_saved_stream_prefs(config: &mut PlayerConfig, state: &PlayerState) {
     if config.quality_qn.is_none() {
         config.quality_qn = state.quality_qn;
     }
@@ -111,6 +110,22 @@ pub fn prefetch_media(mut config: PlayerConfig) -> Result<()> {
     if config.audio_index.is_none() {
         config.audio_index = state.audio_index;
     }
+}
+
+/// Apply the saved player stream preference to a config built outside
+/// `Player::open` (replace / prefetch).
+pub fn apply_saved_stream_prefs(mut config: PlayerConfig) -> PlayerConfig {
+    let state = PlayerState::load();
+    fill_saved_stream_prefs(&mut config, &state);
+    config
+}
+
+/// Resolve the exact player source for one video/audio configuration and warm
+/// only its opening cache chunks. Feed cards call this ahead of the click, so
+/// the player finds chunk 0 and the first audio chunk already on disk without
+/// downloading the whole file for videos the owner never opens.
+pub fn prefetch_media(config: PlayerConfig) -> Result<()> {
+    let mut config = apply_saved_stream_prefs(config);
     // Feed prefetch always starts at byte zero and must not wait for the
     // resume-history lookup. start_ms = 1 skips that lookup while selecting
     // exactly the same video/audio tracks the player will open.
@@ -300,15 +315,7 @@ impl Player {
         // an explicit --quality/quality_qn still wins. A video that lacks the
         // stored tier falls back inside `source::resolve`.
         let mut config = config;
-        if config.quality_qn.is_none() {
-            config.quality_qn = state.quality_qn;
-        }
-        if config.quality_codecid.is_none() {
-            config.quality_codecid = state.quality_codecid;
-        }
-        if config.audio_index.is_none() {
-            config.audio_index = state.audio_index;
-        }
+        fill_saved_stream_prefs(&mut config, &state);
         let (command_tx, command_rx) = mpsc::channel();
         let (danmaku_tx, danmaku_rx) = mpsc::channel();
         let engine_danmaku_tx = danmaku_tx.clone();
