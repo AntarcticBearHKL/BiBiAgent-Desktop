@@ -771,13 +771,11 @@ pub struct Layout {
     /// 3 s undo toast (屏蔽该用户) and its 撤销 button.
     pub undo_toast: Rect,
     pub undo_button: Rect,
-    /// Right-click precision seek panel: heatmap, A/B loop and frame wheel.
+    /// Right-click precision seek panel: heatmap track, time ruler and the
+    /// playback-speed wheel as its bottom row.
     pub precision: Rect,
     pub precision_track: Rect,
     pub precision_wheel: Rect,
-    /// Speed panel: one full-width speed ruler, same form as the precision
-    /// frame wheel.
-    pub speed_panel: Rect,
     pub speed_wheel: Rect,
     pub hints_y: f32,
 }
@@ -1267,12 +1265,12 @@ impl Layout {
             bottom: undo_toast.bottom - 6.0 * s,
         };
         // Precision panel: the toolbar grows upward from one fixed bottom
-        // anchor. It is noticeably wider than the compact toolbar and morphs
-        // out of the pill on the same centre line. Two rows only: a
-        // full-width energy/progress bar, then a full-width time ruler. No
-        // header, A/B row or frame-step field. A tight 12/14px rim keeps the
-        // two rows close to the paper edge.
-        let precision_h = 112.0 * s;
+        // anchor. It is wider and taller than the compact toolbar and morphs
+        // out of the pill on the same centre line. Three rows: a full-width
+        // energy/progress bar, a full-width time ruler, and the playback-speed
+        // wheel sharing the bottom row. No header, A/B row or frame-step
+        // field. Tight 12/14px rims keep the rows close to the paper edge.
+        let precision_h = 170.0 * s;
         let precision_w = (760.0 * s).min((ui_w - 8.0 * s).max(320.0 * s));
         let precision_cx = (toolbar.left + toolbar.right) * 0.5;
         let precision_left = (precision_cx - precision_w * 0.5)
@@ -1299,11 +1297,12 @@ impl Layout {
             right: content_right,
             bottom: wheel_top + 48.0 * s,
         };
-
-        // Speed panel: the toolbar itself becomes one flat horizontal picker
-        // wheel. One surface, no inset chip and no second border.
-        let speed_panel = toolbar;
-        let speed_wheel = toolbar;
+        let speed_wheel = Rect {
+            left: content_left,
+            top: wheel_top + 58.0 * s,
+            right: content_right,
+            bottom: wheel_top + 106.0 * s,
+        };
         Self {
             scale: s,
             width,
@@ -1367,7 +1366,6 @@ impl Layout {
             precision,
             precision_track,
             precision_wheel,
-            speed_panel,
             speed_wheel,
             hints_y: 0.0,
         }
@@ -2106,7 +2104,10 @@ pub struct UiModel {
     /// Stop in the wheel's selection window while dragging; equals
     /// `speed_preview` at rest. The labels scroll around this stop.
     pub speed_base: f32,
-    /// Bottom-panel mode: 0 toolbar, 1 precision seek, 2 playback speed.
+    /// Visual speed-wheel displacement from the selection window, in pixels;
+    /// independent from the time ruler's `tuner_offset`.
+    pub speed_offset: f32,
+    /// Bottom-panel mode: 0 toolbar, 1 precision seek, 2 speed-opened seek.
     pub panel: u8,
     pub fps: f32,
     /// Measured danmaku-layer presents per second over the last 1 s window.
@@ -2138,6 +2139,7 @@ pub struct UiModel {
     /// Eased toolbar→precision morph, 0..1.
     pub precision_mix: f32,
     pub heatmap: [u8; HEAT_BUCKETS],
+    /// Visual time-ruler displacement (precision seek only).
     pub tuner_offset: f32,
     pub danmaku_visible: bool,
     pub danmaku_total: usize,
@@ -2310,8 +2312,6 @@ pub struct Overlay {
     hud_format: IDWriteTextFormat,
     /// Smaller face for the speed wheel's neighbour labels.
     speed_scale_format: IDWriteTextFormat,
-    /// The value inside the wheel's centre window.
-    speed_value_format: IDWriteTextFormat,
     /// Info tab's small section and field label.
     info_label_format: IDWriteTextFormat,
     /// Info tab's description body, with a more generous line box.
@@ -2589,8 +2589,6 @@ impl Overlay {
             )?;
             let hud_format = mono_format(&dwrite, 10.5 * s)?;
             let speed_scale_format = mono_format(&dwrite, 9.5 * s)?;
-            let speed_value_format =
-                mono_format_weight(&dwrite, 17.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let info_label_format =
                 text_format(&dwrite, 10.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let info_body_format = text_format(&dwrite, 13.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -2760,7 +2758,6 @@ impl Overlay {
                 (&wrap_comment, 12.5 * s, 400),
                 (&hud_format, 10.5 * s, 400),
                 (&speed_scale_format, 9.5 * s, 400),
-                (&speed_value_format, 17.5 * s, 600),
                 (&info_label_format, 10.5 * s, 600),
                 (&info_body_format, 13.5 * s, 400),
                 (&hint_format, 11.0 * s, 400),
@@ -2848,7 +2845,6 @@ impl Overlay {
                 wrap_comment,
                 hud_format,
                 speed_scale_format,
-                speed_value_format,
                 info_label_format,
                 info_body_format,
                 hint_format,
@@ -8136,11 +8132,11 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         }
     }
 
-    /// One paper card that morphs between the toolbar and a bottom panel
-    /// (precision seek or playback speed). The toolbar content fades out over
-    /// the first part of the morph, the panel content fades in over the
-    /// second, and the panel rows are clipped by the growing card so they are
-    /// revealed from the bottom.
+    /// One paper card that morphs between the toolbar and the precision panel
+    /// (progress bar, time ruler and playback-speed wheel). The toolbar
+    /// content fades out over the first part of the morph, the panel content
+    /// fades in over the second, and the panel rows are clipped by the growing
+    /// card so they are revealed from the bottom.
     unsafe fn draw_bottom_panel(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let mix = model.precision_mix.clamp(0.0, 1.0);
@@ -8148,17 +8144,9 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         // the card eases out of the pill and settles without a last-frame
         // snap even after a fast open/close toggle.
         let ease = mix * mix * mix * (mix * (mix * 6.0 - 15.0) + 10.0);
-        let target = if model.panel == 2 {
-            layout.speed_panel
-        } else {
-            layout.precision
-        };
+        let target = layout.precision;
         let card = lerp_rect(layout.panel, target, ease);
-        if model.panel == 2 {
-            self.draw_home_panel_plain(card, 12.0 * s, card, model.light_sidebar);
-        } else {
-            self.draw_home_panel(card, 12.0 * s, card, model.light_sidebar);
-        }
+        self.draw_home_panel(card, 12.0 * s, card, model.light_sidebar);
 
         // The toolbar clears the card first; the panel fades in behind it
         // over a longer overlap. Both fades use a smoothstep of their own so
@@ -8223,17 +8211,13 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             }
             self.d2d.PopAxisAlignedClip();
         }
-        if model.panel == 1 && model.precision_mix > 0.5 {
+        if model.panel != 0 && model.precision_mix > 0.5 {
             self.draw_precision_preview(model, layout);
         }
     }
 
     unsafe fn draw_panel_content(&mut self, model: &UiModel, layout: &Layout) {
-        if model.panel == 2 {
-            self.draw_speed(model, layout);
-        } else {
-            self.draw_precision(model, layout);
-        }
+        self.draw_precision(model, layout);
     }
 
     /// 36px coral play/pause cell shared by the toolbar and the precision
@@ -8283,61 +8267,20 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         }
     }
 
-    /// Playback speed: one flat picker wheel filling the toolbar. The wheel
-    /// owns the drag and wheel input; there are no presets or extra readout.
-    unsafe fn draw_speed(&mut self, model: &UiModel, layout: &Layout) {
-        let speed = crate::speed::clamp(model.speed_preview);
-        self.draw_speed_wheel(layout, speed, model.speed_base, model.tuner_offset);
-    }
-
-    /// A flat horizontal picker wheel modelled on the precision frame ruler:
-    /// every speed stop owns one tick, the reel travels under a fixed centre
-    /// aim line, and a tall red needle marks the stop under the middle. The
-    /// selected value is read out above the ruler, so the red line never
-    /// crosses a label.
-    unsafe fn draw_speed_wheel(&self, layout: &Layout, speed: f32, base: f32, offset: f32) {
+    /// Playback speed wheel inside the precision panel's bottom row. Every
+    /// speed stop owns one vertical tick and one label; the reel travels under
+    /// the fixed centre aim line and the selected stop keeps its own tick and
+    /// label visible. There is no separate readout above the wheel.
+    unsafe fn draw_speed_wheel(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let card = layout.speed_wheel;
         let centre = (card.left + card.right) * 0.5;
         let gap = crate::speed::WHEEL_GAP * s;
-        let base_index = crate::speed::index_of(base) as f32;
+        let base_index = crate::speed::index_of(model.speed_base) as f32;
+        let offset = model.speed_offset;
 
-        // Readout: the number carries the emphasis, the unit steps down to
-        // secondary ink so `1.0倍` reads as a value, not a sentence.
-        let label = crate::speed::label(speed);
-        let number = label.trim_end_matches('倍');
-        let unit = "倍";
-        let number_w = self.text_width(number, &self.speed_value_format);
-        let unit_w = self.text_width(unit, &self.small_format);
-        let unit_gap = 1.2 * s;
-        let total = number_w + unit_gap + unit_w;
-        let start = centre - total * 0.5;
-        let baseline = card.top + 23.0 * s;
-        self.text_on_baseline(
-            number,
-            start,
-            baseline,
-            number_w + 2.0 * s,
-            &self.speed_value_format,
-            &self.accent_blue,
-        );
-        self.text_on_baseline(
-            unit,
-            start + number_w + unit_gap,
-            baseline,
-            unit_w + 2.0 * s,
-            &self.small_format,
-            &self.text_dim,
-        );
-
-        let strip = Rect {
-            left: card.left + 12.0 * s,
-            top: card.top + 31.0 * s,
-            right: card.right - 12.0 * s,
-            bottom: card.bottom - 9.0 * s,
-        };
         let strip_round = D2D1_ROUNDED_RECT {
-            rect: to_d2d(strip),
+            rect: to_d2d(card),
             radiusX: 10.0 * s,
             radiusY: 10.0 * s,
         };
@@ -8345,92 +8288,36 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         self.d2d
             .DrawRoundedRectangle(&strip_round, &self.panel_border, 1.0 * s, None);
 
-        let label_top = strip.top + 5.0 * s;
-        let label_bottom = strip.top + 18.0 * s;
+        let label_top = card.top + 5.0 * s;
+        let label_bottom = card.top + 18.0 * s;
         let tick_top = label_bottom + 4.0 * s;
-        let baseline_y = strip.bottom - 8.0 * s;
-        // The ruler needs a floor: ticks stand on this hairline instead of
-        // floating in the middle of the inset.
+        let baseline_y = card.bottom - 8.0 * s;
         self.line(
-            strip.left + 8.0 * s,
+            card.left + 8.0 * s,
             baseline_y,
-            strip.right - 8.0 * s,
+            card.right - 8.0 * s,
             baseline_y,
             1.0 * s,
             &self.sidebar_panel_line,
         );
 
         let clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
-            left: strip.left + 1.0 * s,
-            top: strip.top + 1.0 * s,
-            right: strip.right - 1.0 * s,
-            bottom: strip.bottom - 1.0 * s,
+            left: card.left + 1.0 * s,
+            top: card.top + 1.0 * s,
+            right: card.right - 1.0 * s,
+            bottom: card.bottom - 1.0 * s,
         };
         self.d2d
             .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        for (index, value) in crate::speed::TICKS.iter().enumerate() {
-            let x = centre + (index as f32 - base_index) * gap + offset;
-            if x < strip.left - 30.0 * s || x > strip.right + 30.0 * s {
-                continue;
-            }
-            let at_aim = (x - centre).abs() < 1.0 * s;
-            if !at_aim {
-                let major = value.fract().abs() < 0.001;
-                let distance = (x - centre).abs() / gap;
-                let (top, width, brush): (f32, f32, &ID2D1SolidColorBrush) = if major {
-                    (tick_top, 1.6 * s, &self.accent_blue)
-                } else if distance < 1.6 {
-                    (tick_top + 4.0 * s, 1.0 * s, &self.text_dim)
-                } else if distance < 3.6 {
-                    (tick_top + 4.0 * s, 1.0 * s, &self.text_faint)
-                } else {
-                    (tick_top + 4.0 * s, 1.0 * s, &self.sidebar_text_faint)
-                };
-                self.line(x, top, x, baseline_y, width, brush);
-                if major {
-                    self.line(
-                        x - 3.5 * s,
-                        tick_top,
-                        x + 3.5 * s,
-                        tick_top,
-                        1.0 * s,
-                        &self.accent_blue,
-                    );
-                }
-            }
-            if !at_aim {
-                let distance = (x - centre).abs() / gap;
-                let brush = if distance < 1.6 {
-                    &self.text_dim
-                } else if distance < 3.6 {
-                    &self.text_faint
-                } else {
-                    &self.sidebar_text_faint
-                };
-                self.text_centered(
-                    &crate::speed::label(*value),
-                    Rect {
-                        left: x - 28.0 * s,
-                        top: label_top,
-                        right: x + 28.0 * s,
-                        bottom: label_bottom,
-                    },
-                    &self.speed_scale_format,
-                    brush,
-                );
-            }
-        }
-        self.d2d.PopAxisAlignedClip();
-
-        // Full-height centred needle with rounded caps. The stop under it is
-        // the one that will be committed; the centre label is omitted above.
+        // The red aim needle sits behind the ticks and below the labels, so
+        // the selected stop's own tick and value stay visible on top of it.
         let aim_w = 2.5 * s;
         let aim_rect = Rect {
             left: centre - aim_w * 0.5,
-            top: strip.top + 3.0 * s,
+            top: label_bottom,
             right: centre + aim_w * 0.5,
-            bottom: strip.bottom - 3.0 * s,
+            bottom: card.bottom - 4.0 * s,
         };
         let aim_round = D2D1_ROUNDED_RECT {
             rect: to_d2d(aim_rect),
@@ -8438,6 +8325,51 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             radiusY: aim_w * 0.5,
         };
         self.d2d.FillRoundedRectangle(&aim_round, &self.aim_line);
+
+        for (index, value) in crate::speed::TICKS.iter().enumerate() {
+            let x = centre + (index as f32 - base_index) * gap + offset;
+            if x < card.left - 30.0 * s || x > card.right + 30.0 * s {
+                continue;
+            }
+            let at_aim = (x - centre).abs() < 1.0 * s;
+            let major = value.fract().abs() < 0.001;
+            let distance = (x - centre).abs() / gap;
+            let (top, width, brush): (f32, f32, &ID2D1SolidColorBrush) = if at_aim {
+                (tick_top, 1.6 * s, &self.accent_blue)
+            } else if major {
+                (tick_top, 1.6 * s, &self.accent_blue)
+            } else if distance < 1.6 {
+                (tick_top + 4.0 * s, 1.0 * s, &self.text_dim)
+            } else if distance < 3.6 {
+                (tick_top + 4.0 * s, 1.0 * s, &self.text_faint)
+            } else {
+                (tick_top + 4.0 * s, 1.0 * s, &self.sidebar_text_faint)
+            };
+            // Every stop is a plain vertical line; major stops stay blue and
+            // full height, without the old T-shaped cap.
+            self.line(x, top, x, baseline_y, width, brush);
+            let label_brush = if at_aim {
+                &self.accent_blue
+            } else if distance < 1.6 {
+                &self.text_dim
+            } else if distance < 3.6 {
+                &self.text_faint
+            } else {
+                &self.sidebar_text_faint
+            };
+            self.text_centered(
+                &crate::speed::label(*value),
+                Rect {
+                    left: x - 28.0 * s,
+                    top: label_top,
+                    right: x + 28.0 * s,
+                    bottom: label_bottom,
+                },
+                &self.speed_scale_format,
+                label_brush,
+            );
+        }
+        self.d2d.PopAxisAlignedClip();
     }
 
     /// Hover storyboard + exact time bubble for the precision panel's heatmap
@@ -8694,6 +8626,8 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             &self.aim_line,
         );
 
+        // Playback speed shares the panel's bottom row, right below the ruler.
+        self.draw_speed_wheel(model, layout);
     }
 
     /// The toolbar is the same home-page paper as the sidebar lane: an opaque
@@ -8705,11 +8639,6 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
     /// through and every floating panel shares one material.
     unsafe fn draw_home_panel(&self, rect: Rect, radius: f32, origin: Rect, light: bool) {
         self.draw_home_panel_stroke(rect, radius, origin, light, true);
-    }
-
-    /// The speed card is the whole toolbar: same paper, no rim.
-    unsafe fn draw_home_panel_plain(&self, rect: Rect, radius: f32, origin: Rect, light: bool) {
-        self.draw_home_panel_stroke(rect, radius, origin, light, false);
     }
 
     unsafe fn draw_home_panel_stroke(
@@ -9234,6 +9163,8 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             let active = match index {
                 TB_PRECISION => model.panel == 1 && model.precision_mix > 0.001,
                 TB_SPEED => model.panel == 2 && model.precision_mix > 0.001,
+                // Both buttons open the merged precision panel; the one that
+                // opened it wears the active wash while the toolbar is fading.
                 TB_MUTE => model.muted,
                 TB_DANMAKU => model.danmaku_popup,
                 TB_INFO => model.sidebar_open && model.sidebar_tab == SidebarTab::Info,
@@ -12431,31 +12362,40 @@ mod tests {
     }
 
     #[test]
-    fn precision_is_one_bar_and_one_full_width_wheel() {
+    fn precision_holds_bar_ruler_and_speed_wheel() {
         for width in [640.0, 800.0, 1200.0, 1600.0] {
             let layout = Layout::new(width, 700.0, 1.0, false, false, false);
             let panel = layout.precision;
             assert!(
-                (panel.height() - 112.0).abs() < 0.01,
-                "precision panel should have only two rows at {width}: {panel:?}"
+                (panel.height() - 170.0).abs() < 0.01,
+                "precision panel should have three rows at {width}: {panel:?}"
             );
             assert!(
                 layout.precision_track.left >= panel.left
                     && layout.precision_track.right <= panel.right,
                 "progress bar leaves the panel at {width}"
             );
-            assert!(
-                (layout.precision_track.left - layout.precision_wheel.left).abs() < 0.01
-                    && (layout.precision_track.right - layout.precision_wheel.right).abs() < 0.01,
-                "wheel must span the same full width as the progress bar at {width}"
-            );
+            for row in [layout.precision_track, layout.precision_wheel, layout.speed_wheel] {
+                assert!(
+                    row.left >= panel.left && row.right <= panel.right,
+                    "row leaves the panel at {width}: {row:?}"
+                );
+            }
+            for row in [layout.precision_wheel, layout.speed_wheel] {
+                assert!(
+                    (layout.precision_track.left - row.left).abs() < 0.01
+                        && (layout.precision_track.right - row.right).abs() < 0.01,
+                    "wheel must span the same full width as the progress bar at {width}"
+                );
+            }
             assert!(
                 layout.precision_wheel.top > layout.precision_track.bottom
-                    && layout.precision_wheel.bottom <= panel.bottom,
-                "wheel is not the second row at {width}"
+                    && layout.speed_wheel.top > layout.precision_wheel.bottom
+                    && layout.speed_wheel.bottom <= panel.bottom,
+                "rows are out of order at {width}"
             );
             assert!(
-                layout.precision_wheel.width() > 0.0,
+                layout.precision_wheel.width() > 0.0 && layout.speed_wheel.width() > 0.0,
                 "wheel has no width at {width}"
             );
         }
@@ -12640,12 +12580,9 @@ mod tests {
         assert!(layout.divider3.left >= layout.toolbar_buttons[TB_CLIP].right);
         assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!((layout.precision.width() - 760.0).abs() < 0.01);
-        assert!((layout.speed_panel.height() - layout.panel.height()).abs() < 0.01);
-        assert!((layout.speed_panel.width() - layout.panel.width()).abs() < 0.01);
-        assert!((layout.speed_wheel.left - layout.speed_panel.left).abs() < 0.01);
-        assert!((layout.speed_wheel.right - layout.speed_panel.right).abs() < 0.01);
-        assert!((layout.speed_wheel.top - layout.speed_panel.top).abs() < 0.01);
-        assert!((layout.speed_wheel.bottom - layout.speed_panel.bottom).abs() < 0.01);
+        assert!((layout.precision.height() - 170.0).abs() < 0.01);
+        assert!(layout.speed_wheel.top > layout.precision_wheel.bottom);
+        assert!(layout.speed_wheel.bottom <= layout.precision.bottom);
         assert!(
             ((layout.precision.left + layout.precision.right)
                 - (layout.panel.left + layout.panel.right))

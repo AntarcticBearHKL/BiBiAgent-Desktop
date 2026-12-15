@@ -770,8 +770,7 @@ struct Engine {
     precision_morph_start: Instant,
     /// Frame-step dropdown in the precision panel.
     precision_step_open: bool,
-    /// Speed panel (the second bottom-panel mode) and its live drag value.
-    speed_open: bool,
+    /// The merged precision panel is open (speed wheel lives in its bottom row).
     /// Left button is down on the speed wheel: press x and the stop it
     /// started from. The wheel is relative, like the frame wheel.
     speed_drag: Option<(f32, f32)>,
@@ -782,10 +781,13 @@ struct Engine {
     /// `speed_preview` at rest and freezes at the drag's start stop so the
     /// labels scroll with the finger.
     speed_base: f32,
+    /// Visual speed-wheel displacement from the selection window, in pixels.
+    /// Kept separate from `tuner_offset` because both wheels share one panel.
+    speed_offset: f32,
     /// Debounce for wheel notches: one session restart after the wheel stops.
     speed_commit_at: Option<Instant>,
-    /// Which bottom panel the morph card is showing: 0 toolbar, 1 precision,
-    /// 2 speed. Sticky through the close animation so the content can fade.
+    /// Which toolbar entry opened the merged panel: 0 toolbar, 1 precision,
+    /// 2 speed. Sticky through the close animation so the highlight fades.
     panel: u8,
     /// Wheel volume accumulator in percent. A standard notch is 120 units and
     /// moves 5%; precision touchpads send much smaller deltas, so they build up
@@ -1625,10 +1627,10 @@ impl Engine {
             precision_morph_from: 0.0,
             precision_morph_start: Instant::now(),
             precision_step_open: false,
-            speed_open: false,
             speed_drag: None,
             speed_preview: crate::speed::snap(speed),
             speed_base: crate::speed::snap(speed),
+            speed_offset: 0.0,
             speed_commit_at: None,
             panel: 0,
             wheel_volume_accum: 0.0,
@@ -2467,15 +2469,13 @@ impl Engine {
 
     /// ---------------------------------------------------------- precision seek
 
-    fn open_precision(&mut self) {
+    /// Open the merged precision panel: progress heatmap, time ruler and the
+    /// playback-speed wheel on its bottom row. `panel` only records which
+    /// toolbar button opened it (1 precision, 2 speed) for the brief toolbar
+    /// fade-out highlight.
+    fn open_panel(&mut self, panel: u8) {
         self.heatmap = build_heatmap(self.danmaku.items(), self.duration_ms);
-        if self.speed_open {
-            self.commit_speed_preview();
-            self.speed_open = false;
-            self.speed_drag = None;
-            self.speed_commit_at = None;
-        }
-        self.panel = 1;
+        self.panel = panel;
         self.precision_open = true;
         self.precision_dragging = false;
         self.precision_morph_from = self.precision_anim;
@@ -2483,6 +2483,13 @@ impl Engine {
         self.precision_step_open = false;
         self.tuner_drag = None;
         self.tuner_offset = 0.0;
+        self.pending_wheel_seek = None;
+        self.drag_preview = None;
+        self.speed_drag = None;
+        self.speed_preview = crate::speed::snap(self.speed);
+        self.speed_base = self.speed_preview;
+        self.speed_offset = 0.0;
+        self.speed_commit_at = None;
         // The precision panel replaces the toolbar, so any floating menu from
         // the toolbar is closed before the morph starts.
         self.close_dm_menu();
@@ -2495,7 +2502,15 @@ impl Engine {
         self.hover_preview = None;
         self.ui_dirty = true;
         self.note_activity();
-        log::line("precision seek opened");
+        if panel == 2 {
+            log::line(&format!("speed panel opened speed={:.2}", self.speed));
+        } else {
+            log::line("precision seek opened");
+        }
+    }
+
+    fn open_precision(&mut self) {
+        self.open_panel(1);
     }
 
     /// Toolbar button entry: open the precision panel, or return to the
@@ -2512,6 +2527,10 @@ impl Engine {
         if !self.precision_open {
             return;
         }
+        let from_speed = self.panel == 2;
+        // Closing the panel commits a pending speed preview (drag or wheel)
+        // instead of dropping it.
+        self.commit_speed_preview();
         self.precision_open = false;
         self.precision_dragging = false;
         self.precision_morph_from = self.precision_anim;
@@ -2519,69 +2538,34 @@ impl Engine {
         self.precision_step_open = false;
         self.tuner_drag = None;
         self.tuner_offset = 0.0;
+        self.pending_wheel_seek = None;
+        self.speed_drag = None;
+        self.speed_offset = 0.0;
+        self.speed_commit_at = None;
         self.drag_preview = None;
         self.hover_preview = None;
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
         self.ui_dirty = true;
-        log::line("precision seek closed");
+        log::line(if from_speed {
+            "speed panel closed"
+        } else {
+            "precision seek closed"
+        });
     }
 
     /// --------------------------------------------------------------- speed
 
     fn open_speed(&mut self) {
-        if self.precision_open {
-            self.precision_open = false;
-            self.precision_dragging = false;
-            self.precision_step_open = false;
-            self.drag_preview = None;
-            self.tuner_drag = None;
-            self.tuner_offset = 0.0;
-        }
-        self.panel = 2;
-        self.speed_open = true;
-        self.speed_drag = None;
-        self.speed_preview = crate::speed::snap(self.speed);
-        self.speed_base = self.speed_preview;
-        self.speed_commit_at = None;
-        self.tuner_offset = 0.0;
-        self.precision_morph_from = self.precision_anim;
-        self.precision_morph_start = Instant::now();
-        self.close_dm_menu();
-        self.loop_menu_open = false;
-        self.danmaku_popup = false;
-        self.dm_input_focus = false;
-        self.dm_time_focus = false;
-        self.settings_menu = None;
-        self.chrome_shown = true;
-        self.ui_dirty = true;
-        self.note_activity();
-        log::line(&format!("speed panel opened speed={:.2}", self.speed));
+        self.open_panel(2);
     }
 
     fn toggle_speed(&mut self) {
-        if self.speed_open {
-            self.close_speed();
+        if self.precision_open {
+            self.close_precision();
         } else {
             self.open_speed();
         }
-    }
-
-    fn close_speed(&mut self) {
-        if !self.speed_open {
-            return;
-        }
-        self.commit_speed_preview();
-        self.speed_open = false;
-        self.speed_drag = None;
-        self.speed_commit_at = None;
-        self.tuner_offset = 0.0;
-        self.precision_morph_from = self.precision_anim;
-        self.precision_morph_start = Instant::now();
-        self.chrome_shown = true;
-        self.last_mouse_activity = Instant::now();
-        self.ui_dirty = true;
-        log::line("speed panel closed");
     }
 
     /// Update the value shown in the panel without restarting the decoder.
@@ -2594,8 +2578,8 @@ impl Engine {
     /// Scroll the reel under the fixed selection window. Dragging left moves
     /// toward faster stops: the reel travels left and faster labels come in
     /// from the right. Every stop is one equal gap; the fractional travel is
-    /// kept in `tuner_offset` so labels glide until release, when the chosen
-    /// stop settles exactly in the window.
+    /// kept in `speed_offset` (independent from the time ruler's offset) so
+    /// labels glide until release, when the chosen stop settles in the window.
     fn drag_speed(&mut self, start_x: f32, start_speed: f32, x: f32) {
         let gap = crate::speed::WHEEL_GAP * self.overlay.layout.scale;
         let steps = (start_x - x) / gap;
@@ -2604,7 +2588,7 @@ impl Engine {
         );
         self.preview_speed(target);
         self.speed_base = start_speed;
-        self.tuner_offset = -steps * gap;
+        self.speed_offset = -steps * gap;
     }
 
     fn commit_speed_preview(&mut self) {
@@ -2627,18 +2611,6 @@ impl Engine {
         }
         self.speed_commit_at = None;
         self.commit_speed_preview();
-    }
-
-    fn handle_speed_click(&mut self, px: f32, py: f32) -> bool {
-        let layout = self.overlay.layout;
-        if layout.speed_wheel.contains(px, py) {
-            self.speed_drag = Some((px, self.speed_preview));
-            self.speed_base = self.speed_preview;
-            self.speed_commit_at = None;
-            self.tuner_offset = 0.0;
-            return true;
-        }
-        layout.speed_panel.contains(px, py)
     }
 
     /// A and B are the only loop controls: once both points are set the
@@ -3280,11 +3252,7 @@ impl Engine {
     /// every loop turn; marks the UI dirty while either is still moving, so
     /// the 16 ms redraw path stays active for the whole animation.
     fn advance_precision_anim(&mut self) {
-        let target = if self.precision_open || self.speed_open {
-            1.0
-        } else {
-            0.0
-        };
+        let target = if self.precision_open { 1.0 } else { 0.0 };
         let progress = (self.precision_morph_start.elapsed().as_secs_f32() / 0.44).clamp(0.0, 1.0);
         let next = self.precision_morph_from + (target - self.precision_morph_from) * progress;
         if (next - self.precision_anim).abs() > 0.0001 {
@@ -3295,7 +3263,7 @@ impl Engine {
             self.precision_anim = target;
             self.ui_dirty = true;
         }
-        if self.tuner_drag.is_none() && self.speed_drag.is_none() {
+        if self.tuner_drag.is_none() {
             let glide = -self.tuner_offset;
             if glide.abs() > 0.05 {
                 self.tuner_offset += glide * 0.42;
@@ -3305,10 +3273,19 @@ impl Engine {
                 self.ui_dirty = true;
             }
         }
+        if self.speed_drag.is_none() {
+            let glide = -self.speed_offset;
+            if glide.abs() > 0.05 {
+                self.speed_offset += glide * 0.42;
+                self.ui_dirty = true;
+            } else if self.speed_offset != 0.0 {
+                self.speed_offset = 0.0;
+                self.ui_dirty = true;
+            }
+        }
         // Keep the panel kind through the close animation so its content can
         // fade with the card; only forget it once the toolbar is fully back.
-        if !self.precision_open && !self.speed_open && self.precision_anim <= 0.0001 && self.panel != 0
-        {
+        if !self.precision_open && self.precision_anim <= 0.0001 && self.panel != 0 {
             self.panel = 0;
             self.ui_dirty = true;
         }
@@ -3326,6 +3303,17 @@ impl Engine {
 
     fn handle_precision_click(&mut self, px: f32, py: f32) -> bool {
         let layout = self.overlay.layout;
+        if layout.speed_wheel.contains(px, py) {
+            self.speed_drag = Some((px, self.speed_preview));
+            self.speed_base = self.speed_preview;
+            self.speed_commit_at = None;
+            self.speed_offset = 0.0;
+            self.tuner_drag = None;
+            self.precision_dragging = false;
+            self.pending_wheel_seek = None;
+            self.ui_dirty = true;
+            return true;
+        }
         if layout.precision_wheel.contains(px, py) {
             let start = self.drag_preview.unwrap_or_else(|| self.position_now());
             self.tuner_drag = Some((px, start));
@@ -5382,6 +5370,7 @@ impl Engine {
         let shown = crate::speed::snap(speed);
         self.speed_preview = shown;
         self.speed_base = shown;
+        self.speed_offset = 0.0;
         self.speed_commit_at = None;
         if (speed - self.speed).abs() < 0.001 {
             return;
@@ -7999,7 +7988,7 @@ impl Engine {
                     return;
                 }
                 if self.speed_drag.take().is_some() {
-                    self.tuner_offset = 0.0;
+                    self.speed_offset = 0.0;
                     self.commit_speed_preview();
                     return;
                 }
@@ -8042,7 +8031,6 @@ impl Engine {
                 }
                 if layout.panel.contains(x as f32, y as f32)
                     || (self.precision_open && layout.precision.contains(x as f32, y as f32))
-                    || (self.speed_open && layout.speed_panel.contains(x as f32, y as f32))
                     || (self.sidebar_open && layout.sidebar.contains(x as f32, y as f32))
                 {
                     return;
@@ -8094,53 +8082,52 @@ impl Engine {
                     }
                     return;
                 }
-                if self.speed_open {
-                    let over_panel = self
-                        .pointer
-                        .map(|(x, y)| self.overlay.layout.speed_panel.contains(x, y))
-                        .unwrap_or(false);
-                    if over_panel {
-                        let raw = (delta as f32 / 120.0).round() as i32;
-                        if raw != 0 {
-                            // One notch is one wheel stop. The restart is
-                            // debounced: the session must not be rebuilt per
-                            // notch.
-                            let next = crate::speed::stepped(self.speed_preview, raw);
-                            self.preview_speed(next);
-                            self.speed_base = self.speed_preview;
-                            // Let the wheel glide one stop instead of snapping.
-                            // The new base sits one gap off-centre, then the
-                            // idle glide above eases it under the red needle.
-                            self.tuner_offset =
-                                raw as f32 * crate::speed::WHEEL_GAP * self.overlay.layout.scale;
-                            self.speed_commit_at =
-                                Some(Instant::now() + Duration::from_millis(260));
-                        }
-                    }
-                    return;
-                }
                 if self.precision_open {
                     let over_panel = self
                         .pointer
                         .map(|(x, y)| self.overlay.layout.precision.contains(x, y))
                         .unwrap_or(false);
                     if over_panel {
-                        let raw = (delta as f32 / 120.0).round() as i64;
-                        if raw != 0 {
-                            // Wheel-down is forward, matching drag-left. Every
-                            // notch only moves the preview and restarts the
-                            // idle countdown; the single real seek happens in
-                            // `poll_pending_wheel_seek` after the notches stop.
-                            // The whole jump is parked in `tuner_offset` and
-                            // the idle glide above carries the scale into the
-                            // new second instead of snapping it.
-                            let step = -raw;
-                            let gap = 12.0 * self.scale;
-                            self.tuner_offset -= step as f32 * gap;
-                            if let Some(target) = self.nudge_time(step.saturating_mul(1000)) {
-                                self.pending_wheel_seek = Some((target, Instant::now()));
+                        let over_speed = self
+                            .pointer
+                            .map(|(x, y)| self.overlay.layout.speed_wheel.contains(x, y))
+                            .unwrap_or(false);
+                        if over_speed {
+                            let raw = (delta as f32 / 120.0).round() as i32;
+                            if raw != 0 {
+                                // One notch is one wheel stop. The restart is
+                                // debounced: the session must not be rebuilt per
+                                // notch.
+                                let next = crate::speed::stepped(self.speed_preview, raw);
+                                self.preview_speed(next);
+                                self.speed_base = self.speed_preview;
+                                // Let the speed wheel glide one stop instead of
+                                // snapping. The new base sits one gap off-centre,
+                                // then the idle glide eases it under the needle.
+                                self.speed_offset = raw as f32
+                                    * crate::speed::WHEEL_GAP
+                                    * self.overlay.layout.scale;
+                                self.speed_commit_at =
+                                    Some(Instant::now() + Duration::from_millis(260));
                             }
-                            self.ui_dirty = true;
+                        } else {
+                            let raw = (delta as f32 / 120.0).round() as i64;
+                            if raw != 0 {
+                                // Wheel-down is forward, matching drag-left. Every
+                                // notch only moves the preview and restarts the
+                                // idle countdown; the single real seek happens in
+                                // `poll_pending_wheel_seek` after the notches stop.
+                                // The whole jump is parked in `tuner_offset` and
+                                // the idle glide above carries the time scale into
+                                // the new second instead of snapping it.
+                                let step = -raw;
+                                let gap = 12.0 * self.scale;
+                                self.tuner_offset -= step as f32 * gap;
+                                if let Some(target) = self.nudge_time(step.saturating_mul(1000)) {
+                                    self.pending_wheel_seek = Some((target, Instant::now()));
+                                }
+                                self.ui_dirty = true;
+                            }
                         }
                     }
                     return;
@@ -8286,14 +8273,6 @@ impl Engine {
             }
             if !layout.precision.contains(px, py) {
                 self.close_precision();
-            }
-        }
-        if self.speed_open {
-            if self.handle_speed_click(px, py) {
-                return;
-            }
-            if !layout.speed_panel.contains(px, py) {
-                self.close_speed();
             }
         }
         // Overlay layers first: the undo row and the context menu sit above
@@ -8485,10 +8464,6 @@ impl Engine {
             && self.is_picture_click(&layout, px, py)
         {
             self.close_toolbar_popups();
-            return;
-        }
-        if self.speed_open {
-            self.close_speed();
             return;
         }
         if self.precision_open {
@@ -11768,8 +11743,6 @@ impl Engine {
                 self.ui_dirty = true;
             } else if self.precision_open {
                 self.close_precision();
-            } else if self.speed_open {
-                self.close_speed();
             } else if self.sidebar_open {
                 self.set_sidebar(false, self.sidebar_tab);
             } else if self.fullscreen {
@@ -12381,7 +12354,6 @@ impl Engine {
             || self.drag_preview.is_some()
             || self.hover_preview.is_some()
             || self.precision_open
-            || self.speed_open
             || self.loop_menu_open
             || self.settings_menu.is_some()
             || self.loading
@@ -12523,6 +12495,7 @@ impl Engine {
             speed: self.speed,
             speed_preview: self.speed_preview,
             speed_base: self.speed_base,
+            speed_offset: self.speed_offset,
             panel: self.panel,
             fps: self.fps,
             danmaku_fps: self.danmaku_fps,
