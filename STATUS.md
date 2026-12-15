@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.173\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.174\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,13 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.174 视频打开全链路提速**：
+  - 媒体缓存改用进程级 HTTP/1.1 客户端并复用连接池；新缓存把探测与首块下载合并为一次 `Range bytes=0-<首块>` 请求，直接从 206 `Content-Range` 取总大小，响应体流式写入 chunk 0。
+  - 准备锁从 16 个哈希分片改为按精确媒体 id 互斥，消除音频/视频表示哈希碰撞导致的串行探测（实测某个 1080p 表示曾额外等待 1.28s）。
+  - 启动时只先用专用连接抓块 0 与 seek 估算块，完成后再展开后台 worker；循环读取器请求到未下载块时立刻起专用紧急连接，并把 playhead 更新为读取器真实请求的块，解决 16 路并发抢首块和 4K 续播 VBR 偏移导致的块 0 排队。
+  - 音频缓存解析移到独立线程，与 `waveOutOpen`/缓冲准备并行，2.5 秒未返回则回退直连 CDN；实测音频在视频首帧前就绪（`waited_ms=0`）。
+  - 悬停预热改为指针进入卡片立即触发（不再等 280ms 预览计时），搜索/动态等只带 bvid 的卡片也会预热：`video.prepare` 先读 `video_view` 再用真实 cid 预热 `playurl`；无 cid 解析把 `playurl` 与续播历史并行；续播历史首屏增加共享短缓存并在引擎启动与悬停时预热，消除点击后最多 800ms 的历史请求等待。
+  - 实测：1080p 冷缓存打开 2.36–3.78s → 1.65–1.72s；无 cid 悬停预热后解析 0ms、点击到起播 1.25–1.46s；4K HEVC 冷缓存续播 7.65s → 2.99–3.59s（网络正常时）；共享连接池预热后的替换打开 1.06s。
 - **0.9.173 对话时间统计**：
   - 标题栏本对话用量在总 token 与费用前新增用时（模型调用累计），悬停提示同步列出；对话记录列表的每个对话用时 / token / 费用与顶部合计继续保留。
   - `AgentView` 新增 `model_ms`，每次模型调用完成后累计，取消或失败的请求只要实际耗过时间也计入；切回旧对话时从 `chats.model_ms` 回填，标题栏与对话列表口径一致。
@@ -993,8 +1000,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.173.exe`（228,179,851 字节，SHA-256 `9932C5E46CEC3D785B17B4B835F2EC53F47C81BD570307E858E4C33E4A31310E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.173/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/O11A1 Setup 0.9.174.exe`（待构建）。
+- `release-0.9.174/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.174 验证：隔离 `O11A1_HOME` 冷缓存实测 1080p 新窗 1.65–1.72s、无 cid 悬停预热后解析 0ms / 点击到起播 1.25–1.46s、4K HEVC 冷缓存续播 2.99–3.59s、连接池预热后的替换打开 1.06s；音频在首帧前就绪；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
 - 0.9.173 验证：`o11a1-core` 300 项测试通过（覆盖对话 `model_ms` 持久化与恢复）；标题栏本对话用量显示用时 / token / 费用，对话列表每项显示用时并在顶部汇总合计；TypeScript typecheck 通过。
 - 0.9.172 验证（native QA，评论 3 条，侧栏）：修复前 `ui_draw_us≈40,000`，修复后 `ui_draw_us≈1,800`，60/120Hz 视频、弹幕和面板恢复正常；`native_player` 120 项测试、TypeScript 检查通过。
 - 0.9.171 验证：源码版 1920×1080 实测新播放器成为前台并压在主壳上；用 PowerShell 将主壳 / 播放器分别激活时按 Windows 前后顺序切换；所有窗口 `WS_EX_TOPMOST=false`，图片查看器和剪辑窗口不再强制置顶。

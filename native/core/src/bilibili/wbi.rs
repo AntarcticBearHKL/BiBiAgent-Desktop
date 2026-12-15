@@ -325,6 +325,9 @@ pub struct Session {
     pub(super) nav_cache: Mutex<Option<(Instant, NavOutcome)>>,
     pub(super) nav_gate: tokio::sync::Mutex<()>,
     pub(super) fingerprint_gate: tokio::sync::Mutex<()>,
+    /// Coalesces concurrent first-page history fetches (hover prewarm + the
+    /// player's resume lookup) into one request.
+    pub(super) history_gate: tokio::sync::Mutex<()>,
     /// Short-lived copies of the two requests the native player repeats on
     /// every open. A hover prefetch fills them, so the click path can reuse
     /// the exact same playurl/view response instead of paying the network
@@ -336,6 +339,8 @@ pub struct Session {
 pub(super) struct SourceCaches {
     pub(super) playurl: Mutex<HashMap<(String, u64), (Instant, super::feed::PlayInfo)>>,
     pub(super) view: Mutex<HashMap<String, (Instant, super::feed::VideoDetail)>>,
+    pub(super) resume_history:
+        Mutex<Option<(Instant, super::account::HistoryPage)>>,
 }
 
 struct SharedSession {
@@ -393,6 +398,7 @@ impl Session {
             nav_cache: Mutex::new(None),
             nav_gate: tokio::sync::Mutex::new(()),
             fingerprint_gate: tokio::sync::Mutex::new(()),
+            history_gate: tokio::sync::Mutex::new(()),
             sources: SourceCaches::default(),
         };
         // Risk-control cookies are warmed by the caller in the background; the
@@ -423,6 +429,7 @@ impl Session {
             nav_cache: Mutex::new(None),
             nav_gate: tokio::sync::Mutex::new(()),
             fingerprint_gate: tokio::sync::Mutex::new(()),
+            history_gate: tokio::sync::Mutex::new(()),
             sources: SourceCaches::default(),
         };
         // See `new`: fingerprinting is a background warm-up, not a gate.

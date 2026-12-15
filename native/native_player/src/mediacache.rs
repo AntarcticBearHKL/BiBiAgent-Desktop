@@ -129,19 +129,48 @@ pub struct CachedMedia {
 static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<CachedMedia>>>> = OnceLock::new();
 static PORT: OnceLock<u16> = OnceLock::new();
 static PORT_LOCK: Mutex<()> = Mutex::new(());
-/// Cache preparation is serialised per media id, not process-wide. Audio and
-/// video of the same player (and two players' sources) used to queue behind a
-/// single global lock while one representation probed the CDN, which delayed
-/// the decoder open by most of a second. Same-id preparation still takes one
-/// shard, so the sparse file cannot be created twice.
-const PREPARE_SHARDS: usize = 16;
-static PREPARE_LOCKS: [Mutex<()>; PREPARE_SHARDS] = [const { Mutex::new(()) }; PREPARE_SHARDS];
+/// Cache preparation is serialised per exact media id. A fixed 16-shard hash
+/// table let unrelated audio/video representations collide and queue a CDN
+/// probe behind another representation's network round-trip; a per-id mutex
+/// removes that false sharing while still guaranteeing one creator per file.
+static PREPARE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 
-fn prepare_lock(id: &str) -> &'static Mutex<()> {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    id.hash(&mut hasher);
-    &PREPARE_LOCKS[(hasher.finish() as usize) % PREPARE_SHARDS]
+fn prepare_lock(id: &str) -> Arc<Mutex<()>> {
+    let map = PREPARE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|error| error.into_inner());
+    if guard.len() > 512 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// One process-wide HTTP/1.1 client for all cache probes and range workers.
+/// Building a fresh `Client` per prepare discarded the connection pool, so
+/// every open paid DNS + TCP + TLS again before it could even start reading.
+/// Clones share the pool; a finished probe response is drained so its
+/// connection can be reused for the first range request.
+static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn http_client() -> Option<Client> {
+    if let Some(client) = HTTP_CLIENT.get() {
+        return Some(client.clone());
+    }
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        // One 512 KB range. A stalled CDN connection has to give up quickly:
+        // 300 seconds let a single wedged worker hide the whole read-ahead.
+        .timeout(Duration::from_secs(45))
+        .pool_idle_timeout(Duration::from_secs(120))
+        .pool_max_idle_per_host(MAX_WORKERS + 8)
+        .tcp_nodelay(true)
+        .http1_only()
+        .build()
+        .ok()?;
+    let _ = HTTP_CLIENT.set(client);
+    HTTP_CLIENT.get().cloned()
 }
 /// Bytes pulled from the CDN by every cache worker in this process. The
 /// player HUD samples this instead of the decoder process's loopback reads.
@@ -714,9 +743,9 @@ fn prepare_workers(
         }
     }
     // Two players (or the playlist prefetcher and a player) can ask for the
-    // same key at once. Only one must create/truncate the sparse file. The
-    // shard is chosen by media id, so audio and video prepare independently.
-    let _prepare_guard = prepare_lock(&id).lock().ok()?;
+    // same key at once. Only one must create/truncate the sparse file.
+    let lock = prepare_lock(&id);
+    let _prepare_guard = lock.lock().unwrap_or_else(|error| error.into_inner());
     if let Ok(map) = registry().lock() {
         if let Some(existing) = map.get(&id) {
             if !existing.failed() {
@@ -731,15 +760,9 @@ fn prepare_workers(
     // HTTP/1.1 gives every range worker its own connection. Bilibili's CDN
     // resets multiplexed HTTP/2 range bodies under eight-way concurrency
     // ("end of file before message length reached"), which used to abort a
-    // whole 4K video. One connection per worker is what download managers do.
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        // One 512 KB range. A stalled CDN connection has to give up quickly:
-        // 300 seconds let a single wedged worker hide the whole read-ahead.
-        .timeout(Duration::from_secs(45))
-        .http1_only()
-        .build()
-        .ok()?;
+    // whole 4K video. One connection per worker is what download managers do;
+    // the shared HTTP client keeps idle ones alive between opens.
+    let client = http_client()?;
     let header_map = header_map(headers);
 
     // A completed file survives app restarts; no network request is needed.
@@ -790,19 +813,41 @@ fn prepare_workers(
         }
     }
 
-    let (total, done, file, journal) = if let Some((total, done)) = resume {
+    let (total, done, file, journal, fresh_response) = if let Some((total, done)) = resume {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&path)
             .ok()?;
         let journal = open_journal(&dir, &id, total, false)?;
-        (total, done, file, journal)
+        (total, done, file, journal, None)
     } else {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&marker);
         let _ = std::fs::remove_file(&state_path);
-        let total = probe_total(&client, url, &header_map)?;
+        // Probe and first chunk in ONE range request: the 206 response's
+        // Content-Range gives the total size while its body is chunk 0
+        // itself. Previously an extra `bytes=0-0` request plus a second
+        // request for chunk 0 paid two CDN round-trips before the decoder
+        // had the MP4 header.
+        let response = client
+            .get(url)
+            .headers(header_map.clone())
+            .header(RANGE, format!("bytes=0-{}", CHUNK_BYTES - 1))
+            .send()
+            .ok()?;
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return None;
+        }
+        let content_range = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)?;
+        if !content_range.trim_start().starts_with("bytes 0-") {
+            return None;
+        }
+        let total = content_range_total(&content_range)?;
         if total < MIN_CACHE_BYTES {
             return None;
         }
@@ -817,7 +862,7 @@ fn prepare_workers(
             return None;
         }
         let journal = open_journal(&dir, &id, total, true)?;
-        (total, Vec::new(), file, journal)
+        (total, Vec::new(), file, journal, Some(response))
     };
     let chunks = chunks_for(total);
     let initial_chunk =
@@ -828,6 +873,9 @@ fn prepare_workers(
         if let Some(chunk) = chunk_states.get_mut(index) {
             *chunk = ChunkState::Done;
         }
+    }
+    if fresh_response.is_some() {
+        chunk_states[0] = ChunkState::Active;
     }
     if resumed_chunks > 0 {
         log::line(&format!(
@@ -879,14 +927,155 @@ fn prepare_workers(
         .clamp(1, MAX_WORKERS)
         .min(chunks)
         .max(1);
+    let prime_count = 1 + usize::from(initial_chunk != 0);
     log::line(&format!(
-        "media cache start id={id} bytes={total} chunks={chunks} workers={workers} resumed={resumed_chunks}"
+        "media cache start id={id} bytes={total} chunks={chunks} workers={workers} prime={prime_count} resumed={resumed_chunks}"
     ));
+    start_media_workers(
+        media.clone(),
+        client,
+        url.to_string(),
+        header_map,
+        initial_chunk,
+        workers,
+        fresh_response,
+    );
+    Some(media)
+}
+
+/// Priority chunks: chunk 0 carries the MP4 moov/index and is needed even for
+/// a resume seek, while `initial_chunk` is where the first picture lives.
+/// Fetch them before fanning the bulk workers out. Starting all 16 workers
+/// immediately made chunk 0 compete with fifteen other 512 KB ranges and
+/// delayed `avformat_open_input` by up to several seconds on 4K resumes.
+fn start_media_workers(
+    media: Arc<CachedMedia>,
+    client: Client,
+    url: String,
+    headers: HeaderMap,
+    initial_chunk: usize,
+    workers: usize,
+    fresh_response: Option<Response>,
+) {
+    let fallback_media = media.clone();
+    let fallback_client = client.clone();
+    let fallback_url = url.clone();
+    let fallback_headers = headers.clone();
+    let spawned = std::thread::Builder::new()
+        .name("media-cache-prime".into())
+        .spawn(move || {
+            let mut handles = Vec::new();
+            let mut priority = Vec::new();
+            if fresh_response.is_none() {
+                priority.push(0usize);
+            }
+            if initial_chunk != 0 {
+                priority.push(initial_chunk);
+            }
+            for index in priority {
+                if !claim_index(&media, index) {
+                    continue;
+                }
+                log::line(&format!(
+                    "media cache priority id={} chunk={index}",
+                    media.id
+                ));
+                media.workers.fetch_add(1, Ordering::SeqCst);
+                let worker_media = media.clone();
+                let client = client.clone();
+                let url = url.clone();
+                let headers = headers.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("media-cache-first".into())
+                    .spawn(move || {
+                        fetch_chunk(&worker_media, &client, &url, &headers, index);
+                        log::line(&format!(
+                            "media cache priority done id={} chunk={index}",
+                            worker_media.id
+                        ));
+                        worker_media.workers.fetch_sub(1, Ordering::SeqCst);
+                    });
+                match spawned {
+                    Ok(handle) => handles.push(handle),
+                    Err(_) => {
+                        media.workers.fetch_sub(1, Ordering::SeqCst);
+                        if let Ok(mut state) = media.state.lock() {
+                            if state.chunks.get(index) == Some(&ChunkState::Active) {
+                                state.chunks[index] = ChunkState::Pending;
+                            }
+                            media.ready.notify_all();
+                        }
+                    }
+                }
+            }
+            if let Some(response) = fresh_response {
+                media.workers.fetch_add(1, Ordering::SeqCst);
+                let (ok, error) = match stream_chunk_body(&media, response, 0) {
+                    Ok(()) => (true, String::new()),
+                    Err(reason) => (false, format!("{reason:#}")),
+                };
+                finish_chunk(&media, 0, ok, &error);
+                log::line(&format!(
+                    "media cache priority done id={} chunk=0",
+                    media.id
+                ));
+                media.workers.fetch_sub(1, Ordering::SeqCst);
+                if initial_chunk != 0 {
+                    // A resume seek: the reader's index lookup reports the
+                    // real byte offset a few milliseconds after chunk 0 lands.
+                    // Give it that moment so the background pool fills around
+                    // the actual seek target instead of the bitrate estimate.
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                // Any guessed-seek priority fetch keeps running on its own
+                // connection; do not hold the bulk pool behind it.
+                spawn_background_workers(&media, &client, &url, &headers, workers);
+                for handle in handles {
+                    let _ = handle.join();
+                }
+            } else {
+                for handle in handles {
+                    let _ = handle.join();
+                }
+                spawn_background_workers(&media, &client, &url, &headers, workers);
+            }
+        });
+    if spawned.is_err() {
+        // Extremely unlikely, but never leave the already-Active chunk 0
+        // hanging without a reader.
+        if let Ok(mut state) = fallback_media.state.lock() {
+            for chunk in state.chunks.iter_mut() {
+                if *chunk == ChunkState::Active {
+                    *chunk = ChunkState::Pending;
+                }
+            }
+            fallback_media.ready.notify_all();
+        }
+        spawn_background_workers(
+            &fallback_media,
+            &fallback_client,
+            &fallback_url,
+            &fallback_headers,
+            workers,
+        );
+    }
+}
+
+fn spawn_background_workers(
+    media: &Arc<CachedMedia>,
+    client: &Client,
+    url: &str,
+    headers: &HeaderMap,
+    workers: usize,
+) {
     for _ in 0..workers {
+        if media.stop.load(Ordering::SeqCst) || media.failed() {
+            break;
+        }
         let worker_media = media.clone();
-        let url = url.to_string();
-        let headers = header_map.clone();
         let client = client.clone();
+        let url = url.to_string();
+        let headers = headers.clone();
         media.workers.fetch_add(1, Ordering::SeqCst);
         let spawned = std::thread::Builder::new()
             .name("media-cache-worker".into())
@@ -895,26 +1084,97 @@ fn prepare_workers(
             media.workers.fetch_sub(1, Ordering::SeqCst);
         }
     }
-    Some(media)
 }
 
-fn probe_total(client: &Client, url: &str, headers: &HeaderMap) -> Option<u64> {
-    let response = client
-        .get(url)
-        .headers(headers.clone())
-        .header(RANGE, "bytes=0-0")
-        .send()
-        .ok()?;
-    if response.status() != StatusCode::PARTIAL_CONTENT {
-        // No Range support (or a server that ignored the header). Let ffmpeg
-        // read the original URL rather than pretending we can cache it.
-        return None;
+/// Read chunk `index` out of an already-open range response (the combined
+/// probe + chunk-0 request) straight into the sparse cache file.
+fn stream_chunk_body(media: &CachedMedia, mut response: Response, index: usize) -> Result<()> {
+    let start = index as u64 * media.chunk;
+    let end = ((index as u64 + 1) * media.chunk).min(media.total);
+    let mut offset = start;
+    let mut buffer = vec![0u8; READ_CHUNK];
+    while offset < end {
+        if media.stop.load(Ordering::SeqCst) {
+            bail!("cancelled");
+        }
+        let want = ((end - offset) as usize).min(buffer.len());
+        let read = response.read(&mut buffer[..want])?;
+        if read == 0 {
+            bail!("range body ended at {offset}/{end}");
+        }
+        NETWORK_BYTES.fetch_add(read as u64, Ordering::Relaxed);
+        let mut written = 0;
+        while written < read {
+            let count = media.file.seek_write(&buffer[written..read], offset)?;
+            if count == 0 {
+                bail!("short cache write at {offset}");
+            }
+            written += count;
+            offset += count as u64;
+        }
     }
-    response
-        .headers()
-        .get(CONTENT_RANGE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(content_range_total)
+    Ok(())
+}
+
+fn finish_chunk(media: &CachedMedia, index: usize, ok: bool, last_error: &str) -> bool {
+    let complete = {
+        let Ok(mut state) = media.state.lock() else {
+            return false;
+        };
+        if ok {
+            state.chunks[index] = ChunkState::Done;
+            let complete = state.chunks.iter().all(|chunk| *chunk == ChunkState::Done);
+            if complete {
+                state.done = true;
+            }
+            complete
+        } else {
+            // One un-fetchable range must not stop the other workers or
+            // fail the whole media. Readers proxy this chunk from the CDN
+            // while the rest stays on the fast local path.
+            state.chunks[index] = ChunkState::Failed;
+            log::line(&format!(
+                "media cache chunk unavailable id={} chunk={index} err={last_error}",
+                media.id
+            ));
+            false
+        }
+    };
+    if ok {
+        media.append_done(index);
+    }
+    media.ready.notify_all();
+    if complete {
+        // Drop the journal before removing it: Windows refuses to unlink
+        // a file that still has an open write handle.
+        if let Ok(mut journal) = media.journal.lock() {
+            *journal = None;
+        }
+        if let Ok(dir) = cache_dir() {
+            let _ = std::fs::write(marker_for(&dir, &media.id), media.total.to_string());
+            let _ = std::fs::remove_file(state_for(&dir, &media.id));
+        }
+        log::line(&format!(
+            "media cache complete id={} bytes={} chunks={}",
+            media.id,
+            media.total,
+            chunks_for(media.total)
+        ));
+    }
+    complete
+}
+
+fn claim_index(media: &CachedMedia, index: usize) -> bool {
+    let Ok(mut state) = media.state.lock() else {
+        return false;
+    };
+    match state.chunks.get_mut(index) {
+        Some(chunk) if *chunk == ChunkState::Pending => {
+            *chunk = ChunkState::Active;
+            true
+        }
+        _ => false,
+    }
 }
 
 fn header_map(headers: &[(String, String)]) -> HeaderMap {
@@ -1060,76 +1320,48 @@ fn download_worker(media: Arc<CachedMedia>, client: Client, url: String, headers
                 media.state.lock().map(|state| state.cursor).unwrap_or(0)
             ));
         }
-        let start = index as u64 * media.chunk;
-        let end = ((index as u64 + 1) * media.chunk - 1).min(media.total - 1);
-        let mut last_error = String::new();
-        let mut ok = false;
-        for attempt in 0..CHUNK_ATTEMPTS {
-            match download_range(&media, &client, &url, &headers, start, end) {
-                Ok(()) => {
-                    ok = true;
-                    break;
-                }
-                Err(error) => {
-                    last_error = format!("{error:#}");
-                    log::line(&format!(
-                        "media cache range failed id={} chunk={index} attempt={attempt} err={last_error}",
-                        media.id
-                    ));
-                    let backoff = (250 * (attempt as u64 + 1)).min(1_500);
-                    std::thread::sleep(Duration::from_millis(backoff));
-                }
-            }
-        }
-        let complete = {
-            let Ok(mut state) = media.state.lock() else {
-                break;
-            };
-            if ok {
-                state.chunks[index] = ChunkState::Done;
-                let complete = state.chunks.iter().all(|chunk| *chunk == ChunkState::Done);
-                if complete {
-                    state.done = true;
-                }
-                complete
-            } else {
-                // One un-fetchable range must not stop the other workers or
-                // fail the whole media. Readers proxy this chunk from the CDN
-                // while the rest stays on the fast local path.
-                state.chunks[index] = ChunkState::Failed;
-                log::line(&format!(
-                    "media cache chunk unavailable id={} chunk={index} err={last_error}",
-                    media.id
-                ));
-                false
-            }
-        };
-        if ok {
-            media.append_done(index);
-        }
-        media.ready.notify_all();
-        if complete {
-            // Drop the journal before removing it: Windows refuses to unlink
-            // a file that still has an open write handle.
-            if let Ok(mut journal) = media.journal.lock() {
-                *journal = None;
-            }
-            if let Ok(dir) = cache_dir() {
-                let _ = std::fs::write(marker_for(&dir, &media.id), media.total.to_string());
-                let _ = std::fs::remove_file(state_for(&dir, &media.id));
-            }
-            log::line(&format!(
-                "media cache complete id={} bytes={} chunks={}",
-                media.id,
-                media.total,
-                chunks_for(media.total)
-            ));
-            break;
-        }
-        if media.failed() {
+        fetch_chunk(&media, &client, &url, &headers, index);
+        if media.is_complete() || media.failed() {
             break;
         }
     }
+}
+
+/// Download one already-claimed (`Active`) chunk, with retries, journal and
+/// completion bookkeeping shared by the bulk workers, the start-up priority
+/// fetches and reader-driven urgent fetches.
+fn fetch_chunk(
+    media: &CachedMedia,
+    client: &Client,
+    url: &str,
+    headers: &HeaderMap,
+    index: usize,
+) {
+    let start = index as u64 * media.chunk;
+    let end = ((index as u64 + 1) * media.chunk - 1).min(media.total.saturating_sub(1));
+    let mut last_error = String::new();
+    let mut ok = false;
+    for attempt in 0..CHUNK_ATTEMPTS {
+        if media.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match download_range(media, client, url, headers, start, end) {
+            Ok(()) => {
+                ok = true;
+                break;
+            }
+            Err(error) => {
+                last_error = format!("{error:#}");
+                log::line(&format!(
+                    "media cache range failed id={} chunk={index} attempt={attempt} err={last_error}",
+                    media.id
+                ));
+                let backoff = (250 * (attempt as u64 + 1)).min(1_500);
+                std::thread::sleep(Duration::from_millis(backoff));
+            }
+        }
+    }
+    finish_chunk(media, index, ok, &last_error);
 }
 
 fn download_range(
@@ -1267,7 +1499,7 @@ impl CachedMedia {
     /// should proxy this range: the chunk failed or a worker is taking too
     /// long. Waiting forever behind one slow HTTP connection was what turned a
     /// transient CDN hiccup into a multi-second picture freeze.
-    fn wait_ready(&self, offset: u64, timeout: Duration) -> Result<bool> {
+    fn wait_ready(self: &Arc<Self>, offset: u64, timeout: Duration) -> Result<bool> {
         if offset >= self.total {
             return Ok(true);
         }
@@ -1277,14 +1509,49 @@ impl CachedMedia {
             .state
             .lock()
             .map_err(|_| anyhow!("media cache lock poisoned"))?;
-        if index < state.chunks.len()
-            && matches!(state.chunks[index], ChunkState::Pending | ChunkState::Active)
-        {
-            state.priority = Some(index);
-            state.cursor = index;
-            // Wake a parked worker now so a seek does not wait for its
-            // 250 ms timeout before the new playhead is fetched.
-            self.ready.notify_all();
+        if index < state.chunks.len() {
+            match state.chunks[index] {
+                ChunkState::Pending => {
+                    // The decoder is blocked on this exact chunk. Fetch it on
+                    // its own connection instead of waiting for one of the
+                    // busy background workers to finish its current range.
+                    state.chunks[index] = ChunkState::Active;
+                    state.cursor = index;
+                    // The reader's requested chunk is ground truth for the
+                    // active position; the byte-rate estimate can be off by
+                    // hundreds of chunks on VBR 4K DASH streams.
+                    state.playhead = index;
+                    self.ready.notify_all();
+                    let media = self.clone();
+                    let client = self.client.clone();
+                    let url = self.url.clone();
+                    let headers = self.headers.clone();
+                    media.workers.fetch_add(1, Ordering::SeqCst);
+                    log::line(&format!(
+                        "media cache urgent id={} chunk={index}",
+                        media.id
+                    ));
+                    let spawned = std::thread::Builder::new()
+                        .name("media-cache-urgent".into())
+                        .spawn(move || {
+                            fetch_chunk(&media, &client, &url, &headers, index);
+                            media.workers.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    if spawned.is_err() {
+                        self.workers.fetch_sub(1, Ordering::SeqCst);
+                        state.chunks[index] = ChunkState::Pending;
+                        self.ready.notify_all();
+                    }
+                }
+                ChunkState::Active => {
+                    state.cursor = index;
+                    state.playhead = index;
+                    // Wake a parked worker now so a seek does not wait for its
+                    // 250 ms timeout before the new playhead is fetched.
+                    self.ready.notify_all();
+                }
+                _ => {}
+            }
         }
         loop {
             if state.failed {
@@ -1547,6 +1814,15 @@ mod tests {
         assert_eq!(content_range_total("bytes 0-0/123456"), Some(123456));
         assert_eq!(content_range_total("bytes 10-20/99"), Some(99));
         assert_eq!(content_range_total("nonsense"), None);
+    }
+
+    #[test]
+    fn prepare_locks_are_per_media_id() {
+        let a = prepare_lock("media-a");
+        let b = prepare_lock("media-b");
+        let c = prepare_lock("media-a");
+        assert!(Arc::ptr_eq(&a, &c));
+        assert!(!Arc::ptr_eq(&a, &b));
     }
 
     #[test]

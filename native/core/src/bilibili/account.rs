@@ -1481,10 +1481,43 @@ impl Session {
     // -- Watch history (历史记录) ------------------------------------------
 }
 
+const RESUME_HISTORY_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Session {
     /// One page of watch history. Feed the previous page's cursor (`max`,
     /// `view_at`, `business`) to page; the first call passes zeros.
     pub async fn history(&self, max: i64, view_at: i64, business: &str) -> Result<HistoryPage> {
+        self.history_page(max, view_at, business).await
+    }
+
+    /// First history page for resume lookups, shared between hover prewarm
+    /// and the player's open path. A cold open repeats the same `max=0`
+    /// request; caching it removes a network round-trip (or the 800 ms
+    /// timeout) from the click path once hover prewarm has run.
+    pub async fn history_for_resume(&self) -> Result<HistoryPage> {
+        if let Ok(cache) = self.sources.resume_history.lock() {
+            if let Some((at, page)) = cache.as_ref() {
+                if at.elapsed() < RESUME_HISTORY_TTL {
+                    return Ok(page.clone());
+                }
+            }
+        }
+        let _guard = self.history_gate.lock().await;
+        if let Ok(cache) = self.sources.resume_history.lock() {
+            if let Some((at, page)) = cache.as_ref() {
+                if at.elapsed() < RESUME_HISTORY_TTL {
+                    return Ok(page.clone());
+                }
+            }
+        }
+        let page = self.history_page(0, 0, "").await?;
+        if let Ok(mut cache) = self.sources.resume_history.lock() {
+            *cache = Some((std::time::Instant::now(), page.clone()));
+        }
+        Ok(page)
+    }
+
+    async fn history_page(&self, max: i64, view_at: i64, business: &str) -> Result<HistoryPage> {
         let resp: HistoryResp = self
             .client
             .get(HISTORY_URL)

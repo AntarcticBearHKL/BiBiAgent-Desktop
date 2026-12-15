@@ -326,15 +326,19 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
   }, []);
 
   const beginPreview = useCallback(() => {
-    if (performance.now() - lastScrollAt < 240) return;
     const bvid = String(item?.bvid || '').trim();
     const cid = Number(item?.cid || 0);
-    if (!bvid || !cid) return;
+    if (!bvid) return;
+    const scrolling = performance.now() - lastScrollAt < 240;
+    // Warm Bilibili's view/playurl caches the moment the pointer lands on the
+    // card, not after the 280 ms preview delay. The player then resolves from
+    // cache even when the click follows right behind the hover.
+    if (!scrolling) prepareVideo(bvid, cid);
+    if (scrolling || !cid) return;
     const key = `${bvid}:${cid}`;
     const cached = cachedPreview(key);
     if (cached) {
       setPreview({ url: cached, key });
-      prepareVideo(bvid, cid);
       return;
     }
     const token = ++previewToken.current;
@@ -348,11 +352,8 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
         if (token !== previewToken.current || !data?.url) return;
         rememberPreview(key, data.url);
         setPreview({ url: data.url, key });
-        prepareVideo(bvid, cid);
       } catch {
-        // The cover remains; a missing preview is not an error. The full
-        // player may still open faster if the source prefetch succeeds.
-        prepareVideo(bvid, cid);
+        // The cover remains; a missing preview is not an error.
       }
     }, 280);
   }, [item?.bvid, item?.cid]);
@@ -433,6 +434,11 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
       role="button"
       tabIndex={0}
       onMouseEnter={beginPreview}
+      onFocus={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const bvid = String(item?.bvid || '').trim();
+        if (bvid) prepareVideo(bvid, Number(item?.cid || 0));
+      }}
       onMouseLeave={() => { setPressed(false); stopPreview(); }}
       onPointerDown={(event) => {
         if (event.button === 0) setPressed(true);

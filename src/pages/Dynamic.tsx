@@ -7,6 +7,7 @@ import {
 } from '../components/Icons';
 import { useApp } from '../context';
 import type { DynamicItem, DynamicPage } from '../types';
+import { prepareVideo } from '../player';
 import { scheduleCardRightClick } from '../rightClickGuard';
 
 type FilterKey = 'all' | 'video' | 'media' | 'forward';
@@ -159,6 +160,12 @@ function VideoTile({ item, compact = false }: { item: DynamicItem; compact?: boo
       className={`dy-video${compact ? ' compact' : ''}`}
       role="button"
       tabIndex={0}
+      onMouseEnter={() => {
+        if (item.archive_bvid) prepareVideo(item.archive_bvid);
+      }}
+      onFocus={() => {
+        if (item.archive_bvid) prepareVideo(item.archive_bvid);
+      }}
       onClick={open}
       onContextMenu={(event) => {
         event.preventDefault();

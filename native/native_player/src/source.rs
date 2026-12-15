@@ -376,13 +376,13 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
         // asking for the stream, which added half a second to every click.
         let known_cid = config.cid.filter(|cid| *cid > 0);
         let view_fut = session.video_view(&bvid_owned);
-        let play_fut = async {
+        let known_play_fut = async {
             match known_cid {
                 Some(cid) => Some(session.playurl(&bvid_owned, cid).await),
                 None => None,
             }
         };
-        let resume_fut = async {
+        let known_resume_fut = async {
             match known_cid {
                 Some(cid) if config.start_ms == 0 && !config.is_live => {
                     // The final duration is re-checked after playurl, exactly
@@ -393,8 +393,8 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
                 _ => None,
             }
         };
-        let (view_result, play_result, mut remote_resume_ms) =
-            tokio::join!(view_fut, play_fut, resume_fut);
+        let (view_result, known_play_result, known_resume) =
+            tokio::join!(view_fut, known_play_fut, known_resume_fut);
         let parallel_ms = parallel_started.elapsed().as_millis();
         let detail = match view_result {
             Ok(detail) => detail,
@@ -414,28 +414,32 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
         };
         let cid = known_cid.unwrap_or(detail.cid as u64);
         let mut fallback_play_ms = 0;
-        let info = match play_result {
+        let mut remote_resume_ms = known_resume;
+        let info = match known_play_result {
             Some(result) => result.with_context(|| format!("playurl {bvid_owned} cid={cid}"))?,
             None => {
+                // `cid` came from video_view. Resolve playurl and the resume
+                // lookup together instead of paying two sequential network
+                // round-trips on cards that only carried a bvid.
                 let play_started = Instant::now();
-                let result = session
-                    .playurl(&bvid_owned, cid)
-                    .await
-                    .with_context(|| format!("playurl {bvid_owned} cid={cid}"))?;
+                let want_resume = config.start_ms == 0 && !config.is_live;
+                let duration_ms = detail.duration.saturating_mul(1000);
+                let (play_result, resume_result) = tokio::join!(
+                    session.playurl(&bvid_owned, cid),
+                    async {
+                        if want_resume {
+                            resume_position(&session, &bvid_owned, cid, duration_ms, logged_in)
+                                .await
+                        } else {
+                            None
+                        }
+                    }
+                );
                 fallback_play_ms = play_started.elapsed().as_millis();
-                result
+                remote_resume_ms = resume_result;
+                play_result.with_context(|| format!("playurl {bvid_owned} cid={cid}"))?
             }
         };
-        if known_cid.is_none() && config.start_ms == 0 && !config.is_live {
-            remote_resume_ms = resume_position(
-                &session,
-                &bvid_owned,
-                cid,
-                detail.duration.saturating_mul(1000),
-                logged_in,
-            )
-            .await;
-        }
         log::line(&format!(
             "source timing bvid={bvid_owned} session_ms={session_ms} parallel_ms={parallel_ms} fallback_play_ms={fallback_play_ms} history_resume_ms={remote_resume_ms:?}"
         ));
@@ -637,7 +641,7 @@ async fn resume_position(
     // frame; the player can still resume from its own local progress file.
     let history = match tokio::time::timeout(
         std::time::Duration::from_millis(800),
-        session.history(0, 0, ""),
+        session.history_for_resume(),
     )
     .await
     {

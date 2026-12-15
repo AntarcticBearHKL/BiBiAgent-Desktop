@@ -32,13 +32,13 @@ export async function launchPlayer(options: LaunchOptions, newWindow = false): P
 /// the network round-trip again. Fire-and-forget; a failure only means the
 /// real open resolves normally.
 const preparedVideos = new Map<string, number>();
-const PREPARE_TTL = 30_000;
+const PREPARE_TTL = 25_000;
 const PREPARE_MAX = 64;
 
 export function prepareVideo(bvid?: string, cid?: number): void {
   const id = String(bvid || '').trim();
   const part = Number(cid || 0);
-  if (!id || !part) return;
+  if (!id) return;
   const key = `${id}:${part}`;
   const at = preparedVideos.get(key);
   if (at && Date.now() - at < PREPARE_TTL) return;
@@ -47,6 +47,7 @@ export function prepareVideo(bvid?: string, cid?: number): void {
     if (oldest) preparedVideos.delete(oldest);
   }
   preparedVideos.set(key, Date.now());
+  // cid=0 means "view first, then playurl for the returned cid" on the engine.
   callRaw('video.prepare', { bvid: id, cid: part }).catch(() => {});
 }
 

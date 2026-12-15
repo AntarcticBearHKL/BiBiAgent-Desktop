@@ -444,8 +444,14 @@ fn warm_session(session: Arc<Session>) {
     });
     // Start the slow risk-control ticket immediately too; it no longer gates
     // the first feed page, and running both in parallel gets it ready sooner.
+    let prints = session.clone();
     tokio::spawn(async move {
-        let _ = session.ensure_fingerprints().await;
+        let _ = prints.ensure_fingerprints().await;
+    });
+    // Warm the first watch-history page so the native player's resume lookup
+    // does not add a network round-trip (or its timeout) to the click path.
+    tokio::spawn(async move {
+        let _ = session.history_for_resume().await;
     });
 }
 
@@ -1210,17 +1216,27 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             if bvid.is_empty() {
                 return Ok(json!(false));
             }
-            let (view, play) = tokio::join!(
-                session.video_view(&bvid),
-                async {
-                    if cid > 0 {
-                        session.playurl(&bvid, cid).await.map(|_| ())
-                    } else {
-                        Ok(())
+            if cid > 0 {
+                let (view, play, history) = tokio::join!(
+                    session.video_view(&bvid),
+                    session.playurl(&bvid, cid),
+                    session.history_for_resume()
+                );
+                let _ = (view, play, history);
+            } else {
+                // Cards from search / dynamic only carry a bvid. Resolve the
+                // view first, then warm playurl for the real cid so the
+                // player's no-cid path misses both caches either way.
+                if let Ok(detail) = session.video_view(&bvid).await {
+                    if detail.cid > 0 {
+                        let (play, history) = tokio::join!(
+                            session.playurl(&bvid, detail.cid as u64),
+                            session.history_for_resume()
+                        );
+                        let _ = (play, history);
                     }
                 }
-            );
-            let _ = (view, play);
+            }
             Ok(json!(true))
         }
         "video.keywords" => {

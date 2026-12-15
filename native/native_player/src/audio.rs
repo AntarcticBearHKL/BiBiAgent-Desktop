@@ -84,14 +84,28 @@ impl AudioEngine {
         let clock = Arc::new(AudioClock::default());
         clock.position_ms.store(start_ms, Ordering::SeqCst);
         let thread_clock = clock.clone();
-        let url = if remote {
-            cache_key
-                .as_deref()
-                .and_then(|key| crate::mediacache::cached_url(&url, &headers, key))
-                .unwrap_or(url)
+        // Resolve the media-cache URL on a helper thread so the WinMM device
+        // open and buffer preparation run in parallel with the cache probe
+        // instead of waiting for it first. `url_rx` falls back to the direct
+        // CDN URL if the resolver does not answer in time.
+        let (url_tx, url_rx) = mpsc::channel::<String>();
+        if let (true, Some(key)) = (remote, cache_key) {
+            let resolver_url = url.clone();
+            let resolver_headers = headers.clone();
+            let _ = std::thread::Builder::new()
+                .name("player-audio-cache".into())
+                .spawn(move || {
+                    let resolved = crate::mediacache::cached_url(
+                        &resolver_url,
+                        &resolver_headers,
+                        &key,
+                    )
+                    .unwrap_or(resolver_url);
+                    let _ = url_tx.send(resolved);
+                });
         } else {
-            url
-        };
+            let _ = url_tx.send(url.clone());
+        }
         let thread = std::thread::Builder::new()
             .name("player-audio".into())
             .spawn(move || {
@@ -99,6 +113,7 @@ impl AudioEngine {
                     rx,
                     thread_clock,
                     url,
+                    url_rx,
                     headers,
                     remote,
                     start_ms,
@@ -302,6 +317,7 @@ fn audio_thread(
     commands: Receiver<AudioCommand>,
     clock: Arc<AudioClock>,
     url: String,
+    url_rx: Receiver<String>,
     headers: Vec<(String, String)>,
     remote: bool,
     start_ms: u64,
@@ -374,6 +390,13 @@ fn audio_thread(
         }
     }
 
+    // The cache probe started in `AudioEngine::spawn` while waveOutOpen and
+    // the buffer setup ran; pick up its loopback URL (or the direct CDN URL
+    // fallback) only now, right before the ffmpeg audio child is spawned.
+    let url = match url_rx.recv_timeout(Duration::from_millis(2500)) {
+        Ok(resolved) => resolved,
+        Err(_) => url,
+    };
     let mut session = match Session::spawn(&url, &headers, remote, start_ms, speed, fx.clone()) {
         Ok(session) => Some(session),
         Err(error) => {
