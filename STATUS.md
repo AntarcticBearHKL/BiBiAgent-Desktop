@@ -1041,7 +1041,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.183.exe`（待构建）。
+- 产物：`release/O11A1 Setup 0.9.183.exe`（228,324,288 字节，SHA-256 `A573A2BB23489EB4E5FF6801E040753507E64D9DE41EAB7FC5B8E5A0FA4D1716`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.183/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.183 验证：`native_player` 122 项测试通过；1920×1080 全屏评论区（`BV1VBs76qE16`）实拍确认评论 / 回复行距收紧、正文多行行距一致（图片间距由布局常量 `strip_gap=0` 与正文行盒衔接）。
 - 产物：`release/O11A1 Setup 0.9.182.exe`（228,299,665 字节，SHA-256 `2E7698BCFB291B440B2F7F3F0092A1F4F088F139C37EB3B02E4E60D134794A4C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
