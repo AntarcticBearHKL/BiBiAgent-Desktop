@@ -312,6 +312,32 @@ impl GdiText {
         lines
     }
 
+    /// Advance width of one character in this face. Comment wrapping measures
+    /// thousands of glyphs whenever the reply list grows; using GDI's own
+    /// measurement here avoids creating one DirectWrite TextLayout per glyph.
+    pub unsafe fn char_advance(&mut self, ch: char, style: Style) -> f32 {
+        let Some(font) = self.font(style.size, style.weight).map(|entry| entry.font) else {
+            return style.size * if ch.is_ascii() { 0.56 } else { 1.0 };
+        };
+        let previous = SelectObject(self.dc, HGDIOBJ(font.0));
+        // Measure `ch` + a sentinel so trailing spaces are not dropped by
+        // DrawTextW's DT_CALCRECT, then subtract the sentinel's advance.
+        let probe = format!("{ch}x");
+        let with = self.measure(&probe, 4096, false).0;
+        let without = self.measure("x", 4096, false).0;
+        if !previous.0.is_null() {
+            let _ = SelectObject(self.dc, previous);
+        }
+        let advance = (with - without).max(0) as f32;
+        if advance > 0.0 {
+            advance
+        } else if ch.is_ascii_whitespace() {
+            style.size * 0.3
+        } else {
+            style.size
+        }
+    }
+
     /// Greedy character wrap at `width`, matching the layout's line height so
     /// multiline blocks keep the paragraph spacing the caller sized the box
     /// for. GDI's own line height for this family is nearly twice the typo

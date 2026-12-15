@@ -4832,7 +4832,7 @@ impl Engine {
         if now < self.media_anim_next {
             return;
         }
-        self.media_anim_next = now + Duration::from_millis(33);
+        self.media_anim_next = now + Duration::from_millis(50);
         self.ui_dirty = true;
     }
 
@@ -8891,16 +8891,21 @@ impl Engine {
                 }
             }
             SidebarTab::Comments => {
-                // Header dock is sticky: no scroll offset in these hit tests.
-                if layout.comments_latest.contains(x, y) {
-                    self.set_comments_sort(false);
-                    return true;
+                // The header ("评论" + 最新/最热) scrolls with the list, so the
+                // sort dock moves up by the same scroll offset as the rows.
+                let scroll = self.sidebar_scroll;
+                if y >= layout.comments_area.top && y <= layout.comments_area.bottom {
+                    let header_y = y + scroll;
+                    if layout.comments_latest.contains(x, header_y) {
+                        self.set_comments_sort(false);
+                        return true;
+                    }
+                    if layout.comments_hot.contains(x, header_y) {
+                        self.set_comments_sort(true);
+                        return true;
+                    }
                 }
-                if layout.comments_hot.contains(x, y) {
-                    self.set_comments_sort(true);
-                    return true;
-                }
-                if let Some(hit) = self.comment_hit_active(x, y, self.sidebar_scroll) {
+                if let Some(hit) = self.comment_hit_active(x, y, scroll) {
                     self.handle_comment_action(hit);
                     return true;
                 }

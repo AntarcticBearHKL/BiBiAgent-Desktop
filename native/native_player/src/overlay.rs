@@ -2279,7 +2279,7 @@ pub struct Overlay {
     reply_author_format: IDWriteTextFormat,
     reply_text_format: IDWriteTextFormat,
     /// Mobile CommentsPanel typography. Kept apart from the shared info/related
-    /// faces because the comment list has its own 16.5/26 body rhythm.
+    /// faces because the comment list has its own compact body rhythm.
     comments_header_format: IDWriteTextFormat,
     comments_sort_format: IDWriteTextFormat,
     comments_sort_idle_format: IDWriteTextFormat,
@@ -2380,6 +2380,8 @@ pub struct Overlay {
     info_share_on: ID2D1SolidColorBrush,
     /// Home-page paper + wallpaper for the full-height sidebar lane.
     sidebar_wallpaper: ID2D1SolidColorBrush,
+    /// Pure white / pure black fill for the sidebar lane background.
+    sidebar_backdrop: ID2D1SolidColorBrush,
     /// Top strip stays dark in both themes, like the old player title bar.
     top_bg: ID2D1SolidColorBrush,
     top_bg_hot: ID2D1SolidColorBrush,
@@ -2396,6 +2398,11 @@ pub struct Overlay {
     alpha_bitmaps: HashMap<u64, ID2D1Bitmap1>,
     /// Comment picture/GIF frames cached by `(image id, frame index)`.
     media_bitmaps: HashMap<(u64, usize), ID2D1Bitmap1>,
+    /// Per-character advance widths for comment wrapping, keyed by text-format
+    /// pointer and character. Reply expansion rebuilds the comment layout; a
+    /// persistent cache keeps that rebuild from creating a DirectWrite layout
+    /// per glyph on the window thread.
+    comment_glyph_widths: HashMap<(usize, char), f32>,
     /// Shared clock for all animating comment pictures.
     media_epoch: Instant,
     /// Opaque backdrop for the full-window picture preview.
@@ -2557,8 +2564,8 @@ impl Overlay {
             let comment_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let reply_author_format = text_format(&dwrite, 12.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let reply_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
-            // O11A1 mobile CommentsPanel (iPhone reference): 16dp bold header,
-            // 13dp sort, 16.5/26 comment body, 15.5/26 reply body.
+            // O11A1 mobile CommentsPanel header/sort; comment and reply body
+            // faces are compacted below the original 16.5/15.5 sizes.
             let comments_header_format = text_format(&dwrite, 16.0 * s, DWRITE_FONT_WEIGHT_BOLD)?;
             let comments_sort_format = text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_BOLD)?;
             let comments_sort_idle_format =
@@ -2568,7 +2575,7 @@ impl Overlay {
             let comments_metric_format =
                 text_format(&dwrite, 10.5 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let comments_text_format =
-                text_format(&dwrite, 16.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+                text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let comments_reply_name_format =
                 text_format(&dwrite, 12.5 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let comments_reply_location_format =
@@ -2576,7 +2583,7 @@ impl Overlay {
             let comments_reply_metric_format =
                 text_format(&dwrite, 10.0 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let comments_reply_text_format =
-                text_format(&dwrite, 15.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+                text_format(&dwrite, 13.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let comments_more_format = text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let comments_status_format =
                 text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -2658,6 +2665,7 @@ impl Overlay {
             let info_share = solid(&render_target, color(139, 205, 236, 1.0))?;
             let info_share_on = solid(&render_target, color(77, 170, 219, 1.0))?;
             let sidebar_wallpaper = solid(&render_target, color(15, 16, 19, 1.0))?;
+            let sidebar_backdrop = solid(&render_target, color(0, 0, 0, 1.0))?;
             let top_bg = solid(&render_target, color(15, 17, 22, 0.88))?;
             let top_bg_hot = solid(&render_target, color(17, 20, 27, 0.95))?;
             let top_line = solid(&render_target, color(255, 255, 255, 0.08))?;
@@ -2721,11 +2729,11 @@ impl Overlay {
                 (&comments_sort_idle_format, 13.0 * s, 500),
                 (&comments_location_format, 10.0 * s, 500),
                 (&comments_metric_format, 10.5 * s, 500),
-                (&comments_text_format, 16.5 * s, 400),
+                (&comments_text_format, 14.0 * s, 400),
                 (&comments_reply_name_format, 12.5 * s, 500),
                 (&comments_reply_location_format, 9.5 * s, 400),
                 (&comments_reply_metric_format, 10.0 * s, 500),
-                (&comments_reply_text_format, 15.5 * s, 400),
+                (&comments_reply_text_format, 13.5 * s, 400),
                 (&comments_more_format, 13.0 * s, 500),
                 (&comments_status_format, 13.0 * s, 400),
                 (&wrap_body, 12.0 * s, 400),
@@ -2744,13 +2752,16 @@ impl Overlay {
             {
                 style.line_height = 13.5 * s * 1.55;
             }
-            // Mobile CommentMessageLabel uses a fixed 26dp line box for both
-            // the 16.5 comment body and the 15.5 reply body.
-            for format in [&comments_text_format, &comments_reply_text_format] {
-                if let Some(style) = styles.get_mut(&(windows::core::Interface::as_raw(format) as usize))
-                {
-                    style.line_height = 26.0 * s;
-                }
+            // Compact body rhythm: 14/22 for root comments, 13.5/21 for replies.
+            if let Some(style) = styles
+                .get_mut(&(windows::core::Interface::as_raw(&comments_text_format) as usize))
+            {
+                style.line_height = 22.0 * s;
+            }
+            if let Some(style) = styles
+                .get_mut(&(windows::core::Interface::as_raw(&comments_reply_text_format) as usize))
+            {
+                style.line_height = 21.0 * s;
             }
             let text_ok = player_font_available();
             let gdi = std::cell::RefCell::new(
@@ -2878,6 +2889,7 @@ impl Overlay {
                 info_share,
                 info_share_on,
                 sidebar_wallpaper,
+                sidebar_backdrop,
                 top_bg,
                 top_bg_hot,
                 top_line,
@@ -2891,6 +2903,7 @@ impl Overlay {
                 bitmaps: HashMap::new(),
                 alpha_bitmaps: HashMap::new(),
                 media_bitmaps: HashMap::new(),
+                comment_glyph_widths: HashMap::new(),
                 media_epoch: Instant::now(),
                 preview_bg,
                 gdi,
@@ -3122,6 +3135,12 @@ impl Overlay {
                 color(15, 16, 19, 1.0)
             };
             let _ = self.sidebar_wallpaper.SetColor(&wallpaper);
+            let backdrop = if light {
+                color(255, 255, 255, 1.0)
+            } else {
+                color(0, 0, 0, 1.0)
+            };
+            let _ = self.sidebar_backdrop.SetColor(&backdrop);
             let _ = self.chrome.SetColor(&chrome[0]);
             let _ = self.chrome_soft.SetColor(&chrome[1]);
             let _ = self.panel.SetColor(&chrome[2]);
@@ -3761,11 +3780,10 @@ impl Overlay {
     /// wallpaper glows as the shell, and the faint dot texture. The lane is
     /// full height and flush with the picture; only the window's rounded edge
     /// clips its outer corners.
-    unsafe fn draw_sidebar_wallpaper(&self, layout: &Layout, light: bool) {
-        // Sample the same backdrop geometry as the letterbox bars. The lane is
-        // flush with the stage, so the glows and dots continue across the seam
-        // instead of starting a second wallpaper inside the sidebar.
-        self.draw_home_backdrop(layout.sidebar, layout.stage, light);
+    unsafe fn draw_sidebar_wallpaper(&self, layout: &Layout, _light: bool) {
+        // The sidebar lane is a clean solid surface: pure white in light mode,
+        // pure black in dark mode, with no warm-paper or blue-grey tint.
+        self.fill(layout.sidebar, &self.sidebar_backdrop);
     }
 
     unsafe fn draw_sidebar(&mut self, model: &UiModel, layout: &Layout) {
@@ -5139,11 +5157,12 @@ impl Overlay {
     }
 
     /// Wrap a comment body into lines of text runs and inline emote images.
-    /// Character widths come from the same DirectWrite face the painter uses;
-    /// the per-character cache keeps a long thread from re-creating layouts.
+    /// Character advances are cached across layout rebuilds and measured with
+    /// the GDI face the painter draws, so expanding a reply does not create
+    /// one DirectWrite TextLayout per glyph on the window thread.
     #[allow(clippy::too_many_arguments)]
     fn layout_comment_message(
-        &self,
+        &mut self,
         text: &str,
         emotes: &[CommentEmoteUi],
         width: f32,
@@ -5155,7 +5174,7 @@ impl Overlay {
     }
 
     fn layout_message_with(
-        &self,
+        &mut self,
         text: &str,
         emotes: &[CommentEmoteUi],
         width: f32,
@@ -5163,9 +5182,9 @@ impl Overlay {
         format: &IDWriteTextFormat,
         emote_size: f32,
     ) -> (Vec<CommentLine>, f32) {
-        // DirectWrite's per-character advances are a hair narrower than the
-        // GDI glyph run the painter draws, so keep a small right margin.
-        let available = (width - 20.0).max(40.0);
+        let available = width.max(1.0);
+        let format_key = windows::core::Interface::as_raw(format) as usize;
+        let style = self.styles.get(&format_key).copied();
         let mut tokens: Vec<(&str, usize)> = emotes
             .iter()
             .enumerate()
@@ -5173,7 +5192,6 @@ impl Overlay {
             .map(|(index, emote)| (emote.token.as_str(), index))
             .collect();
         tokens.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-        let mut widths: std::collections::HashMap<char, f32> = std::collections::HashMap::new();
         let mut lines: Vec<CommentLine> = Vec::new();
         let mut line = CommentLine::default();
         let mut rest = text;
@@ -5206,12 +5224,31 @@ impl Overlay {
             if ch == ' ' && line.spans.is_empty() {
                 continue;
             }
-            // DirectWrite measures a hair narrower than the GDI run the
-            // painter draws; the 5% reserve keeps the last glyph inside the
-            // lane instead of being clipped by the text layout width.
-            let char_width = *widths
-                .entry(ch)
-                .or_insert_with(|| self.text_width(&ch.to_string(), format) * 1.10);
+            let key = (format_key, ch);
+            let char_width = if let Some(cached) = self.comment_glyph_widths.get(&key) {
+                *cached
+            } else {
+                let gdi_width = if let Some(style) = style {
+                    self.gdi
+                        .borrow_mut()
+                        .as_mut()
+                        .map(|gdi| unsafe { gdi.char_advance(ch, style) })
+                } else {
+                    None
+                };
+                let measured = gdi_width
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or_else(|| self.text_width(&ch.to_string(), format));
+                let measured = if measured > 0.0 {
+                    measured
+                } else if ch.is_ascii_whitespace() {
+                    style.map(|style| style.size * 0.3).unwrap_or(4.0)
+                } else {
+                    style.map(|style| style.size).unwrap_or(14.0)
+                };
+                self.comment_glyph_widths.insert(key, measured);
+                measured
+            };
             if line.width + char_width > available && line.width > 0.0 {
                 if !line.spans.is_empty() {
                     lines.push(std::mem::take(&mut line));
@@ -5263,33 +5300,37 @@ impl Overlay {
         let gap = 6.0 * s;
         let root_tile_h = 136.0 * s;
         let reply_tile_h = 92.0 * s;
-        let line_h = 26.0 * s;
+        let root_line_h = 22.0 * s;
+        let reply_line_h = 21.0 * s;
         let title_h = 38.0 * s;
         let body_gap = 8.0 * s;
         let strip_gap = 31.0 * s;
         let row_pad = 14.0 * s;
-        let root_body_width = (content.width() - row_pad * 2.0 - 12.0 * s).max(80.0);
-        let image_width = (content.width() - row_pad * 2.0).max(80.0);
+        // Equal breathing room above the divider, below it before the next
+        // title, and above the first comment. Comments and replies share the
+        // same outer horizontal padding on both sides.
+        let section_pad = 15.5 * s;
+        let root_body_width = (content.width() - row_pad * 2.0).max(80.0);
+        let image_width = root_body_width;
         let reply_indent = content.width() * 0.1;
         let reply_left = reply_indent + row_pad;
         let reply_body_width = (content.width() - reply_left - row_pad).max(80.0);
 
         let mut rows: Vec<CommentRowLayout> = Vec::with_capacity(model.comments.len());
-        // The mobile table keeps a 2dp breathing gap between the 56dp header
-        // and the first title (content inset 58).
-        let mut y = 2.0 * s;
+        let mut y = 0.0;
+        let root_format = self.comments_text_format.clone();
+        let reply_format = self.comments_reply_text_format.clone();
 
         for (comment_index, comment) in model.comments.iter().enumerate() {
-            let first = rows.is_empty();
-            let title_top = if first { 15.5 * s } else { 46.5 * s };
+            let title_top = section_pad;
             let body_top = title_top + title_h + body_gap;
             let (mut body_lines, mut body_height) = self.layout_comment_message(
                 &comment.message,
                 &comment.emotes,
                 root_body_width,
-                line_h,
-                &self.comments_text_format,
-                20.0 * s,
+                root_line_h,
+                &root_format,
+                17.0 * s,
             );
             if comment.message.trim().is_empty() {
                 body_lines.clear();
@@ -5321,90 +5362,104 @@ impl Overlay {
                 title_top,
                 body_top,
                 body_lines,
-                body_line_height: line_h,
+                body_line_height: root_line_h,
                 picture_hits,
                 more_button: None,
             });
             y += height;
 
-            if !comment.expanded {
-                continue;
-            }
-            let visible = comment.replies_visible.min(comment.replies.len());
-            for reply_index in 0..visible {
-                let reply = &comment.replies[reply_index];
-                let title_top = 26.0 * s;
-                let body_top = title_top + 28.0 * s + body_gap;
-                let (mut body_lines, mut body_height) = self.layout_comment_message(
-                    &reply.message,
-                    &reply.emotes,
-                    reply_body_width,
-                    line_h,
-                    &self.comments_reply_text_format,
-                    19.0 * s,
-                );
-                if reply.message.trim().is_empty() {
-                    body_lines.clear();
-                    body_height = 0.0;
+            if comment.expanded {
+                let visible = comment.replies_visible.min(comment.replies.len());
+                for reply_index in 0..visible {
+                    let reply = &comment.replies[reply_index];
+                    let title_top = 26.0 * s;
+                    let body_top = title_top + 28.0 * s + body_gap;
+                    let (mut body_lines, mut body_height) = self.layout_comment_message(
+                        &reply.message,
+                        &reply.emotes,
+                        reply_body_width,
+                        reply_line_h,
+                        &reply_format,
+                        16.0 * s,
+                    );
+                    if reply.message.trim().is_empty() {
+                        body_lines.clear();
+                        body_height = 0.0;
+                    }
+                    let (strip, strip_h) = self.comment_picture_strip(
+                        &reply.pictures,
+                        reply_body_width,
+                        reply_tile_h,
+                        gap,
+                    );
+                    let pictures_top =
+                        body_top + body_height + if strip.is_empty() { 0.0 } else { strip_gap };
+                    let height = pictures_top + strip_h;
+                    let picture_hits = strip
+                        .into_iter()
+                        .map(|(rect, index)| {
+                            (
+                                Rect {
+                                    left: content.left + reply_left + rect.left,
+                                    top: pictures_top + rect.top,
+                                    right: content.left + reply_left + rect.right,
+                                    bottom: pictures_top + rect.bottom,
+                                },
+                                index,
+                            )
+                        })
+                        .collect();
+                    rows.push(CommentRowLayout {
+                        kind: CommentRowKind::Reply(comment_index, reply_index),
+                        rpid: reply.rpid,
+                        top: y,
+                        height,
+                        title_top,
+                        body_top,
+                        body_lines,
+                        body_line_height: reply_line_h,
+                        picture_hits,
+                        more_button: None,
+                    });
+                    y += height;
                 }
-                let (strip, strip_h) =
-                    self.comment_picture_strip(&reply.pictures, reply_body_width, reply_tile_h, gap);
-                let pictures_top =
-                    body_top + body_height + if strip.is_empty() { 0.0 } else { strip_gap };
-                let height = pictures_top + strip_h;
-                let picture_hits = strip
-                    .into_iter()
-                    .map(|(rect, index)| {
-                        (
-                            Rect {
-                                left: content.left + reply_left + rect.left,
-                                top: pictures_top + rect.top,
-                                right: content.left + reply_left + rect.right,
-                                bottom: pictures_top + rect.bottom,
-                            },
-                            index,
-                        )
-                    })
-                    .collect();
-                rows.push(CommentRowLayout {
-                    kind: CommentRowKind::Reply(comment_index, reply_index),
-                    rpid: reply.rpid,
-                    top: y,
-                    height,
-                    title_top,
-                    body_top,
-                    body_lines,
-                    body_line_height: line_h,
-                    picture_hits,
-                    more_button: None,
-                });
-                y += height;
+                if visible < comment.replies.len()
+                    || !comment.replies_end
+                    || comment.replies_loading
+                {
+                    let more_button = Rect {
+                        left: content.left + row_pad,
+                        top: 31.0 * s,
+                        right: content.right - row_pad,
+                        bottom: 79.0 * s,
+                    };
+                    rows.push(CommentRowLayout {
+                        kind: CommentRowKind::More(comment_index),
+                        rpid: comment.rpid,
+                        top: y,
+                        height: 79.0 * s,
+                        title_top: 31.0 * s,
+                        body_top: 31.0 * s,
+                        body_lines: Vec::new(),
+                        body_line_height: reply_line_h,
+                        picture_hits: Vec::new(),
+                        more_button: Some(more_button),
+                    });
+                    y += 79.0 * s;
+                }
             }
-            if visible < comment.replies.len() || !comment.replies_end || comment.replies_loading {
-                let more_button = Rect {
-                    left: content.left + row_pad,
-                    top: 31.0 * s,
-                    right: content.right - row_pad,
-                    bottom: 79.0 * s,
-                };
-                rows.push(CommentRowLayout {
-                    kind: CommentRowKind::More(comment_index),
-                    rpid: comment.rpid,
-                    top: y,
-                    height: 79.0 * s,
-                    title_top: 31.0 * s,
-                    body_top: 31.0 * s,
-                    body_lines: Vec::new(),
-                    body_line_height: line_h,
-                    picture_hits: Vec::new(),
-                    more_button: Some(more_button),
-                });
-                y += 79.0 * s;
+
+            // Put the bottom padding on the last row of this thread so the
+            // divider above the next comment sits exactly `section_pad` below
+            // the previous content and `section_pad` above the next title.
+            if let Some(last) = rows.last_mut() {
+                last.height += section_pad;
             }
+            y += section_pad;
         }
 
         self.comment_rows = rows;
-        self.comment_list_height = y + 8.0 * s;
+        self.comment_list_height = y;
         self.comment_layout_key = Some(key);
     }
 
@@ -5564,16 +5619,24 @@ impl Overlay {
     }
     /// Mobile CommentsPanel header: 56dp bar, 16dp bold “评论”, and the
     /// 最新/最热 dock. The selected word is bold/foreground; the other one is
-    /// medium/secondary. There is no pill and no slide animation.
-    unsafe fn draw_comments_header(&self, model: &UiModel, layout: &Layout) {
+    /// medium/secondary. The whole bar scrolls with the comment list instead
+    /// of staying pinned over it.
+    unsafe fn draw_comments_header(&self, model: &UiModel, layout: &Layout, scroll: f32) {
         let s = layout.scale;
-        let header = layout.comments_header;
+        let shift = |rect: Rect| Rect {
+            top: rect.top - scroll,
+            bottom: rect.bottom - scroll,
+            ..rect
+        };
+        let header = shift(layout.comments_header);
+        let latest = shift(layout.comments_latest);
+        let hot = shift(layout.comments_hot);
         self.text_box(
             "评论",
             Rect {
                 left: header.left + 18.0 * s,
                 top: header.top + 10.0 * s,
-                right: layout.comments_latest.left - 8.0 * s,
+                right: latest.left - 8.0 * s,
                 bottom: header.bottom - 10.0 * s,
             },
             &self.comments_header_format,
@@ -5581,8 +5644,8 @@ impl Overlay {
             0,
         );
         for (rect, label, selected) in [
-            (layout.comments_latest, "最新", !model.comments_hot),
-            (layout.comments_hot, "最热", model.comments_hot),
+            (latest, "最新", !model.comments_hot),
+            (hot, "最热", model.comments_hot),
         ] {
             let (format, ink) = if selected {
                 (&self.comments_sort_format, &self.comments_fg)
@@ -5613,9 +5676,8 @@ impl Overlay {
             .sidebar_scroll
             .clamp(0.0, (self.comment_list_height - viewport).max(0.0));
 
-        self.draw_comments_header(model, layout);
-
         if model.comments.is_empty() {
+            self.draw_comments_header(model, layout, 0.0);
             let status = if let Some(error) = &model.comments_error {
                 error.as_str()
             } else if model.comments_loading {
@@ -5627,7 +5689,7 @@ impl Overlay {
                 status,
                 Rect {
                     left: content.left + 32.0 * s,
-                    top: content.top,
+                    top: list_top,
                     right: content.right - 32.0 * s,
                     bottom: content.bottom,
                 },
@@ -5640,17 +5702,18 @@ impl Overlay {
 
         let clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
             left: content.left,
-            top: list_top,
+            top: content.top,
             right: content.right,
             bottom: list_bottom,
         };
         self.d2d
             .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        self.draw_comments_header(model, layout, scroll);
 
         let rows = std::mem::take(&mut self.comment_rows);
         for (row_index, row) in rows.iter().enumerate() {
             let row_top = list_top + row.top - scroll;
-            if row_top > list_bottom || row_top + row.height < list_top {
+            if row_top > list_bottom || row_top + row.height < content.top {
                 continue;
             }
             match row.kind {
@@ -5659,13 +5722,14 @@ impl Overlay {
                         continue;
                     };
                     if row_index != 0 {
-                        // The divider sits above the 15.5dp title gap, so it
-                        // never touches the body of the previous row.
+                        // The row top is the divider line; the previous thread
+                        // already carries 15.5dp of bottom padding, and the
+                        // next title starts 15.5dp below this line.
                         self.line(
                             content.left + 14.0 * s,
-                            row_top + 31.0 * s,
+                            row_top,
                             content.right - 14.0 * s,
-                            row_top + 31.0 * s,
+                            row_top,
                             (0.75 * s).max(1.0),
                             &self.comments_separator,
                         );
@@ -5823,7 +5887,7 @@ impl Overlay {
             s,
         );
 
-        let body_left = content.left + 20.0 * s;
+        let body_left = content.left + 14.0 * s;
         let body_top = row_top + row.body_top;
         let body_format = self.comments_text_format.clone();
         let body_brush = self.comments_body.clone();
@@ -5833,7 +5897,7 @@ impl Overlay {
             body_top,
             &body_format,
             &body_brush,
-            20.0 * s,
+            17.0 * s,
             s,
             &comment.emotes,
         );
@@ -5962,7 +6026,7 @@ impl Overlay {
             body_top,
             &body_format,
             &body_brush,
-            19.0 * s,
+            16.0 * s,
             s,
             &reply.emotes,
         );
