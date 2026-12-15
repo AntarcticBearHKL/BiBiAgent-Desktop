@@ -3,7 +3,7 @@
 更新：2026-12-15
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.176\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.177\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.177 首页视频流提前缓存**：
+  - 首页固定滑动窗口只在滚动停止 / 新 block 追加后选视口内及下方约一行内的至多 4 张卡串行预热媒体；鼠标悬停任意卡片立即触发；刷新 / 卸载旧 block / 离开首页 / 开始播放时清空排队任务并递增引擎 generation，旧卡不再下载。
+  - 新增引擎 `video.prefetch` / `video.prefetch.reset` 单并发去重队列与 `native_player::prefetch_media`：按与播放器完全相同的画质 / 编码 / 音轨与 `player_state` 偏好解析源，并行预热视频前 3 个 512KB 块（4K 为 6 块）和音频首块后停止，不整片下载；点击播放时复用已有前缀并提升目标，展开完整 worker 池继续下载。
+  - 缓存 worker 增加 target 前缀模式，前缀完成后退出并保留 journal；播放器再次 `prepare_workers` 时 `reuse_existing` 提升 target 到全片并补全 worker 池。
+  - 实测同视频 1080p 冷缓存：直接打开 1.46–1.72s；预热完成后点击到起播 0.44–0.45s（解析 0ms、会话 57ms、音频等待 127–131ms）；预热进行中提前点击 1.03s；视频与音频并行预热约 1.9s。
 - **0.9.176 推荐统计进养鱼界面，可直调 analyze_taste 看分析过程**：
   - 养鱼顶部新增「统计」页（标题栏统计图标也可直达）：逐条显示每组推荐的时间 / 来源、每个视频的标题 / UP / 时长 / 推荐理由、未点开 / 已点开、观看时长和进度；顶部汇总推荐组、推荐视频、已点开率、观看时长，并附「这里统计了什么？」说明。
   - AI 分析区直接调用 `analyze_taste`（`fish.rec.analyze`）：显示口味摘要，并保存、展示最近一次分析运行——模型、用时、token、AI 收到的统计输入、AI 原始回答和系统提示词，方便核对 AI 是如何从这些记录得出偏好结论的。
@@ -1009,8 +1014,10 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.176.exe`（228,247,973 字节，SHA-256 `B2A5BACE677AA5B032BEDCB20B1F6563AB72956AA94B1354194D9FF0B1C8A9AC`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.176/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/O11A1 Setup 0.9.177.exe`（228,060,131 字节，SHA-256 `6468FA5C546101A9AB2437DFB3781729626489F32A1200AC314CA222CFA0EEA5`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.177/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.177 验证：隔离 `O11A1_HOME` 冷缓存实测首页前缀预热完成后点击到起播 0.44–0.45s，预热进行中提前点击 1.03s，无 cid 视频预热同样可复用；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
+- 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `o11a1-engine.exe` 对 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
 - 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调用 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
 - 0.9.175 验证：`o11a1-core` 301 项测试通过（新增推荐组 / 点开 / 观看时长同步与口味存储测试），TypeScript typecheck 通过；聊天工具表 41 项（新增 `recommend_videos` / `analyze_taste`），对话推荐卡、推荐统计面板与口味分析按钮已接入；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回空记录结构 `{groups:[], summary:{...}, taste:null}`。
 - 0.9.174 验证：隔离 `O11A1_HOME` 冷缓存实测 1080p 新窗 1.65–1.72s、无 cid 悬停预热后解析 0ms / 点击到起播 1.25–1.46s、4K HEVC 冷缓存续播 2.99–3.59s、连接池预热后的替换打开 1.06s；音频在首帧前就绪；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。

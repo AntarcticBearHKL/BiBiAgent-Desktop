@@ -96,6 +96,37 @@ pub fn prewarm_gpu(done: impl FnOnce() + Send + 'static) -> bool {
         .is_ok()
 }
 
+/// Resolve the exact player source for one video/audio configuration and warm
+/// only its opening cache chunks. Feed cards call this ahead of the click, so
+/// the player finds chunk 0 and the first audio chunk already on disk without
+/// downloading the whole file for videos the owner never opens.
+pub fn prefetch_media(mut config: PlayerConfig) -> Result<()> {
+    let state = PlayerState::load();
+    if config.quality_qn.is_none() {
+        config.quality_qn = state.quality_qn;
+    }
+    if config.quality_codecid.is_none() {
+        config.quality_codecid = state.quality_codecid;
+    }
+    if config.audio_index.is_none() {
+        config.audio_index = state.audio_index;
+    }
+    // Feed prefetch always starts at byte zero and must not wait for the
+    // resume-history lookup. start_ms = 1 skips that lookup while selecting
+    // exactly the same video/audio tracks the player will open.
+    config.start_ms = 1;
+    config.report_history = false;
+    let resolved = source::resolve(&config)?;
+    let video_chunks = if resolved.source.height >= 2000 { 6 } else { 3 };
+    let ok = mediacache::prewarm_prefix(&resolved.source, video_chunks, 1);
+    log::line(&format!(
+        "prefetch {} bvid={:?} video_chunks={video_chunks}",
+        if ok { "ready" } else { "incomplete" },
+        config.bvid
+    ));
+    Ok(())
+}
+
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { call, formatCount, formatDuration, formatPlayCount } from '../api';
-import { prepareVideo } from '../player';
+import { prefetchVideo, prepareVideo } from '../player';
 import { CoverImage } from './CoverImage';
 import { useApp } from '../context';
 import { scheduleCardRightClick } from '../rightClickGuard';
@@ -333,7 +333,10 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
     // Warm Bilibili's view/playurl caches the moment the pointer lands on the
     // card, not after the 280 ms preview delay. The player then resolves from
     // cache even when the click follows right behind the hover.
-    if (!scrolling) prepareVideo(bvid, cid);
+    if (!scrolling) {
+      prepareVideo(bvid, cid);
+      prefetchVideo(bvid, cid);
+    }
     if (scrolling || !cid) return;
     const key = `${bvid}:${cid}`;
     const cached = cachedPreview(key);

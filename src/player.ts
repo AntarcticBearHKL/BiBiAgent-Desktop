@@ -23,6 +23,8 @@ export interface LaunchOptions {
 /// Left-click reuses the most recently focused player window (the shell
 /// decides); `newWindow` (Ctrl+left-click) always opens a fresh one.
 export async function launchPlayer(options: LaunchOptions, newWindow = false): Promise<void> {
+  // Stop any queued feed prefetch so the active playback gets the bandwidth.
+  resetVideoPrefetch();
   await window.o11a1.player.launch(options, newWindow);
 }
 
@@ -49,6 +51,37 @@ export function prepareVideo(bvid?: string, cid?: number): void {
   preparedVideos.set(key, Date.now());
   // cid=0 means "view first, then playurl for the returned cid" on the engine.
   callRaw('video.prepare', { bvid: id, cid: part }).catch(() => {});
+}
+
+const prefetchedVideos = new Map<string, number>();
+const PREFETCH_TTL = 30_000;
+const PREFETCH_MAX = 96;
+
+/// Warm a short prefix (a few 512 KB chunks) of the exact player video/audio
+/// cache for a feed card. Returns true when a new request was sent. The engine
+/// serializes these jobs; repeated calls for the same card are deduped here.
+export function prefetchVideo(bvid?: string, cid?: number): boolean {
+  const id = String(bvid || '').trim();
+  if (!id) return false;
+  const part = Number(cid || 0);
+  const key = `${id}:${part}`;
+  const at = prefetchedVideos.get(key);
+  if (at && Date.now() - at < PREFETCH_TTL) return false;
+  if (prefetchedVideos.size >= PREFETCH_MAX) {
+    const oldest = prefetchedVideos.keys().next().value;
+    if (oldest) prefetchedVideos.delete(oldest);
+  }
+  prefetchedVideos.set(key, Date.now());
+  callRaw('video.prefetch', { bvid: id, cid: part }).catch(() => {});
+  return true;
+}
+
+/// Drop queued feed prefetch work when the mounted stream changes, the page
+/// unmounts, or playback starts. The engine bumps its generation so queued
+/// jobs for removed cards never download.
+export function resetVideoPrefetch(): void {
+  prefetchedVideos.clear();
+  callRaw('video.prefetch.reset', {}).catch(() => {});
 }
 
 /// Resolve one PGC episode as a direct stream. Only used when a season's data

@@ -3,6 +3,7 @@ import { call } from '../api';
 import { useApp } from '../context';
 import type { FeedVideo } from '../types';
 import { ErrorBox, SkeletonGrid, VideoGrid, prewarmFeedPreviews } from '../components/Common';
+import { prefetchVideo, resetVideoPrefetch } from '../player';
 import { preloadedFeedFiltered, takePreloadedFeed } from '../preload';
 import { fetchFreshFeed, takeFreshFeed, warmFreshFeeds } from '../feedCache';
 import { FEED_ROWS, feedBatchCount } from '../feedLayout';
@@ -23,6 +24,12 @@ const ROWS_PER_BLOCK = 4;
 const WINDOW_BLOCKS = 3;
 const PREFETCH_PX = 900;
 const SCROLL_IDLE_MS = 140;
+/// Only cards currently visible plus about one row below are media-prefetched,
+/// and at most this many at a time. Older blocks are unmounted by the sliding
+/// window, so their queued prefetch work is dropped on trim/refresh.
+const FEED_PREFETCH_CARDS = 4;
+const FEED_PREFETCH_AHEAD_PX = 360;
+const FEED_PREFETCH_DELAY_MS = 700;
 
 /// Remounts of Home should open a fresh stream. The first entry in a session
 /// still consumes the fast startup batch.
@@ -200,6 +207,7 @@ export default function Home() {
   const anchorRef = useRef<{ key: string; top: number } | null>(null);
   const idleTimer = useRef(0);
   const prefetchAt = useRef(0);
+  const prefetchTimer = useRef(0);
   const warmedScroll = useRef(false);
 
   const applyCover = useCallback((items: FeedVideo[]) => {
@@ -374,7 +382,27 @@ export default function Home() {
     const key = top.dataset.feedKey;
     if (!key) return;
     anchorRef.current = { key, top: top.getBoundingClientRect().top };
+    resetVideoPrefetch();
     setBlocks((previous) => (previous.length > WINDOW_BLOCKS ? previous.slice(remove) : previous));
+  }, []);
+
+  const prefetchWindow = useCallback(() => {
+    if (document.hidden) return;
+    const feed = feedRef.current;
+    const scroll = feed?.closest('.page') as HTMLElement | null;
+    if (!feed || !scroll) return;
+    const bounds = scroll.getBoundingClientRect();
+    const cards = Array.from(feed.querySelectorAll<HTMLElement>('.video-card[data-feed-key]'));
+    let started = 0;
+    for (const card of cards) {
+      if (started >= FEED_PREFETCH_CARDS) break;
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom < bounds.top - 60) continue;
+      if (rect.top > bounds.bottom + FEED_PREFETCH_AHEAD_PX) break;
+      const [bvid, cid] = (card.dataset.feedKey || '').split(':');
+      if (!bvid) continue;
+      if (prefetchVideo(bvid, Number(cid || 0))) started += 1;
+    }
   }, []);
 
   const onScroll = useCallback(() => {
@@ -389,11 +417,13 @@ export default function Home() {
       void loadPage(false);
     }
     window.clearTimeout(idleTimer.current);
+    window.clearTimeout(prefetchTimer.current);
     idleTimer.current = window.setTimeout(() => {
       idleTimer.current = 0;
       trimFront();
+      prefetchTimer.current = window.setTimeout(prefetchWindow, 350);
     }, SCROLL_IDLE_MS);
-  }, [loadPage, trimFront]);
+  }, [loadPage, prefetchWindow, trimFront]);
 
   const resetStream = useCallback((batch: FeedVideo[]) => {
     generation.current += 1;
@@ -416,6 +446,8 @@ export default function Home() {
     pendingRef.current = split.pending;
     hasMoreRef.current = true;
     setHasMore(true);
+    window.clearTimeout(prefetchTimer.current);
+    resetVideoPrefetch();
     setBlocks(split.blocks);
     setLoading(false);
     setLoadingMore(false);
@@ -570,6 +602,24 @@ export default function Home() {
     window.addEventListener('o11a1:refresh', onRefresh);
     return () => window.removeEventListener('o11a1:refresh', onRefresh);
   }, [refresh]);
+
+  // Feed media prefetch follows the mounted sliding window: after a block is
+  // added (and after scroll settles) warm the few cards at/near the viewport.
+  useEffect(() => {
+    if (!blocks.length) return;
+    window.clearTimeout(prefetchTimer.current);
+    prefetchTimer.current = window.setTimeout(prefetchWindow, FEED_PREFETCH_DELAY_MS);
+    return () => {
+      window.clearTimeout(prefetchTimer.current);
+      prefetchTimer.current = 0;
+    };
+  }, [blocks, prefetchWindow]);
+
+  useEffect(() => () => {
+    window.clearTimeout(prefetchTimer.current);
+    prefetchTimer.current = 0;
+    resetVideoPrefetch();
+  }, []);
 
   useEffect(() => {
     // Preload the first few hover previews of the block below the viewport,

@@ -18,7 +18,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -113,6 +113,11 @@ pub struct CachedMedia {
     state: Mutex<MediaState>,
     ready: Condvar,
     stop: AtomicBool,
+    /// Number of leading chunks this cache may fetch. Feed prefetch sets a
+    /// small prefix; opening the player raises it to the full file.
+    target: AtomicUsize,
+    /// True once a full-size worker pool has been started for this media.
+    full_pool: AtomicBool,
     /// Append-only completion journal. Rewriting the whole `11k`-line list
     /// after every 512 KB chunk was O(n²) disk work and serialized readers
     /// behind the state lock; appending one index is constant work.
@@ -687,12 +692,104 @@ pub fn warm_source(source: &crate::source::MediaSource) -> bool {
             &key,
             0,
             Some(8),
+            None,
         )
         .is_some();
     }
     if let Some(url) = source.audio_url.as_deref() {
         if let Some(key) = crate::source::media_cache_key(source, true) {
-            ok &= prepare_workers(url, &source.headers, &key, 0, Some(4)).is_some();
+            ok &= prepare_workers(url, &source.headers, &key, 0, Some(4), None).is_some();
+        }
+    }
+    ok
+}
+
+/// Warm only the opening chunks of a feed video/audio: enough for an instant
+/// first frame and the first audio buffers, without downloading the whole
+/// file for a card the user may never open. Workers stop once the prefix is
+/// on disk; opening the player later raises the target and resumes the pool.
+pub fn prewarm_prefix(
+    source: &crate::source::MediaSource,
+    video_chunks: usize,
+    audio_chunks: usize,
+) -> bool {
+    // Start video and audio cache preparation on separate threads so both
+    // probe/header round-trips overlap instead of running back-to-back.
+    let video_job = crate::source::media_cache_key(source, false).map(|key| {
+        let wanted = if source.height >= 2000 {
+            video_chunks.max(6)
+        } else {
+            video_chunks.max(3)
+        };
+        let url = source.video_url.clone();
+        let headers = source.headers.clone();
+        let handle = std::thread::Builder::new()
+            .name("prefetch-video-cache".into())
+            .spawn(move || prepare_workers(&url, &headers, &key, 0, Some(2), Some(wanted)))
+            .ok();
+        (wanted, handle)
+    });
+    let audio_job = source.audio_url.as_deref().and_then(|audio_url| {
+        crate::source::media_cache_key(source, true).map(|key| {
+            let wanted = audio_chunks.max(1);
+            let url = audio_url.to_string();
+            let headers = source.headers.clone();
+            let handle = std::thread::Builder::new()
+                .name("prefetch-audio-cache".into())
+                .spawn(move || prepare_workers(&url, &headers, &key, 0, Some(1), Some(wanted)))
+                .ok();
+            (wanted, handle)
+        })
+    });
+    let mut targets: Vec<(Arc<CachedMedia>, usize)> = Vec::new();
+    if let Some((wanted, Some(handle))) = video_job {
+        if let Ok(Some(media)) = handle.join() {
+            targets.push((media, wanted));
+        }
+    }
+    if let Some((wanted, Some(handle))) = audio_job {
+        if let Ok(Some(media)) = handle.join() {
+            targets.push((media, wanted));
+        }
+    }
+    if targets.is_empty() {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut ok = true;
+    for (media, wanted) in targets {
+        let limit = wanted.min(chunks_for(media.total));
+        let Ok(mut state) = media.state.lock() else {
+            ok = false;
+            continue;
+        };
+        loop {
+            if state.failed {
+                ok = false;
+                break;
+            }
+            let settled = state.chunks[..limit]
+                .iter()
+                .all(|chunk| matches!(chunk, ChunkState::Done | ChunkState::Failed));
+            if settled {
+                if state.chunks[..limit]
+                    .iter()
+                    .any(|chunk| *chunk == ChunkState::Failed)
+                {
+                    ok = false;
+                }
+                break;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(100));
+            let Ok((next, _)) = media.ready.wait_timeout(state, wait) else {
+                ok = false;
+                break;
+            };
+            state = next;
         }
     }
     ok
@@ -724,7 +821,47 @@ fn prepare(
     key: &str,
     start_offset: u64,
 ) -> Option<Arc<CachedMedia>> {
-    prepare_workers(url, headers, key, start_offset, None)
+    prepare_workers(url, headers, key, start_offset, None, None)
+}
+
+/// Reuse an already-open cache entry. A full `prepare` (player open) raises
+/// the download target to the whole file and starts the normal worker pool
+/// once; a prefix warm only raises the target when it asks for more chunks.
+fn reuse_existing(
+    media: &Arc<CachedMedia>,
+    workers_override: Option<usize>,
+    chunk_limit: Option<usize>,
+) -> Option<Arc<CachedMedia>> {
+    if media.failed() {
+        return None;
+    }
+    let total_chunks = chunks_for(media.total).max(1);
+    let desired = chunk_limit
+        .map(|limit| limit.clamp(1, total_chunks))
+        .unwrap_or(total_chunks);
+    let previous = media.target.fetch_max(desired, Ordering::SeqCst);
+    media.ready.notify_all();
+    if chunk_limit.is_none() {
+        if !media.is_complete() && !media.full_pool.swap(true, Ordering::SeqCst) {
+            let configured = o11a1::settings::load()
+                .prefetch_connections
+                .clamp(1, MAX_WORKERS as u32) as usize;
+            let workers = workers_override
+                .unwrap_or(configured)
+                .clamp(1, MAX_WORKERS)
+                .min(total_chunks)
+                .max(1);
+            spawn_background_workers(media, &media.client, &media.url, &media.headers, workers);
+        }
+    } else if desired > previous && !media.full_pool.load(Ordering::SeqCst) {
+        let workers = workers_override
+            .unwrap_or(2)
+            .clamp(1, MAX_WORKERS)
+            .min(desired)
+            .max(1);
+        spawn_background_workers(media, &media.client, &media.url, &media.headers, workers);
+    }
+    Some(media.clone())
 }
 
 fn prepare_workers(
@@ -733,12 +870,15 @@ fn prepare_workers(
     key: &str,
     start_offset: u64,
     workers_override: Option<usize>,
+    chunk_limit: Option<usize>,
 ) -> Option<Arc<CachedMedia>> {
     let id = media_id(key);
     if let Ok(map) = registry().lock() {
         if let Some(existing) = map.get(&id) {
             if !existing.failed() {
-                return Some(existing.clone());
+                let existing = existing.clone();
+                drop(map);
+                return reuse_existing(&existing, workers_override, chunk_limit);
             }
         }
     }
@@ -749,7 +889,9 @@ fn prepare_workers(
     if let Ok(map) = registry().lock() {
         if let Some(existing) = map.get(&id) {
             if !existing.failed() {
-                return Some(existing.clone());
+                let existing = existing.clone();
+                drop(map);
+                return reuse_existing(&existing, workers_override, chunk_limit);
             }
         }
     }
@@ -787,6 +929,8 @@ fn prepare_workers(
                     }),
                     ready: Condvar::new(),
                     stop: AtomicBool::new(false),
+                    target: AtomicUsize::new(chunks_for(total)),
+                    full_pool: AtomicBool::new(true),
                     journal: Mutex::new(None),
                     url: url.to_string(),
                     headers: header_map.clone(),
@@ -888,6 +1032,10 @@ fn prepare_workers(
         let _ = std::fs::write(&marker, total.to_string());
         let _ = std::fs::remove_file(&state_path);
     }
+    let target_chunks = chunk_limit
+        .map(|limit| limit.clamp(1, chunks))
+        .unwrap_or(chunks);
+    let full_pool_started = chunk_limit.is_none();
     let media = Arc::new(CachedMedia {
         id: id.clone(),
         total,
@@ -905,6 +1053,8 @@ fn prepare_workers(
         }),
         ready: Condvar::new(),
         stop: AtomicBool::new(false),
+        target: AtomicUsize::new(target_chunks),
+        full_pool: AtomicBool::new(full_pool_started),
         journal: Mutex::new(Some(journal)),
         url: url.to_string(),
         headers: header_map.clone(),
@@ -913,7 +1063,9 @@ fn prepare_workers(
     if let Ok(mut map) = registry().lock() {
         if let Some(existing) = map.get(&id) {
             if !existing.failed() {
-                return Some(existing.clone());
+                let existing = existing.clone();
+                drop(map);
+                return reuse_existing(&existing, workers_override, chunk_limit);
             }
         }
         map.insert(id.clone(), media.clone());
@@ -925,11 +1077,11 @@ fn prepare_workers(
     let workers = workers_override
         .unwrap_or(configured)
         .clamp(1, MAX_WORKERS)
-        .min(chunks)
+        .min(target_chunks)
         .max(1);
     let prime_count = 1 + usize::from(initial_chunk != 0);
     log::line(&format!(
-        "media cache start id={id} bytes={total} chunks={chunks} workers={workers} prime={prime_count} resumed={resumed_chunks}"
+        "media cache start id={id} bytes={total} chunks={chunks} workers={workers} prime={prime_count} target={target_chunks} resumed={resumed_chunks}"
     ));
     start_media_workers(
         media.clone(),
@@ -1241,34 +1393,37 @@ fn download_worker(media: Arc<CachedMedia>, client: Client, url: String, headers
                 break;
             };
             loop {
-                if state.failed || state.done {
+                let limit = media
+                    .target
+                    .load(Ordering::SeqCst)
+                    .min(state.chunks.len());
+                if state.failed || state.done || limit == 0 {
                     break None;
                 }
                 let candidate = state
                     .priority
                     .take()
                     .filter(|index| {
-                        *index < state.chunks.len()
-                            && state.chunks[*index] == ChunkState::Pending
+                        *index < limit && state.chunks[*index] == ChunkState::Pending
                     })
                     .or_else(|| {
                         // Fill the post-playhead window first: this is the
                         // data the user is about to watch, regardless of how
                         // far FFmpeg's demuxer has read ahead.
-                        let start = state.playhead.min(state.chunks.len());
-                        let end = (start + PLAYHEAD_WINDOW).min(state.chunks.len());
+                        let start = state.playhead.min(limit);
+                        let end = (start + PLAYHEAD_WINDOW).min(limit);
                         (start..end).find(|index| state.chunks[*index] == ChunkState::Pending)
                     })
                     .or_else(|| {
                         // Fill forward from the last byte a reader asked for.
-                        let start = state.cursor.min(state.chunks.len());
-                        let end = (start + CURSOR_WINDOW).min(state.chunks.len());
+                        let start = state.cursor.min(limit);
+                        let end = (start + CURSOR_WINDOW).min(limit);
                         (start..end).find(|index| state.chunks[*index] == ChunkState::Pending)
                     })
                     .or_else(|| {
                         // Backfill before the playhead only after the useful
                         // post-playhead windows are fully claimed.
-                        let start = state.playhead.min(state.chunks.len());
+                        let start = state.playhead.min(limit);
                         (0..start).find(|index| state.chunks[*index] == ChunkState::Pending)
                     })
                     .or_else(|| {
@@ -1276,8 +1431,7 @@ fn download_worker(media: Arc<CachedMedia>, client: Client, url: String, headers
                         // (a long resume, or the reader is far behind the
                         // download front). Keep the remaining workers busy
                         // instead of parking the whole pool.
-                        state
-                            .chunks
+                        state.chunks[..limit]
                             .iter()
                             .position(|chunk| *chunk == ChunkState::Pending)
                     });
@@ -1287,14 +1441,13 @@ fn download_worker(media: Arc<CachedMedia>, client: Client, url: String, headers
                         break Some(index);
                     }
                     None => {
-                        // Nothing pending right now. If another worker is still
-                        // fetching, wait for it instead of retiring this worker
-                        // and leaving the pool empty for the next chunk.
-                        let all_settled = state
-                            .chunks
+                        // Nothing pending under the current target. A prefix
+                        // warm stops here; a full download waits for active
+                        // workers while chunks remain.
+                        let settled = state.chunks[..limit]
                             .iter()
                             .all(|chunk| matches!(chunk, ChunkState::Done | ChunkState::Failed));
-                        if all_settled {
+                        if settled {
                             break None;
                         }
                         state = match media

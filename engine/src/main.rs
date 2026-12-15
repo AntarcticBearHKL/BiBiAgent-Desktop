@@ -4,9 +4,9 @@
 //! the Bilibili session, settings, downloads, 养鱼 engine and the native video
 //! popup; Electron only sends commands and renders HTML.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -241,6 +241,25 @@ struct App {
     frames: std::sync::Mutex<FrameJob>,
     downloads: Downloads,
     events: broadcast::Sender<Value>,
+    /// One-at-a-time feed prefix prefetch queue (canceled by generation on a
+    /// feed refresh so stale cards never download after they leave the window).
+    prefetch: Arc<PrefetchState>,
+}
+
+struct PrefetchState {
+    generation: AtomicU64,
+    queued: std::sync::Mutex<HashSet<String>>,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl PrefetchState {
+    fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            queued: std::sync::Mutex::new(HashSet::new()),
+            slots: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
 }
 
 struct FrameJob {
@@ -591,6 +610,7 @@ async fn main() -> Result<()> {
         frames: std::sync::Mutex::new(FrameJob::default()),
         downloads: Downloads::new(),
         events,
+        prefetch: Arc::new(PrefetchState::new()),
     });
 
     {
@@ -1236,6 +1256,59 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                         let _ = (play, history);
                     }
                 }
+            }
+            Ok(json!(true))
+        }
+        // Feed prefetch: warm only the opening chunks of the exact player
+        // source. Jobs are serialized so a scroll never saturates the network;
+        // a refresh/reset bumps the generation and drops queued stale cards.
+        "video.prefetch" => {
+            let bvid = text(&params, "bvid");
+            let cid = unum(&params, "cid");
+            if bvid.is_empty() {
+                return Ok(json!(false));
+            }
+            let generation = app.prefetch.generation.load(Ordering::SeqCst);
+            let key = format!("{generation}:{bvid}:{cid}");
+            {
+                let Ok(mut queued) = app.prefetch.queued.lock() else {
+                    return Ok(json!(false));
+                };
+                if !queued.insert(key.clone()) {
+                    return Ok(json!(true));
+                }
+            }
+            let state = app.prefetch.clone();
+            let job_params = params.clone();
+            tokio::spawn(async move {
+                let Ok(permit) = state.slots.clone().acquire_owned().await else {
+                    if let Ok(mut queued) = state.queued.lock() {
+                        queued.remove(&key);
+                    }
+                    return;
+                };
+                if state.generation.load(Ordering::SeqCst) == generation {
+                    let job = tokio::task::spawn_blocking(move || {
+                        let settings = settings::load();
+                        let config = config_from_params(&job_params, &settings, None);
+                        native_player::prefetch_media(config)
+                    })
+                    .await;
+                    if let Ok(Err(error)) = job {
+                        o11a1::debug_log(&format!("video prefetch failed: {error:#}"));
+                    }
+                }
+                drop(permit);
+                if let Ok(mut queued) = state.queued.lock() {
+                    queued.remove(&key);
+                }
+            });
+            Ok(json!(true))
+        }
+        "video.prefetch.reset" => {
+            app.prefetch.generation.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut queued) = app.prefetch.queued.lock() {
+                queued.clear();
             }
             Ok(json!(true))
         }
