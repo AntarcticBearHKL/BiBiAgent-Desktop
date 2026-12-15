@@ -1742,7 +1742,8 @@ impl Session {
 }
 
 impl Session {
-    /// One comment's dialog (楼中楼). `pn` is 1-based; `ps` is fixed at 20.
+    /// One comment's dialog (楼中楼). `pn` is 1-based; `ps` is fixed at 5 so
+    /// the player loads replies five at a time.
     ///
     /// The endpoint is called unsigned first (the shape the web client uses)
     /// and retried once WBI-signed if that is rejected.
@@ -1758,7 +1759,7 @@ impl Session {
             ("type", "1".to_string()),
             ("root", root_rpid.to_string()),
             ("pn", pn.to_string()),
-            ("ps", "20".to_string()),
+            ("ps", "5".to_string()),
         ];
         let referer = format!("https://www.bilibili.com/video/av{aid}");
         let mut resp: CommentReplyResp = self

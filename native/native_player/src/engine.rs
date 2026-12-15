@@ -4703,16 +4703,18 @@ impl Engine {
                         return;
                     }
                     self.comments[index].expanded = true;
-                    if self.comments[index].replies.is_empty()
-                        && !self.comments[index].replies_loading
-                        && self.comments[index].reply_count > 0
-                    {
-                        // Fetch the first page before the row grows; the first
-                        // visible reply is then real content, not a spinner row.
+                    let comment = &self.comments[index];
+                    // The main comment payload only inlines a few preview
+                    // replies. Finish the first batch of five from the API
+                    // when needed, so every tap shows five replies at a time.
+                    let needs_first_page = !comment.replies_loading
+                        && !comment.replies_end
+                        && comment.replies.len() < 5
+                        && comment.reply_count > comment.replies.len() as i64;
+                    self.comments[index].replies_visible =
+                        self.comments[index].replies.len().min(5);
+                    if needs_first_page {
                         self.request_comment_replies(rpid, true);
-                    } else {
-                        self.comments[index].replies_visible =
-                            self.comments[index].replies.len().min(5);
                     }
                 }
             }
@@ -5057,12 +5059,13 @@ impl Engine {
                 comment.replies_end = !data.has_more;
                 comment.reply_count = comment.reply_count.max(data.total);
                 comment.replies_loading = false;
-                // First page opens at five rows; every later page adds five.
+                // Page 1 fills the first batch of five; every later page adds
+                // exactly five more replies.
                 let previous = comment.replies_visible;
-                comment.replies_visible = if previous == 0 {
+                comment.replies_visible = if data.page <= 1 {
                     comment.replies.len().min(5)
                 } else {
-                    (previous + 5).min(comment.replies.len())
+                    previous.saturating_add(5).min(comment.replies.len())
                 };
                 self.comments_generation = self.comments_generation.wrapping_add(1);
                 self.ui_dirty = true;
