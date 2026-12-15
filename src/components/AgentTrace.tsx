@@ -594,40 +594,22 @@ function AgentArgs({ step }: { step: FishAgentStep }) {
   );
 }
 
-function formatCallTime(at?: number): string {
-  const value = Number(at || 0);
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  const ss = String(date.getSeconds()).padStart(2, '0');
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return sameDay
-    ? `${hh}:${mm}:${ss}`
-    : `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${hh}:${mm}`;
-}
-
 /// One conversational bubble. User text stays plain; the Agent's answer is a
 /// foldable card so long replies collapse into the same header style as the
-/// system prompt. Every block prints its call time.
+/// system prompt. Only elapsed time is shown, not a clock timestamp.
 function ChatMessage({
   step,
   index,
   defaultOpen = false,
   foldAll = false,
-  fallbackAt = 0,
 }: {
   step: FishAgentStep;
   index: number;
   defaultOpen?: boolean;
   foldAll?: boolean;
-  fallbackAt?: number;
 }) {
   const user = step.kind === 'user';
   const text = String(step.thinking || step.detail || '').trim();
-  const at = step.at > 0 ? step.at : fallbackAt;
-  const time = formatCallTime(at);
   if (!user) {
     return (
       <div className="agent-chat-msg assistant" data-step-index={index}>
@@ -635,7 +617,6 @@ function ChatMessage({
           step={step}
           defaultOpen={defaultOpen}
           foldAll={foldAll}
-          fallbackAt={fallbackAt}
         />
       </div>
     );
@@ -644,7 +625,6 @@ function ChatMessage({
     <div className="agent-chat-msg user" data-step-index={index}>
       <div className="agent-chat-msg-stack">
         <div className="agent-chat-bubble">{text}</div>
-        {time ? <span className="agent-msg-time" title="发送时间">{time}</span> : null}
       </div>
     </div>
   );
@@ -657,17 +637,13 @@ function AgentReplyFold({
   step,
   defaultOpen,
   foldAll = false,
-  fallbackAt = 0,
 }: {
   step: FishAgentStep;
   defaultOpen: boolean;
   foldAll?: boolean;
-  fallbackAt?: number;
 }) {
   const running = step.state === 'running';
   const text = String(step.thinking || step.detail || '').trim();
-  const at = step.at > 0 ? step.at : fallbackAt;
-  const time = formatCallTime(at);
   const autoOpen = defaultOpen || (running && !foldAll);
   const [open, setOpen] = useState(autoOpen);
   const wasAuto = useRef(autoOpen);
@@ -688,8 +664,7 @@ function AgentReplyFold({
         <span className="agent-fold-title">Agent</span>
         {running ? <span className="agent-fold-state">正在生成</span> : null}
         <span className="agent-fold-meta">{text.length} 字符</span>
-        {time ? <span className="agent-call-time" title="调用时间">{time}</span> : null}
-        {step.ms ? <span className="agent-timing">{formatMs(step.ms)}</span> : null}
+        {step.ms ? <span className="agent-timing" title="花费时间">{formatMs(step.ms)}</span> : null}
         <Chevron open={open} />
       </button>
       {open ? (
@@ -710,18 +685,16 @@ function AgentReplyFold({
 
 /// One thinking, tool-call, tool-result or error block. Thinking is painted as
 /// streaming prose; a tool call prints its arguments and its result sits in a
-/// separate block with its own call time.
+/// separate block with its own elapsed time.
 function AgentStepRow({
   step,
   index,
-  fallbackAt = 0,
   rawTools = false,
   foldAll = false,
   expandAll = false,
 }: {
   step: FishAgentStep;
   index: number;
-  fallbackAt?: number;
   rawTools?: boolean;
   foldAll?: boolean;
   expandAll?: boolean;
@@ -746,8 +719,6 @@ function AgentStepRow({
     wasAuto.current = autoOpen;
   }, [autoOpen]);
 
-  const at = step.at > 0 ? step.at : fallbackAt;
-  const time = formatCallTime(at);
   const label = step.title || step.tool || '';
 
   if (!thinking && !error && step.tool === 'recommend_videos' && step.state === 'ok') {
@@ -776,8 +747,7 @@ function AgentStepRow({
           <span className="agent-badge failed">失败</span>
           {!open ? <span className="agent-preview">{textOf(errorText, 180)}</span> : null}
           <span className="agent-tail">
-            {time ? <span className="agent-call-time" title="调用时间">{time}</span> : null}
-            {step.ms ? <span className="agent-timing">{formatMs(step.ms)}</span> : null}
+            {step.ms ? <span className="agent-timing" title="花费时间">{formatMs(step.ms)}</span> : null}
             <Chevron open={open} />
           </span>
         </button>
@@ -822,8 +792,7 @@ function AgentStepRow({
           </span>
         ) : null}
         <span className="agent-tail">
-          {time ? <span className="agent-call-time" title="调用时间">{time}</span> : null}
-          {step.ms ? <span className="agent-timing">{formatMs(step.ms)}</span> : null}
+          {step.ms ? <span className="agent-timing" title="花费时间">{formatMs(step.ms)}</span> : null}
           {step.bytes ? <span className="agent-usage">{formatBytes(step.bytes)}</span> : null}
           {step.tokens ? <span className="agent-usage">{formatCount(step.tokens)} tok</span> : null}
         </span>
@@ -1008,7 +977,6 @@ export function AgentTrace({
   );
   const systemText = agent?.system_prompt || systemPrompt || '';
   const userText = agent?.user_prompt || userPrompt || '';
-  const fallbackAt = Number(agent?.started_at || 0) * 1000;
   const openAll = expandAll && !foldAll;
   const rows = expandTranscriptSteps(steps);
   const hasLiveBlock = rows.some(
@@ -1086,7 +1054,6 @@ export function AgentTrace({
                 key={key}
                 step={step}
                 index={index}
-                fallbackAt={fallbackAt}
                 defaultOpen={foldAll ? false : (openAll || index === lastAssistant)}
                 foldAll={foldAll}
               />
@@ -1096,7 +1063,6 @@ export function AgentTrace({
                 key={key}
                 step={step}
                 index={index}
-                fallbackAt={fallbackAt}
                 rawTools={rawTools}
                 foldAll={foldAll}
                 expandAll={openAll}

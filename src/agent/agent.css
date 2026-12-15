@@ -1507,14 +1507,6 @@
 .agent-dev-thread .agent-chevron { display: grid; opacity: 0.4; }
 .agent-dev-thread .agent-tail { margin-left: auto; }
 
-.agent-call-time {
-  flex: none;
-  color: var(--text-faint);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
 .agent-fold-state {
   flex: none;
   color: var(--accent);
@@ -1538,13 +1530,6 @@
   min-width: 0;
 }
 .agent-chat-msg-stack .agent-chat-bubble { max-width: 100%; }
-.agent-msg-time {
-  margin-top: 3px;
-  padding-right: 3px;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
 .agent-stream-wait {
   display: inline-flex;
   align-items: center;
