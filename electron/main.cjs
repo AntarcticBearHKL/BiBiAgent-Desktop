@@ -63,7 +63,7 @@ let aiWindow = null;
 let aiTarget = null;
 let aiContextKey = '';
 let aiAlwaysOnTop = false;
-let aiTopLevel = '';
+let aiPlayerWasForeground = false;
 let aiAttachedPlayerId = '';
 let aiAttachedHwnd = 0;
 let aiSyncScheduled = false;
@@ -471,7 +471,7 @@ function createAiWindow() {
   if (aiWindow && !aiWindow.isDestroyed()) return aiWindow;
   aiContextKey = '';
   aiAlwaysOnTop = false;
-  aiTopLevel = '';
+  aiPlayerWasForeground = false;
   const win = new BrowserWindow({
     width: 360,
     height: 640,
@@ -507,7 +507,7 @@ function createAiWindow() {
     aiWindow = null;
     aiContextKey = '';
     aiAlwaysOnTop = false;
-    aiTopLevel = '';
+    aiPlayerWasForeground = false;
     detachAiOverlay();
   });
   win.webContents.on('did-finish-load', () => {
@@ -599,12 +599,12 @@ function syncAiWindow() {
   const win = aiWindow && !aiWindow.isDestroyed() ? aiWindow : null;
   if (!open) {
     detachAiOverlay();
+    aiPlayerWasForeground = false;
     if (win) {
       if (win.isVisible()) win.hide();
       if (aiAlwaysOnTop) {
         win.setAlwaysOnTop(false);
         aiAlwaysOnTop = false;
-        aiTopLevel = '';
       }
     }
     return;
@@ -629,31 +629,40 @@ function syncAiWindow() {
     overlay.setBounds(dip);
   }
   const shouldShow = !!state.foreground || overlay.isFocused();
-  // The overlay is a separate top-level window, not owned by the native
-  // player. Keep it above normal windows only while the player (or the
-  // overlay itself) is active; it hides and drops topmost as soon as the user
-  // switches away, so it can never float over unrelated apps.
-  const topLevel = state.fullscreen ? 'screen-saver' : 'floating';
+  // Mirror only the player's own always-on-top state, never silently promote a
+  // normal player's sidebar into a floating window. When the player is active
+  // we keep the overlay directly above it in the same z-order band (including
+  // fullscreen); when focus moves to another app the overlay hides with the
+  // player and drops topmost so it can never float over unrelated windows.
+  const playerTopmost = !!state.topmost;
   if (shouldShow) {
-    if (!aiAlwaysOnTop || aiTopLevel !== topLevel) {
-      overlay.setAlwaysOnTop(true, topLevel);
-      aiAlwaysOnTop = true;
-      aiTopLevel = topLevel;
+    const topmostChanged = playerTopmost !== aiAlwaysOnTop;
+    if (topmostChanged) {
+      overlay.setAlwaysOnTop(playerTopmost, playerTopmost ? 'floating' : 'normal');
+      aiAlwaysOnTop = playerTopmost;
     }
-  } else if (aiAlwaysOnTop) {
-    overlay.setAlwaysOnTop(false);
-    aiAlwaysOnTop = false;
-    aiTopLevel = '';
-  }
-  if (shouldShow) {
     if (!overlay.isVisible()) {
       overlay.showInactive();
       try { overlay.moveTop(); } catch { /* best effort */ }
+    } else if (
+      (state.foreground && !aiPlayerWasForeground) ||
+      (topmostChanged && state.foreground)
+    ) {
+      // The player just became active again (for example the user clicked
+      // back into a fullscreen video) or changed its always-on-top state:
+      // raise the sidebar directly above it in the same z-order band.
+      try { overlay.moveTop(); } catch { /* best effort */ }
     }
+    aiPlayerWasForeground = !!state.foreground;
     const key = `${target.playerId}:${target.options?.bvid || ''}:${target.options?.cid || 0}`;
     if (key !== aiContextKey) pushAiContext(target);
-  } else if (overlay.isVisible()) {
-    overlay.hide();
+  } else {
+    aiPlayerWasForeground = false;
+    if (overlay.isVisible()) overlay.hide();
+    if (aiAlwaysOnTop) {
+      overlay.setAlwaysOnTop(false);
+      aiAlwaysOnTop = false;
+    }
   }
 }
 

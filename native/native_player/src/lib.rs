@@ -541,9 +541,14 @@ impl Player {
     }
 
     pub fn is_topmost(&self) -> bool {
-        self.shared
-            .topmost
-            .load(std::sync::atomic::Ordering::SeqCst)
+        let raw = self
+            .shared
+            .hwnd
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if raw == 0 {
+            return false;
+        }
+        window::is_topmost(windows::Win32::Foundation::HWND(raw as *mut _))
     }
 
     /// 0.4..=2.0 picture-only brightness; 1.0 is 100% (`-` / `=`).
