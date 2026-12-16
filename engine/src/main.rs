@@ -22,7 +22,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, Mutex, Notify};
 
-use native_player::{EnhanceMode, InterpMode, Player, PlayerConfig, PlayerHost};
+use native_player::{
+    AiBridge, AiRpcRequest, EnhanceMode, InterpMode, Player, PlayerConfig, PlayerHost,
+};
 
 mod downloads;
 
@@ -423,6 +425,28 @@ impl App {
             .collect()
     }
 
+    /// Drain AI sidebar engine calls and main-window actions posted by the
+    /// native players' WebView2 lanes. Each request carries a reply handle so
+    /// slow model calls run concurrently without blocking player.state.
+    async fn drain_ai_work(&self) -> Vec<(AiRpcRequest, AiBridge)> {
+        let guard = self.players.lock().await;
+        let mut out = Vec::new();
+        for player in guard.values() {
+            for action in player.take_main_actions() {
+                self.emit("main.action", action);
+            }
+            let requests = player.take_ai_requests();
+            if requests.is_empty() {
+                continue;
+            }
+            let bridge = player.ai_bridge();
+            for request in requests {
+                out.push((request, bridge.clone()));
+            }
+        }
+        out
+    }
+
     async fn player_danmaku_hits(&self) -> (Vec<Value>, Vec<Value>) {
         let guard = self.players.lock().await;
         let mut right = Vec::new();
@@ -660,6 +684,36 @@ async fn main() -> Result<()> {
     // The Agent is conversational now: it never wakes up on its own or feeds
     // itself a homepage batch. `auto_feed_tick` is kept for a future explicit
     // schedule but is deliberately not started.
+
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                let work = app.drain_ai_work().await;
+                for (request, bridge) in work {
+                    let app = app.clone();
+                    tokio::spawn(async move {
+                        let response = match dispatch(&app, &request.method, request.params).await {
+                            Ok(data) => json!({
+                                "type": "rpc",
+                                "id": request.id,
+                                "ok": true,
+                                "data": data,
+                            }),
+                            Err(error) => json!({
+                                "type": "rpc",
+                                "id": request.id,
+                                "ok": false,
+                                "error": error,
+                            }),
+                        };
+                        bridge.respond(response);
+                    });
+                }
+            }
+        });
+    }
 
     {
         let app = app.clone();

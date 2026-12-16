@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.206\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.207\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,14 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.207 AI 陪看侧栏不再使用 Electron 窗口，改为原生播放器的 owned 侧栏窗口 + WebView2**：
+  - 彻底移除 Electron 中的 AI BrowserWindow / `syncAiWindow` / `attachAiOverlay` / `prewarmAiSidebar` / `regenerateAiSidebar` / `ai:context` / `ai:close` / `ai:open-video` 一整套浮层逻辑；运行时不再存在任何 Electron AI 窗口。
+  - AI 页签现在直接复用普通侧边栏的原生窗口：同一个 `window::create_sidebar(owner)` 创建的 owned `WS_POPUP` 侧栏窗口（`WS_EX_TOOLWINDOW`，owner=播放器窗口），由 `window::position_sidebar` 在 `WM_MOVE` / `WM_SIZE` 同帧定位、`window::show_sidebar` 显隐，随播放器一起激活、最小化、恢复、全屏和落入其他窗口后面；层级不再依赖任何 `SetWindowLongPtr(owner)` / 手动 z-order 补丁。全屏时该 owned 侧栏窗口同样贴在播放器右侧 360px 车道上。
+  - AI 页面的既有 React 界面原样运行在 WebView2 中（`native/native_player/src/ai_webview.rs`），WebView2 子窗口挂在这个原生侧栏窗口里；通过 WebView2 virtual host `https://o11a1.ai/ai.html` 映射到开发版 `dist/` 或打包后的 `resources/runtime/ai/`，不依赖 file:// 模块加载。WebView2 Loader 静态链接，无需额外 DLL；WebView2 用户数据在 `data/webview2`。
+  - 页面桥接：启动注入脚本把原有 `window.o11a1.call` / `ai.context` / `ai.close` / `ai.openVideo` / `ai.onContext` / `ai.openPoster` / `app.navigateMain` / `settingsChanged` 映射到 `chrome.webview.postMessage`；原生播放器线程直接处理本地 `player.status`、`player.command seek`、`__ai.context`、`__ai.close`、`__ai.openVideo`（同窗口 `begin_source_replace`）、`__ai.openPoster` / `__ai.navigateMain`（经 `main.action` 事件交 Electron 主窗口），其余 `ai.sidebar.*` / `fish.*` / `poster.*` / `settings.get` 经 `SharedState` 队列交引擎 sidecar 并发 `dispatch` 后回传。进入 AI 页签 / 重新打开 / 切换视频仍先 `ai.sidebar.forget` 再提升 `revision` 推送 `aiContext`，页面重新请求分析，保持不落盘、每次进入重新生成。
+  - 窗口合成：AI 页签激活时原生侧栏窗口暂时释放 DirectComposition root visual，让 WebView2 子窗口直接显示；切回信息 / 评论 / 设置等原生页签时自动重建 composition target 并恢复原生绘制（已实测切回「信息」页正常显示）。AI 页签会临时去掉侧栏窗口的 `WS_EX_NOACTIVATE` 并在 `WM_MOUSEACTIVATE` 返回 `MA_ACTIVATE` 让输入框能获得键盘焦点，其他页签仍保持原本不激活播放器的行为；切离 AI 页签会恢复 `WS_EX_NOACTIVATE`。
+  - 打包：`scripts/package.ps1` 在 renderer 构建后把 `dist/ai.html`、`ai-*` / `api-*` 资源和字体复制到 `runtime/ai/`，随 `extraResources` 进入 `resources/runtime/ai/`。
+  - 验证：`native_player` 单测与 doc-test 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：AI 侧栏显示在 `O11A1PlayerSidebar` 原生 owned 窗口中，`GetWindowLongPtr(owner)==player hwnd`，`electronAiWindows=0`；WebView2 DOM 加载完整速览（标题 / UP / 速览 / 高能点 / 推荐），初始后台分析 1 次，切到信息页再切回 AI 后分析请求递增（重新生成）；点击高能点通过本地桥接 seek 到 10.7s；点击输入框后 `activeElement=INPUT`、前景为侧栏窗口，键盘输入写入输入框，提交后出现用户气泡与 AI 回答、mock 请求从 1 变 2；信息页切回后原生 DirectComposition 重建并正常显示信息侧栏，再切回 AI 显示 WebView2 内容；全屏时侧栏窗口矩形贴合播放器右侧 360px 车道（`innerH=1080`）且层级在播放器上方，退出全屏恢复窗口车道；最小化自动隐藏侧栏、恢复后显示；主界面激活时 `主界面 > 侧栏 > 播放器`，播放器激活时 `侧栏 > 播放器 > 主界面`；`openVideo` 桥接返回 `{ok:true}`；关闭播放器后侧栏窗口随 owner 销毁、引擎保持正常。
 - **0.9.206 修复 AI 侧栏绑定 owner 后层级未抬到播放器上方，导致 AI 落在主界面 / 视频后面**：
   - 根因：`SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner)` 只写入 owner 字段，不会移动窗口的 z-order。Electron AI 浮层是在播放器窗口已 `show_player` / `raise_new_window` 之后才异步绑定 owner 的，因此浮层仍停在播放器下方；点击播放器前，视频窗口在前、主界面和 AI 浮层在后；再点主界面后变成「主界面 > 视频 > AI」——AI 被夹在主界面和视频后面，正是用户看到的现象。Windows 只在下次 owner 被 activate 时才顺手把 owned 窗口抬上去。
   - 修复：`window::stack_ai_overlay_above_owner` 在绑定 owner 时把浮层用 `SetWindowPos` 插到 owner 正上方（锚点是当前位于 owner 之上的窗口，owner 在顶层时用 `HWND_TOP`，并先对齐 topmost band），之后 Windows 原生保持「AI 紧贴播放器上方」的 owned 组；`WM_ACTIVATE`（WA_ACTIVE / WA_CLICKACTIVE）再次兜底校正，避免恢复 / 重激活时掉队。Electron `attachAiOverlay` 的 `player.ai.attach` 失败（例如播放器尚未注册）时清空已绑定标记，下个 `player.state` 自动重试；引擎 `player.ai.attach` 找不到播放器时返回明确错误而不是静默成功。

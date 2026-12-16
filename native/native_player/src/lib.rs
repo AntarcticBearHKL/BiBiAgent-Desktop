@@ -17,6 +17,7 @@
 //! channel; position/duration/state are read from atomics, so calling
 //! [`Player::position_ms`] from a UI thread never blocks on the video thread.
 
+mod ai_webview;
 mod audio;
 mod audiofx;
 mod clipboard;
@@ -161,7 +162,7 @@ pub fn join_player_taskbar_group() {
 }
 
 pub use danmaku::DanmakuHit;
-pub use engine::Command;
+pub use engine::{AiRpcRequest, Command};
 use engine::SharedState;
 pub use enhance::EnhanceMode;
 pub use format::{format_time, format_time_ms, parse_time_ms};
@@ -227,6 +228,21 @@ pub struct Player {
     commands: Sender<Command>,
     shared: Arc<SharedState>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// Engine-side handle for answering AI sidebar RPC requests without holding
+/// the player map lock across an async model call.
+#[derive(Clone)]
+pub struct AiBridge {
+    shared: Arc<SharedState>,
+}
+
+impl AiBridge {
+    pub fn respond(&self, response: serde_json::Value) {
+        if let Ok(mut queue) = self.shared.ai_responses.lock() {
+            queue.push_back(response);
+        }
+    }
 }
 
 /// Everything that only becomes known after the network lookup: the real
@@ -791,6 +807,32 @@ impl Player {
     /// player thread also moves and resizes it in the same WM_MOVE / WM_SIZE.
     pub fn set_ai_overlay(&self, hwnd: isize) {
         self.send(Command::SetAiOverlay(hwnd));
+    }
+
+    /// Take engine calls posted by the native AI sidebar WebView.
+    pub fn take_ai_requests(&self) -> Vec<AiRpcRequest> {
+        let mut out = Vec::new();
+        if let Ok(mut queue) = self.shared.ai_requests.lock() {
+            out.extend(queue.drain(..));
+        }
+        out
+    }
+
+    /// Clone the reply handle for a player (used by the engine sidecar's
+    /// concurrent AI request workers).
+    pub fn ai_bridge(&self) -> AiBridge {
+        AiBridge {
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// Take main-window actions requested by the native AI sidebar.
+    pub fn take_main_actions(&self) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        if let Ok(mut queue) = self.shared.main_actions.lock() {
+            out.extend(queue.drain(..));
+        }
+        out
     }
 
     /// Load a different video into this existing window. The window keeps its

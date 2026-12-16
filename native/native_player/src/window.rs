@@ -283,6 +283,9 @@ pub struct WindowEvents {
     /// Mirrors Engine::fullscreen for the lane geometry computed in the window
     /// proc during WM_MOVE / WM_SIZE.
     fullscreen: AtomicBool,
+    /// True while the owned sidebar window hosts the focusable WebView2 AI
+    /// lane; mouse activation is allowed only in that mode.
+    ai_lane_mode: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -718,7 +721,7 @@ impl WindowEvents {
         }
     }
 
-    fn sidebar_hwnd(&self) -> Option<HWND> {
+    pub fn sidebar_hwnd(&self) -> Option<HWND> {
         let value = self.sidebar.load(Ordering::SeqCst);
         if value == 0 {
             None
@@ -1688,6 +1691,33 @@ pub fn show_sidebar(owner: HWND, events: &WindowEvents, visible: bool) {
     }
 }
 
+/// The AI lane hosts a focusable WebView2 input, so clicking it must be able
+/// to activate the owned sidebar window (Windowed and fullscreen both). Other
+/// tabs keep the original non-activating `WS_EX_NOACTIVATE` behaviour.
+pub fn set_sidebar_ai_mode(events: &WindowEvents, ai: bool) {
+    events.ai_lane_mode.store(ai, Ordering::SeqCst);
+    let Some(sidebar) = events.sidebar_hwnd() else {
+        return;
+    };
+    unsafe {
+        let ex = GetWindowLongPtrW(sidebar, GWL_EXSTYLE);
+        let flag = WS_EX_NOACTIVATE.0 as isize;
+        let updated = if ai { ex & !flag } else { ex | flag };
+        if updated != ex {
+            SetWindowLongPtrW(sidebar, GWL_EXSTYLE, updated);
+            let _ = SetWindowPos(
+                sidebar,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
 pub fn destroy_sidebar(events: &WindowEvents) {
     if let Some(sidebar) = events.sidebar_hwnd() {
         events.set_sidebar_hwnd(None);
@@ -1705,6 +1735,25 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     let Some(sidebar) = events.sidebar_hwnd() else {
         return;
     };
+    if events.fullscreen.load(Ordering::SeqCst) {
+        // Fullscreen AI lane: keep the same owned sidebar window above the
+        // player's right 360px band instead of drawing the WebView inside the
+        // player's DirectComposition surface (child HWNDs cannot cross into it).
+        let Some(rect) = ai_lane_rect(owner, true) else {
+            return;
+        };
+        let _ = SetWindowPos(
+            sidebar,
+            None,
+            rect[0],
+            rect[1],
+            rect[2],
+            rect[3],
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+        apply_player_region(sidebar);
+        return;
+    }
     let mut client = RECT::default();
     if unsafe { GetClientRect(owner, &mut client) }.is_err() {
         return;
@@ -2010,8 +2059,18 @@ unsafe extern "system" fn sidebar_wndproc(
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => {
-            activate_owner(hwnd);
-            LRESULT(MA_NOACTIVATE as isize)
+            let ai_lane = events
+                .map(|events| events.ai_lane_mode.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            if ai_lane {
+                // The WebView2 child needs keyboard focus to type questions.
+                // Activating the owned sidebar window also keeps the sidebar
+                // above its owner, exactly like clicking any owned window.
+                LRESULT(MA_ACTIVATE as isize)
+            } else {
+                activate_owner(hwnd);
+                LRESULT(MA_NOACTIVATE as isize)
+            }
         }
         // The lane normally leaves focus on the player, but route typing here
         // too so the favourite-folder name field still works if the sidebar

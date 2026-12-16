@@ -58,17 +58,6 @@ const clipWindows = new Map();
 const clipReady = new Set();
 /** Native Rust player windows. They have no BrowserWindow entry. */
 const nativePlayers = new Map();
-/** Right-strip AI overlay window (one at a time, over the active native player). */
-let aiWindow = null;
-let aiTarget = null;
-let aiContextKey = '';
-let aiAlwaysOnTop = false;
-let aiPlayerWasForeground = false;
-let aiAttachedPlayerId = '';
-let aiAttachedHwnd = 0;
-let aiSyncScheduled = false;
-/// bvid values whose background sidebar analysis is already in flight.
-const aiPrewarmRuns = new Set();
 let engineProcess = null;
 let engineSocket = null;
 let enginePort = 0;
@@ -416,344 +405,6 @@ function sendToPlayer(entry, channel, data) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Native-player AI sidebar overlay
-//
-// The native player keeps its own right strip for info/comments/settings, but
-// the AI lane is a React BrowserWindow owned here. The engine publishes the
-// lane's physical rect with every `player.state` tick; this shell aligns the
-// overlay to it and mirrors the player's z-order band (normal / topmost) so a
-// background player keeps its sidebar beside it behind the active window. The
-// overlay only hides when the AI tab closes or the player is minimized/closed.
-// Keeping the lane in Electron lets the sidebar reuse the existing
-// preload/engine bridge, streaming chat input and rich styling.
-// ---------------------------------------------------------------------------
-
-function loadAiRenderer(win) {
-  if (IS_DEV) {
-    win.loadURL(`${process.env.O11A1_DEV_URL}/ai.html`);
-  } else {
-    win.loadFile(path.join(ROOT, 'dist', 'ai.html'));
-  }
-}
-
-function nativeWindowHandle(win) {
-  try {
-    if (!win || win.isDestroyed()) return 0;
-    const buffer = win.getNativeWindowHandle();
-    if (!buffer || buffer.length < 4) return 0;
-    const raw = buffer.length >= 8 ? buffer.readBigUInt64LE(0).toString() : String(buffer.readUInt32LE(0));
-    const value = Number(raw);
-    return Number.isSafeInteger(value) ? value : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function detachAiOverlay() {
-  const id = aiAttachedPlayerId;
-  aiAttachedPlayerId = '';
-  aiAttachedHwnd = 0;
-  if (id) {
-    engineCall('player.ai.attach', { playerId: id, hwnd: 0 }).catch(() => {});
-  }
-}
-
-function attachAiOverlay(target, overlay) {
-  const hwnd = nativeWindowHandle(overlay);
-  if (!target || !hwnd) return;
-  if (aiAttachedPlayerId === target.playerId && aiAttachedHwnd === hwnd) return;
-  if (aiAttachedPlayerId && aiAttachedPlayerId !== target.playerId) {
-    engineCall('player.ai.attach', { playerId: aiAttachedPlayerId, hwnd: 0 }).catch(() => {});
-  }
-  aiAttachedPlayerId = target.playerId;
-  aiAttachedHwnd = hwnd;
-  engineCall('player.ai.attach', { playerId: target.playerId, hwnd }).catch(() => {
-    // The engine player may not be registered yet (or the call raced with a
-    // close): forget the optimistic binding so the next state tick retries.
-    if (aiAttachedPlayerId === target.playerId && aiAttachedHwnd === hwnd) {
-      aiAttachedPlayerId = '';
-      aiAttachedHwnd = 0;
-    }
-  });
-}
-
-function createAiWindow() {
-  if (aiWindow && !aiWindow.isDestroyed()) return aiWindow;
-  aiContextKey = '';
-  aiAlwaysOnTop = false;
-  aiPlayerWasForeground = false;
-  const win = new BrowserWindow({
-    width: 360,
-    height: 640,
-    minWidth: 220,
-    minHeight: 320,
-    show: false,
-    frame: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    hasShadow: false,
-    resizable: false,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    skipTaskbar: true,
-    focusable: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-      spellcheck: false,
-      backgroundThrottling: false,
-    },
-  });
-  win.setMenuBarVisibility(false);
-  win.on('focus', () => syncAiWindow());
-  win.on('blur', () => {
-    setTimeout(() => syncAiWindow(), 220);
-  });
-  win.on('closed', () => {
-    aiWindow = null;
-    aiContextKey = '';
-    aiAlwaysOnTop = false;
-    aiPlayerWasForeground = false;
-    detachAiOverlay();
-  });
-  win.webContents.on('did-finish-load', () => {
-    aiContextKey = '';
-    if (aiWindow === win) syncAiWindow();
-  });
-  win.webContents.on('render-process-gone', () => {
-    aiContextKey = '';
-    if (aiWindow === win && !win.isDestroyed()) {
-      try { win.hide(); } catch { /* already gone */ }
-    }
-  });
-  aiWindow = win;
-  loadAiRenderer(win);
-  return win;
-}
-
-function warmAiWindow() {
-  if (quitting) return;
-  try {
-    createAiWindow();
-  } catch (error) {
-    console.error('ai window warm failed', error);
-  }
-}
-
-/// Drop any in-memory sidebar bundle for a video so the next context read or
-/// analysis starts from scratch instead of reusing a previous record.
-function forgetAiSidebarBundle(bvid) {
-  const id = String(bvid || '').trim();
-  if (!id) return Promise.resolve();
-  return engineCall('ai.sidebar.forget', { bvid: id }, 30000).catch(() => {});
-}
-
-/// Run one fresh analysis in the background. The engine dedupes concurrent
-/// callers for the same bvid, so opening the sidebar meanwhile joins this run.
-function analyzeAiSidebarFresh(bvid) {
-  const id = String(bvid || '').trim();
-  if (!id || aiPrewarmRuns.has(id)) return;
-  aiPrewarmRuns.add(id);
-  engineCall('ai.sidebar.analyze', { bvid: id, force: false }, 300000)
-    .catch((error) => {
-      console.error('ai sidebar analyze failed', error);
-    })
-    .finally(() => {
-      aiPrewarmRuns.delete(id);
-    });
-}
-
-/// Start a fresh sidebar analysis as soon as a video is entered. AI records
-/// are not retained: the previous bundle is forgotten first, the sidebar
-/// window stays hidden until the toolbar AI switch turns it on, and the next
-/// entry regenerates from the model again.
-function prewarmAiSidebar(bvid) {
-  const id = String(bvid || '').trim();
-  if (!id) return;
-  void forgetAiSidebarBundle(id).then(() => analyzeAiSidebarFresh(id));
-}
-
-/// Video changed inside a native player (launch/replace): forget the old
-/// analysis, notify an open sidebar (new context revision resets it to the
-/// loading state) and start a fresh background analysis for the new video.
-function enterNativeVideoSidebar(record) {
-  const bvid = String(record?.options?.bvid || '').trim();
-  record.aiRevision = (Number(record.aiRevision) || 0) + 1;
-  record.aiFreshUsed = !!record.aiOpen;
-  if (!bvid) {
-    if (aiTarget === record) {
-      aiContextKey = '';
-      pushAiContext(record);
-      scheduleAiSync();
-    }
-    return Promise.resolve();
-  }
-  return forgetAiSidebarBundle(bvid).then(() => {
-    if (aiTarget === record) {
-      aiContextKey = '';
-      pushAiContext(record);
-      scheduleAiSync();
-    }
-    analyzeAiSidebarFresh(bvid);
-  });
-}
-
-/// Re-entering the sidebar for the same video regenerates its analysis: drop
-/// the in-memory bundle, bump the context revision so the mounted sidebar
-/// resets into loading, and let both sides join one fresh model request.
-async function regenerateAiSidebar(record) {
-  const bvid = String(record?.options?.bvid || '').trim();
-  if (!bvid) return;
-  record.aiRevision = (Number(record.aiRevision) || 0) + 1;
-  await forgetAiSidebarBundle(bvid);
-  if (aiTarget === record) {
-    aiContextKey = '';
-    pushAiContext(record);
-    scheduleAiSync();
-  }
-  analyzeAiSidebarFresh(bvid);
-}
-
-function buildAiContext(record) {
-  const options = record.options || {};
-  const state = record.state || {};
-  return {
-    playerId: record.playerId,
-    bvid: String(options.bvid || ''),
-    cid: Number(options.cid) || 0,
-    title: String(options.title || options.name || ''),
-    owner: String(options.owner || options.author || ''),
-    cover: String(options.cover || options.pic || ''),
-    duration: Number(state.duration) || 0,
-    position: Number(state.position) || 0,
-    playing: !!state.playing,
-    ended: !!state.ended,
-    fullscreen: !!state.fullscreen,
-    revision: Number(record.aiRevision) || 0,
-  };
-}
-
-function pushAiContext(record) {
-  if (!record || !aiWindow || aiWindow.isDestroyed()) return;
-  const context = buildAiContext(record);
-  aiContextKey = `${context.playerId}:${context.bvid}:${context.cid}:${context.revision}`;
-  if (!aiWindow.webContents.isDestroyed()) {
-    aiWindow.webContents.send('ai:context', context);
-  }
-}
-
-function toDipRect(win, rect) {
-  try {
-    if (typeof screen.screenToDipRect === 'function') {
-      const dip = screen.screenToDipRect(win || null, rect);
-      if (dip && Number.isFinite(dip.x) && Number.isFinite(dip.y)) {
-        return {
-          x: Math.round(dip.x),
-          y: Math.round(dip.y),
-          width: Math.max(200, Math.round(dip.width)),
-          height: Math.max(240, Math.round(dip.height)),
-        };
-      }
-    }
-  } catch {
-    /* fall through to scale-factor conversion */
-  }
-  const display = screen.getDisplayNearestPoint({
-    x: Math.round(rect.x + rect.width / 2),
-    y: Math.round(rect.y + rect.height / 2),
-  });
-  const scale = display.scaleFactor || 1;
-  return {
-    x: Math.round(rect.x / scale),
-    y: Math.round(rect.y / scale),
-    width: Math.max(200, Math.round(rect.width / scale)),
-    height: Math.max(240, Math.round(rect.height / scale)),
-  };
-}
-
-function syncAiWindow() {
-  const target =
-    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
-  if (aiTarget && !target) aiTarget = null;
-  const state = target && target.state ? target.state : null;
-  const open = !!(target && state && state.open !== false && state.aiOpen);
-  const win = aiWindow && !aiWindow.isDestroyed() ? aiWindow : null;
-  if (!open) {
-    aiPlayerWasForeground = false;
-    if (win) {
-      if (win.isVisible()) win.hide();
-      if (aiAlwaysOnTop) {
-        win.setAlwaysOnTop(false);
-        aiAlwaysOnTop = false;
-      }
-    }
-    return;
-  }
-  const rect = state.aiRect;
-  if (!rect || !(Number(rect.width) > 0) || !(Number(rect.height) > 0)) {
-    // Player minimized or hidden: its lane has no screen rect, so hide the
-    // overlay until the window is restored.
-    aiPlayerWasForeground = false;
-    if (win && win.isVisible()) win.hide();
-    return;
-  }
-  const overlay = win || createAiWindow();
-  if (!overlay || overlay.isDestroyed()) return;
-  attachAiOverlay(target, overlay);
-  const dip = toDipRect(overlay, rect);
-  const current = overlay.getBounds();
-  if (
-    !current ||
-    current.x !== dip.x ||
-    current.y !== dip.y ||
-    current.width !== dip.width ||
-    current.height !== dip.height
-  ) {
-    overlay.setBounds(dip);
-  }
-  const playerForeground = !!state.foreground;
-  // The overlay is an owned companion window of the native player (bound in
-  // the player process exactly like the native sidebar lane), so Windows keeps
-  // it directly above the player, behind other apps with the player, and
-  // minimizes it with the player. We only mirror the player's always-on-top
-  // flag and show/hide it with the toolbar AI switch.
-  const playerTopmost = !!state.topmost;
-  if (playerTopmost !== aiAlwaysOnTop) {
-    overlay.setAlwaysOnTop(playerTopmost, playerTopmost ? 'floating' : 'normal');
-    aiAlwaysOnTop = playerTopmost;
-  }
-  let loading = false;
-  try {
-    loading = !overlay.webContents.isDestroyed() && overlay.webContents.isLoadingMainFrame();
-  } catch {
-    loading = false;
-  }
-  if (!overlay.isVisible()) {
-    if (!loading) overlay.showInactive();
-  } else if (playerForeground && !aiPlayerWasForeground) {
-    // The player became active again after being minimized/restored; make
-    // sure an owned overlay hidden by the OS is visible again.
-    try { overlay.showInactive(); } catch { /* best effort */ }
-  }
-  aiPlayerWasForeground = playerForeground;
-  const key = `${target.playerId}:${target.options?.bvid || ''}:${target.options?.cid || 0}:${Number(target.aiRevision) || 0}`;
-  if (key !== aiContextKey) pushAiContext(target);
-}
-
-function scheduleAiSync() {
-  if (aiSyncScheduled) return;
-  aiSyncScheduled = true;
-  setImmediate(() => {
-    aiSyncScheduled = false;
-    syncAiWindow();
-  });
-}
-
 async function launchNativePlayer(options) {
   playerSeq += 1;
   const playerId = `native-${Date.now()}-${playerSeq}`;
@@ -767,23 +418,15 @@ async function launchNativePlayer(options) {
     focusSeq: 0,
     replacing: false,
     queueRetired: false,
-    aiOpen: false,
-    aiFreshUsed: false,
-    aiRevision: 0,
   };
   nativePlayers.set(playerId, record);
   try {
     await engineCall('player.open', { ...record.options, playerId }, 120000);
     record.opened = true;
     record.lastFocused = Date.now();
-    prewarmAiSidebar(record.options?.bvid);
     await queueEnqueue(record.options).catch((error) => {
       console.error('native queue enqueue failed', error);
     });
-    // Warm the right-strip AI overlay while the loading card is up so the
-    // first click on AI paints immediately instead of waiting on a renderer
-    // boot.
-    setTimeout(warmAiWindow, 900);
     return playerId;
   } catch (error) {
     nativePlayers.delete(playerId);
@@ -815,7 +458,6 @@ async function replaceNativePlayback(record, options) {
     record.endedHandled = false;
     record.queueRetired = false;
     record.lastFocused = Date.now();
-    void enterNativeVideoSidebar(record);
     await queueReplace(oldBvid, record.options).catch((error) => {
       console.error('native queue replace failed', error);
     });
@@ -1028,6 +670,25 @@ async function advanceNativePlaylist(record, loopMode) {
   }
 }
 
+/// Open the AI poster page in the main window (the native AI sidebar asks for
+/// this through the player state bridge).
+async function openPosterInMain(id) {
+  const posterId = String(id || '').trim();
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  showMainWindow();
+  const wc = mainWindow.webContents;
+  if (posterId) {
+    await wc
+      .executeJavaScript(
+        `try { localStorage.setItem('o11a1:open-poster', ${JSON.stringify(posterId)}); } catch {}`,
+      )
+      .catch(() => {});
+  }
+  wc.send('app:open-poster', { id: posterId });
+  wc.send('app:navigate', 'fish');
+  return true;
+}
+
 function handleEngineEvent(message) {
   const data = message.data || {};
   const entry = data.id ? entryByPlayerId(String(data.id)) : null;
@@ -1050,48 +711,28 @@ function handleEngineEvent(message) {
         }
       }
       if (data.open === false) {
-        if (aiAttachedPlayerId === native.playerId) detachAiOverlay();
         nativePlayers.delete(native.playerId);
-        if (aiTarget === native) aiTarget = null;
+      } else if (data.ended) {
+        if (!native.endedHandled) {
+          native.endedHandled = true;
+          const loopMode = Number.isInteger(data.loopMode) ? data.loopMode : 2;
+          void advanceNativePlaylist(native, loopMode);
+        }
       } else {
-        const wasAiOpen = !!native.aiOpen;
-        if (data.aiOpen) {
-          if (aiTarget && aiTarget !== native) {
-            // Only one AI lane is painted at a time; close a previous
-            // native lane before moving the overlay to this player.
-            engineCall('player.command', {
-              playerId: aiTarget.playerId,
-              cmd: 'close_sidebar',
-            }).catch(() => {});
-          }
-          aiTarget = native;
-          if (!wasAiOpen) {
-            if (!native.aiFreshUsed) {
-              // First open after entering this video: reuse the fresh
-              // background analysis started by enterNativeVideoSidebar.
-              native.aiFreshUsed = true;
-            } else {
-              // Re-entering the sidebar: regenerate with a fresh model call.
-              void regenerateAiSidebar(native);
-            }
-          }
-        } else if (aiTarget === native) {
-          aiTarget = null;
-        }
-        native.aiOpen = !!data.aiOpen;
-        if (data.ended) {
-          if (!native.endedHandled) {
-            native.endedHandled = true;
-            const loopMode = Number.isInteger(data.loopMode) ? data.loopMode : 2;
-            void advanceNativePlaylist(native, loopMode);
-          }
-        } else {
-          native.endedHandled = false;
-        }
+        native.endedHandled = false;
       }
-      scheduleAiSync();
     }
     sendToPlayer(entry, 'player:state', data);
+  } else if (message.event === 'main.action') {
+    const action = data || {};
+    if (action.kind === 'navigate') {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        showMainWindow();
+        mainWindow.webContents.send('app:navigate', String(action.route || 'fish'));
+      }
+    } else if (action.kind === 'openPoster') {
+      void openPosterInMain(action.id);
+    }
   } else if (message.event === 'player.opened') {
     if (entry) entry.opened = true;
     sendToPlayer(entry, 'player:opened', data);
@@ -1116,10 +757,7 @@ function handleEngineEvent(message) {
       if (clip && !clip.isDestroyed()) clip.close();
     }
     if (native) {
-      if (aiAttachedPlayerId === native.playerId) detachAiOverlay();
       nativePlayers.delete(native.playerId);
-      if (aiTarget === native) aiTarget = null;
-      scheduleAiSync();
       if (!quitting) void retireNativeQueueEntry(native);
     } else if (data.id) {
       nativePlayers.delete(String(data.id));
@@ -1752,11 +1390,6 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
-  if (aiWindow && !aiWindow.isDestroyed()) {
-    try { aiWindow.destroy(); } catch { /* already gone */ }
-  }
-  aiWindow = null;
-  aiTarget = null;
   engineCall('player.closeAll').catch(() => {});
   if (engineSocket) engineSocket.destroy();
   if (engineProcess) {
@@ -1773,57 +1406,7 @@ if (!gotLock) {
   });
 }
 
-ipcMain.handle('ai:context', () => {
-  const target =
-    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
-  return target ? buildAiContext(target) : null;
-});
-
-ipcMain.handle('ai:close', async () => {
-  const target =
-    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
-  if (target) {
-    await engineCall('player.command', {
-      playerId: target.playerId,
-      cmd: 'close_sidebar',
-    }).catch(() => {});
-  }
-  if (aiWindow && !aiWindow.isDestroyed()) aiWindow.hide();
-  scheduleAiSync();
-  return true;
-});
-
-ipcMain.handle('ai:open-video', async (_event, options) => {
-  const target =
-    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
-  if (!target) return { ok: false, error: '没有正在播放的视频' };
-  try {
-    await replaceNativePlayback(target, options || {});
-    aiContextKey = '';
-    pushAiContext(target);
-    scheduleAiSync();
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: error?.message || String(error) };
-  }
-});
-
-ipcMain.handle('ai:open-poster', async (_event, id) => {
-  const posterId = String(id || '').trim();
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  showMainWindow();
-  const wc = mainWindow.webContents;
-  if (posterId) {
-    await wc
-      .executeJavaScript(
-        `try { localStorage.setItem('o11a1:open-poster', ${JSON.stringify(posterId)}); } catch {}`,
-      )
-      .catch(() => {});
-  }
-  wc.send('app:open-poster', { id: posterId });
-  wc.send('app:navigate', 'fish');
-  return true;
-});
+ipcMain.handle('ai:open-poster', async (_event, id) => openPosterInMain(id));
 
 ipcMain.handle('engine:call', async (event, method, params) => {
   try {
@@ -2237,7 +1820,6 @@ ipcMain.handle('player:open', async (event, options) => {
     90000,
   );
   entry.opened = true;
-  prewarmAiSidebar(entry.options?.bvid);
   pushPlayerRect(entry);
   return result;
 });

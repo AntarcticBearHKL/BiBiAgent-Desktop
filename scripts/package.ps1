@@ -35,6 +35,17 @@ Push-Location $root
 try {
   npm run build:renderer
   if ($LASTEXITCODE -ne 0) { throw 'renderer build failed' }
+  # The AI sidebar is rendered by WebView2 inside the native owned sidebar
+  # window, so stage its small bundle (html + ai/api chunks + fonts) next to
+  # the engine runtime where the player resolves resources/runtime/ai/ai.html.
+  $aiRuntime = Join-Path $runtime 'ai'
+  if (Test-Path $aiRuntime) { Remove-Item $aiRuntime -Recurse -Force }
+  New-Item -ItemType Directory -Force (Join-Path $aiRuntime 'assets') | Out-Null
+  Copy-Item (Join-Path $root 'dist\ai.html') (Join-Path $aiRuntime 'ai.html') -Force
+  Get-ChildItem (Join-Path $root 'dist\assets') -File |
+    Where-Object { $_.Name -like 'ai-*' -or $_.Name -like 'api-*' } |
+    ForEach-Object { Copy-Item $_.FullName (Join-Path $aiRuntime 'assets') -Force }
+  Copy-Item (Join-Path $root 'dist\fonts') (Join-Path $aiRuntime 'fonts') -Recurse -Force
   npx electron-builder --win --x64
   if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
 } finally {
