@@ -1118,6 +1118,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.202.exe`（228,460,669 字节，SHA-256 `013F986AAFFB61C1CF4DD82900ABDEE3D6523E82E14587897AD487EA0A5B1CA4`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.202/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.202 验证：`sidebar` 6 项单测通过（含新增 `sidebar_fresh_process_records_tool_calls_and_thinking`）；`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频后台生成历史，点开后历史转写显示 3 个工具调用、3 个工具调用结果（原始 JSON 全部自动展开：视频信息 + 30 条字幕、弹幕高能 3 段、相关推荐 6 条）、1 个思考行与 Agent 速览回答，共 7 个过程块全部展开；`dist/ai.html`、`dist/assets/ai-*.js/css`、`dist/assets/main-*.js/css` 已打入 `app.asar`（版本 0.9.202），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
 - 产物：`release/O11A1 Setup 0.9.201.exe`（228,450,563 字节，SHA-256 `DCEE3AF3AC72D9B0C39EF3CCE5C3A065EE51525CFFC9D1CD228FC34AF0F14388`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.201/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.201 验证：`sidebar` 5 项测试与 `native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频不自动弹侧栏但后台自动分析并生成历史，工具栏 AI 按钮可开可关且复用缓存不重复调用模型，关闭状态切换视频保持关闭并生成新历史，再点工具栏 AI 正常打开新视频侧栏；`dist/ai.html`、`dist/assets/ai-*.js/css`、`dist/assets/main-*.js/css` 已打入 `app.asar`（版本 0.9.201），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
