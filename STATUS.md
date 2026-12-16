@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.194\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.195\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -1085,6 +1085,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.195.exe`（228,421,587 字节，SHA-256 `987531DD70D06D1414B8CEE579D47080330FD189A72989FDD048979965BFFA10`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.195/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.195 验证：`o11a1-core` 321 项测试通过（新增画报侧栏速览解析、弹幕/字幕高能回退、缓存落盘与口味评价测试）；`native_player` 122 项测试通过；`npm run typecheck` 通过；`cargo check --manifest-path engine/Cargo.toml` 通过；Electron 隔离 profile + 本地 mock 模型实测原生播放器点开 AI 后右侧 360×600 浮层对齐播放器右缘，速览缓存、高能片段点击 seek（20.6s → 10.8s）、给视频打标任务、当前片段问答与来源、后台画报启动/进度/取消、片尾评价写入本地口味、口味标签调整移除、关闭 AI 均正常；两份 `o11a1-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs` 与 `ai.html` / `ai-*.js` / `ai-*.css`。
 - 产物：`release/O11A1 Setup 0.9.194.exe`（228,331,228 字节，SHA-256 `08E57F51CC40D430FA9ECDED3282366AE194B633FF6AE654FA74AE4D70830247`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.194/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.194 验证：`o11a1-core` 318 项测试通过（新增知识库按 scope 分离、旧 `knowledge.json` 迁移、profile / video 提取与工具目录断言）；`npm run typecheck` 通过；`cargo check --manifest-path engine/Cargo.toml` 通过；Electron 隔离 profile 实测知识库两个子标签（用户 Profile 1 条 / 视频知识 3 条）和旧文件自动迁移，工具页显示 6 个分离的知识工具，工具目录 43 项、对话 schema 44 项；本地 SSE mock 对话调用 `profile_knowledge_add` 与 `video_knowledge_add`，分别只写入 `profile-knowledge.json` 和 `video-knowledge.json`；两份 `o11a1-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs`。
