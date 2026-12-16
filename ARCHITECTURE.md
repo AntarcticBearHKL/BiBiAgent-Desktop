@@ -72,7 +72,7 @@ Electron ABI 升级要重编。v1 建议先用独立进程 + owned popup。
 自动检查只在启动 4 秒后跑一次（托盘菜单 / 设置页可手动再查），只发一个 GitHub API 请求。发现更高版本后由主进程直接下载，不阻塞 UI：
 
 ```text
-GET /repos/AntarcticBearHKL/BiBiAgent/releases
+GET /repos/AntarcticBearHKL/BiBiAgent-Desktop/releases
   → 最新非 draft / prerelease，取第一个 .exe 资产（排除 uninstaller）
   → 后台下载到 <userData>/updates/<asset>.exe
   → sha256 对比 API 的 digest；大小必须等于 asset.size

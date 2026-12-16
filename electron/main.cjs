@@ -21,7 +21,7 @@ const ROOT = path.join(__dirname, '..');
 const ICON = path.join(ROOT, 'assets', 'bibiagent.ico');
 const RELEASE_API =
   process.env.BIBIAGENT_UPDATE_API ||
-  'https://api.github.com/repos/AntarcticBearHKL/BiBiAgent/releases';
+  'https://api.github.com/repos/AntarcticBearHKL/BiBiAgent-Desktop/releases';
 const APP_VERSION = require(path.join(ROOT, 'package.json')).version;
 
 // QA / portable-profile hook: keep an isolated userData (and therefore an

@@ -1,6 +1,6 @@
 # 哔哔姬（BiBiAgent）
 
-[GitHub 仓库](https://github.com/AntarcticBearHKL/BiBiAgent) · [Releases](https://github.com/AntarcticBearHKL/BiBiAgent/releases)
+[GitHub 仓库](https://github.com/AntarcticBearHKL/BiBiAgent-Desktop) · [Releases](https://github.com/AntarcticBearHKL/BiBiAgent-Desktop/releases)
 
 哔哔姬（英文名 **BiBiAgent**）的 Electron 桌面版：**主窗口 UI 由 Electron 绘制，视频播放窗口使用原生 Rust 覆盖层。**
 

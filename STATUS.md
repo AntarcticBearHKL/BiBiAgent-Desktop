@@ -3,6 +3,7 @@
 更新：2026-12-17
 
 > 项目已更名为 **哔哔姬**（英文名 **BiBiAgent**）；旧版本 release 产物和旧 GitHub Releases 已全部删除，当前版本重新以 **0.1** 发布。
+> GitHub 仓库：`AntarcticBearHKL/BiBiAgent-Desktop`（Release `v0.1`）；本地仓库：`D:\Dev\BiBiAgent`。
 > 桌面 `哔哔姬.lnk` 指向 `release-0.1\win-unpacked\BiBiAgent.exe`；独立 Agent 小窗口已删除，Agent 现在就在主程序内。
 
 ## 已实现
@@ -151,7 +152,7 @@
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
 - **0.1.0 项目更名为哔哔姬（BiBiAgent），版本重置为 0.1 并清理全部旧发布**：
-  - 项目、仓库与可执行文件统一改名：npm 包名 `bibiagent`、appId `com.bibiagent.app`、Windows 可执行文件 `BiBiAgent.exe`、Rust 引擎 `bibiagent-engine.exe`、Rust crate `bibiagent-core` / `bibiagent-engine`、图标 `assets/bibiagent.ico`、自定义协议 `bibiagent-media`、预加载 API `window.bibiagent`、环境变量 `BIBIAGENT_*`、注册表 `HKCU\Software\BiBiAgent`、默认工作区 `Documents\BiBiAgent Workspace`、原生窗口类 `BiBiAgentNativePlayer` / `BiBiAgentPlayerSidebar` 等；本地仓库目录改为 `D:\Dev\BiBiAgent`，GitHub 仓库改为 `AntarcticBearHKL/BiBiAgent`。
+  - 项目、仓库与可执行文件统一改名：npm 包名 `bibiagent`、appId `com.bibiagent.app`、Windows 可执行文件 `BiBiAgent.exe`、Rust 引擎 `bibiagent-engine.exe`、Rust crate `bibiagent-core` / `bibiagent-engine`、图标 `assets/bibiagent.ico`、自定义协议 `bibiagent-media`、预加载 API `window.bibiagent`、环境变量 `BIBIAGENT_*`、注册表 `HKCU\Software\BiBiAgent`、默认工作区 `Documents\BiBiAgent Workspace`、原生窗口类 `BiBiAgentNativePlayer` / `BiBiAgentPlayerSidebar` 等；本地仓库目录改为 `D:\Dev\BiBiAgent`，GitHub 仓库迁移至 `AntarcticBearHKL/BiBiAgent-Desktop`（`BiBiAgent` 名称已被手机版项目占用；旧 `AntarcticBearHKL/O11A1` 的 Releases / 标签已全部删除并归档）。
   - 用户可见名称改为「哔哔姬」：窗口标题、登录/启动品牌字、设置页版本行、托盘提示与菜单、下载完成气泡、播放器窗口标题、AI 系统提示词等全部使用新中文名；英文技术名统一为 BiBiAgent。
   - 旧发布清理：删除本地全部 `release/` 与 `release-0.9.*` 构建目录（约 68 GB）；删除全部旧 GitHub Releases 与旧 git tag；版本号从 0.9.207 重置为 `0.1.0`，新建 tag `v0.1` 并发布 0.1。
   - 开发/打包与界面验证：Electron 隔离 profile + mock 模型 + 真实 B 站视频实测新名字下的启动、原生播放器、WebView2 AI 侧栏（标题/速览/推荐加载正常，mock 分析 1 次，原生侧栏窗口 owner=播放器窗口，`electronAiWindows=0`）；打包版 `BiBiAgent Setup 0.1.0.exe` 实测同样通过。
@@ -1149,9 +1150,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/BiBiAgent Setup 0.1.0.exe`（248,764,782 字节，SHA-256 `EB8FAA312D7FB709AC8E6A329F555994947E318FD4920AAB377E809D190982AD`；含 FFmpeg、WebView2 静态 Loader 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.1/win-unpacked/BiBiAgent.exe`：0.1 免安装版；桌面 `哔哔姬.lnk` 已指向这里，图标路径与目标同步；GitHub Release `v0.1` 附安装包。
-- 0.1.0 验证：`native_player` 122 项单测与 1 项 doc-test 通过，`node --check electron/main.cjs`、`npm run typecheck`、`npm run build:renderer`、`scripts/build-engine.ps1`、`scripts/package.ps1` 通过；开发版隔离 profile + mock 模型 + 真实 B 站视频实测：标题/窗口/预加载 API 均已切换为哔哔姬/BiBiAgent/`window.bibiagent`，AI 侧栏 WebView2 从新 `dist/ai.html` 加载完整速览（`shell=true`、`bridge=true`、mock 分析 1 次），`BiBiAgentPlayerSidebar` 的 owner=播放器 hwnd、`electronAiWindows=0`；打包版 `release-0.1/win-unpacked/BiBiAgent.exe` 隔离 profile 实测：`app.asar` 的 `name=bibiagent`、`version=0.1.0`，从 `resources/runtime/ai/ai.html` 加载 WebView2 速览正常（mock 分析 1 次），`BiBiAgentPlayerSidebar` owner=播放器 hwnd、`electronAiWindows=0`；两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.1.0.exe`（248,768,615 字节，SHA-256 `CE91CBE2903A6DEDBCA80E70C0CE4D4406A2A6085B98FA0590397E672EB2A6D3`；含 FFmpeg、WebView2 静态 Loader 与 Alibaba PuHuiTi 3.0 四个字重）。更新检查与打包配置统一指向 `AntarcticBearHKL/BiBiAgent-Desktop`（`resources/app-update.yml` 的 `repo: BiBiAgent-Desktop`）。
+- `release-0.1/win-unpacked/BiBiAgent.exe`：0.1 免安装版；桌面 `哔哔姬.lnk` 已指向这里，图标路径与目标同步；GitHub Release `v0.1`（https://github.com/AntarcticBearHKL/BiBiAgent-Desktop/releases/tag/v0.1）附安装包 `BiBiAgent.Setup.0.1.0.exe`。
+- 0.1.0 验证：`native_player` 122 项单测与 1 项 doc-test 通过，`node --check electron/main.cjs`、`npm run typecheck`、`npm run build:renderer`、`scripts/build-engine.ps1`、`scripts/package.ps1` 通过；开发版隔离 profile + mock 模型 + 真实 B 站视频实测：标题/窗口/预加载 API 均已切换为哔哔姬/BiBiAgent/`window.bibiagent`，AI 侧栏 WebView2 从新 `dist/ai.html` 加载完整速览（`shell=true`、`bridge=true`、mock 分析 1 次），`BiBiAgentPlayerSidebar` 的 owner=播放器 hwnd、`electronAiWindows=0`；重新打包后的 `release-0.1/win-unpacked/BiBiAgent.exe` 隔离 profile 实测：主窗口标题「哔哔姬」、`window.bibiagent` 桥接正常，`app.asar` 的 `name=bibiagent`、`version=0.1.0`，从 `resources/runtime/ai/ai.html` 加载 WebView2 速览正常（`shell=true`、`bridge=true`、hero 43 字、mock 分析 1 次），`BiBiAgentPlayerSidebar` owner=播放器 hwnd、`electronAiWindows=0`；两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
 - 产物：`release/BiBiAgent Setup 0.9.207.exe`（248,762,569 字节，SHA-256 `EA13433A0589D402C8EF34A87AB6210E072808C6C8251786301E178D870E1CB2`；含 FFmpeg、WebView2 静态 Loader 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.207/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.207 验证：`native_player` 122 项单测与 1 项 doc-test 通过，`node --check electron/main.cjs`、`npm run typecheck`、`scripts/package.ps1` 通过；开发版隔离 profile 实测：AI 侧栏由 `BiBiAgentPlayerSidebar` 原生 owned 窗口承载、`electronAiWindows=0`，WebView2 加载完整速览与推荐（mock 分析 1 次），切信息页再回 AI 后 mock 分析递增（重新生成），输入框真实鼠标点击后 `activeElement=INPUT` 且前景为侧栏窗口，键入 `hello` 进入输入框，提交后出现用户气泡与 AI 回答且 mock 请求 1→2，高能点点击 seek 到 10.7s，信息页切回时重建 DirectComposition 并正常显示，全屏侧栏窗口矩形贴右侧 360px 车道且 `innerH=1080`，最小化隐藏/恢复显示，主界面激活 `主界面>侧栏>播放器`、播放器激活 `侧栏>播放器>主界面`，`openVideo` 桥接返回 `{ok:true}`，关闭播放器后侧栏窗口销毁且引擎存活；打包版 `release-0.9.207/win-unpacked/BiBiAgent.exe` 隔离 profile 实测：从 `resources/runtime/ai` 加载 WebView2 页面（`ai webview created folder=...runtime\\ai`），`BiBiAgentPlayerSidebar` own=播放器 hwnd、`electronAiWindows=0`，初始分析 1 次→切信息页（composition 重建）→切回 AI 后分析 2 次，关闭播放器正常；截图确认打包版 AI 侧栏与信息侧栏均正常绘制；`app.asar` 版本 0.9.207 且 Electron 主进程已无 `aiWindow` / `createAiWindow`，两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
