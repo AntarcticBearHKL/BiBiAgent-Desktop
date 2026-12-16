@@ -2353,6 +2353,12 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let bundle = engine.sidebar_cached_bundle(&bvid);
             Ok(json!({ "bundle": bundle }))
         }
+        "ai.sidebar.forget" => {
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            engine.sidebar_forget_bundle(&bvid);
+            Ok(json!({ "ok": true }))
+        }
         "ai.sidebar.analyze" => {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;

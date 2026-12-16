@@ -538,27 +538,78 @@ function warmAiWindow() {
   }
 }
 
-/// Start the sidebar analysis in the engine as soon as a video is opened, so
-/// the overview and its history entry are ready without opening the AI window.
-/// The sidebar window itself stays hidden until the toolbar AI switch turns it
-/// on. Reuses a cached bundle when one already exists and never overlaps with
-/// another analysis for the same bvid (the engine dedupes across callers too).
-function prewarmAiSidebar(bvid) {
+/// Drop any in-memory sidebar bundle for a video so the next context read or
+/// analysis starts from scratch instead of reusing a previous record.
+function forgetAiSidebarBundle(bvid) {
+  const id = String(bvid || '').trim();
+  if (!id) return Promise.resolve();
+  return engineCall('ai.sidebar.forget', { bvid: id }, 30000).catch(() => {});
+}
+
+/// Run one fresh analysis in the background. The engine dedupes concurrent
+/// callers for the same bvid, so opening the sidebar meanwhile joins this run.
+function analyzeAiSidebarFresh(bvid) {
   const id = String(bvid || '').trim();
   if (!id || aiPrewarmRuns.has(id)) return;
   aiPrewarmRuns.add(id);
-  Promise.resolve()
-    .then(() => engineCall('ai.sidebar.context', { bvid: id }, 30000))
-    .then((result) => {
-      if (result && result.bundle) return null;
-      return engineCall('ai.sidebar.analyze', { bvid: id, force: false }, 300000);
-    })
+  engineCall('ai.sidebar.analyze', { bvid: id, force: false }, 300000)
     .catch((error) => {
-      console.error('ai sidebar prewarm failed', error);
+      console.error('ai sidebar analyze failed', error);
     })
     .finally(() => {
       aiPrewarmRuns.delete(id);
     });
+}
+
+/// Start a fresh sidebar analysis as soon as a video is entered. AI records
+/// are not retained: the previous bundle is forgotten first, the sidebar
+/// window stays hidden until the toolbar AI switch turns it on, and the next
+/// entry regenerates from the model again.
+function prewarmAiSidebar(bvid) {
+  const id = String(bvid || '').trim();
+  if (!id) return;
+  void forgetAiSidebarBundle(id).then(() => analyzeAiSidebarFresh(id));
+}
+
+/// Video changed inside a native player (launch/replace): forget the old
+/// analysis, notify an open sidebar (new context revision resets it to the
+/// loading state) and start a fresh background analysis for the new video.
+function enterNativeVideoSidebar(record) {
+  const bvid = String(record?.options?.bvid || '').trim();
+  record.aiRevision = (Number(record.aiRevision) || 0) + 1;
+  record.aiFreshUsed = !!record.aiOpen;
+  if (!bvid) {
+    if (aiTarget === record) {
+      aiContextKey = '';
+      pushAiContext(record);
+      scheduleAiSync();
+    }
+    return Promise.resolve();
+  }
+  return forgetAiSidebarBundle(bvid).then(() => {
+    if (aiTarget === record) {
+      aiContextKey = '';
+      pushAiContext(record);
+      scheduleAiSync();
+    }
+    analyzeAiSidebarFresh(bvid);
+  });
+}
+
+/// Re-entering the sidebar for the same video regenerates its analysis: drop
+/// the in-memory bundle, bump the context revision so the mounted sidebar
+/// resets into loading, and let both sides join one fresh model request.
+async function regenerateAiSidebar(record) {
+  const bvid = String(record?.options?.bvid || '').trim();
+  if (!bvid) return;
+  record.aiRevision = (Number(record.aiRevision) || 0) + 1;
+  await forgetAiSidebarBundle(bvid);
+  if (aiTarget === record) {
+    aiContextKey = '';
+    pushAiContext(record);
+    scheduleAiSync();
+  }
+  analyzeAiSidebarFresh(bvid);
 }
 
 function buildAiContext(record) {
@@ -576,13 +627,14 @@ function buildAiContext(record) {
     playing: !!state.playing,
     ended: !!state.ended,
     fullscreen: !!state.fullscreen,
+    revision: Number(record.aiRevision) || 0,
   };
 }
 
 function pushAiContext(record) {
   if (!record || !aiWindow || aiWindow.isDestroyed()) return;
   const context = buildAiContext(record);
-  aiContextKey = `${context.playerId}:${context.bvid}:${context.cid}`;
+  aiContextKey = `${context.playerId}:${context.bvid}:${context.cid}:${context.revision}`;
   if (!aiWindow.webContents.isDestroyed()) {
     aiWindow.webContents.send('ai:context', context);
   }
@@ -702,7 +754,7 @@ function syncAiWindow() {
     raiseOverlay();
   }
   aiPlayerWasForeground = playerForeground;
-  const key = `${target.playerId}:${target.options?.bvid || ''}:${target.options?.cid || 0}`;
+  const key = `${target.playerId}:${target.options?.bvid || ''}:${target.options?.cid || 0}:${Number(target.aiRevision) || 0}`;
   if (key !== aiContextKey) pushAiContext(target);
 }
 
@@ -728,6 +780,9 @@ async function launchNativePlayer(options) {
     focusSeq: 0,
     replacing: false,
     queueRetired: false,
+    aiOpen: false,
+    aiFreshUsed: false,
+    aiRevision: 0,
   };
   nativePlayers.set(playerId, record);
   try {
@@ -773,15 +828,10 @@ async function replaceNativePlayback(record, options) {
     record.endedHandled = false;
     record.queueRetired = false;
     record.lastFocused = Date.now();
-    prewarmAiSidebar(record.options?.bvid);
+    void enterNativeVideoSidebar(record);
     await queueReplace(oldBvid, record.options).catch((error) => {
       console.error('native queue replace failed', error);
     });
-    if (aiTarget === record) {
-      aiContextKey = '';
-      pushAiContext(record);
-      scheduleAiSync();
-    }
   } catch (error) {
     // The native window can disappear between the map update and the replace
     // (closed by its own titlebar, by the OS, or by a player.closeAll). Drop
@@ -1016,6 +1066,7 @@ function handleEngineEvent(message) {
         nativePlayers.delete(native.playerId);
         if (aiTarget === native) aiTarget = null;
       } else {
+        const wasAiOpen = !!native.aiOpen;
         if (data.aiOpen) {
           if (aiTarget && aiTarget !== native) {
             // Only one AI lane is painted at a time; close a previous
@@ -1026,9 +1077,20 @@ function handleEngineEvent(message) {
             }).catch(() => {});
           }
           aiTarget = native;
+          if (!wasAiOpen) {
+            if (!native.aiFreshUsed) {
+              // First open after entering this video: reuse the fresh
+              // background analysis started by enterNativeVideoSidebar.
+              native.aiFreshUsed = true;
+            } else {
+              // Re-entering the sidebar: regenerate with a fresh model call.
+              void regenerateAiSidebar(native);
+            }
+          }
         } else if (aiTarget === native) {
           aiTarget = null;
         }
+        native.aiOpen = !!data.aiOpen;
         if (data.ended) {
           if (!native.endedHandled) {
             native.endedHandled = true;

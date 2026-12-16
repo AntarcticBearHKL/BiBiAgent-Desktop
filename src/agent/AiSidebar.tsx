@@ -13,6 +13,7 @@ type AiContext = {
   playing: boolean;
   ended: boolean;
   fullscreen: boolean;
+  revision?: number;
 };
 
 type AiHighlight = {
@@ -331,7 +332,7 @@ export default function AiSidebar() {
 
   useEffect(() => {
     if (!ctx) return;
-    const key = `${ctx.playerId}:${ctx.bvid}:${ctx.cid}`;
+    const key = `${ctx.playerId}:${ctx.bvid}:${ctx.cid}:${Number(ctx.revision) || 0}`;
     activeKeyRef.current = key;
     setBundle(null);
     setBundleLoaded(false);
@@ -391,7 +392,7 @@ export default function AiSidebar() {
     return () => {
       cancelled = true;
     };
-  }, [ctx?.playerId, ctx?.bvid, ctx?.cid, runAnalyze]);
+  }, [ctx?.playerId, ctx?.bvid, ctx?.cid, ctx?.revision, runAnalyze]);
 
   useEffect(() => {
     if (!ctx?.playerId) return;
