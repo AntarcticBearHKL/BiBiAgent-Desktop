@@ -1841,6 +1841,23 @@ pub struct FishEngine {
     /// cached so quick actions do not repeat network/subtitle work.
     sidebar_opened: Mutex<HashMap<String, OpenedVideo>>,
     sidebar_bundles: Mutex<HashMap<String, serde_json::Value>>,
+    /// Videos whose sidebar analysis is currently in flight; a second caller
+    /// waits for the cached bundle instead of starting a duplicate model call.
+    sidebar_inflight: Mutex<Vec<String>>,
+}
+
+/// Drop guard for `FishEngine::sidebar_inflight`.
+struct SidebarAnalyzeGuard<'a> {
+    engine: &'a FishEngine,
+    bvid: String,
+}
+
+impl Drop for SidebarAnalyzeGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut list) = self.engine.sidebar_inflight.lock() {
+            list.retain(|item| item != &self.bvid);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1938,6 +1955,7 @@ impl FishEngine {
             http,
             sidebar_opened: Mutex::new(HashMap::new()),
             sidebar_bundles: Mutex::new(HashMap::new()),
+            sidebar_inflight: Mutex::new(Vec::new()),
         });
         if let Ok(mut slot) = engine.self_ref.lock() {
             *slot = Arc::downgrade(&engine);
@@ -13848,18 +13866,43 @@ impl FishEngine {
         if config.key.trim().is_empty() {
             bail!("还没有配置模型 API Key，先在主窗口 Agent 设置里填写");
         }
-        if !force {
-            if let Some(cached) = self.sidebar_bundle_get(bvid) {
-                let model = cached
-                    .get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&config.model);
-                if let Err(error) = self.record_sidebar_overview(&cached, model, None, 0) {
-                    crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
+        let bvid = bvid.to_string();
+        let _guard = loop {
+            if !force {
+                if let Some(cached) = self.sidebar_bundle_get(&bvid) {
+                    let model = cached
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&config.model);
+                    if let Err(error) = self.record_sidebar_overview(&cached, model, None, 0) {
+                        crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
+                    }
+                    return Ok(cached);
                 }
-                return Ok(cached);
             }
-        }
+            let acquired = match self.sidebar_inflight.lock() {
+                Ok(mut list) => {
+                    if list.iter().any(|item| item == &bvid) {
+                        false
+                    } else {
+                        list.push(bvid.clone());
+                        true
+                    }
+                }
+                Err(_) => bail!("AI 陪看分析状态不可用"),
+            };
+            if acquired {
+                break SidebarAnalyzeGuard {
+                    engine: self,
+                    bvid: bvid.clone(),
+                };
+            }
+            // Background prewarm and an open sidebar can ask for the same
+            // video at the same time; wait for the first run's cache instead
+            // of paying for a duplicate model request.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        };
+        let bvid = bvid.as_str();
         let opened = self.sidebar_opened_or_open(&session, bvid).await?;
         let ((peaks_text, peak_items), recommendations) = futures::future::join(
             Self::sidebar_peaks(session.as_ref(), &opened),

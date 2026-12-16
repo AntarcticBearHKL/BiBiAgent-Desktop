@@ -67,6 +67,8 @@ let aiPlayerWasForeground = false;
 let aiAttachedPlayerId = '';
 let aiAttachedHwnd = 0;
 let aiSyncScheduled = false;
+/// bvid values whose background sidebar analysis is already in flight.
+const aiPrewarmRuns = new Set();
 let engineProcess = null;
 let engineSocket = null;
 let enginePort = 0;
@@ -536,6 +538,29 @@ function warmAiWindow() {
   }
 }
 
+/// Start the sidebar analysis in the engine as soon as a video is opened, so
+/// the overview and its history entry are ready without opening the AI window.
+/// The sidebar window itself stays hidden until the toolbar AI switch turns it
+/// on. Reuses a cached bundle when one already exists and never overlaps with
+/// another analysis for the same bvid (the engine dedupes across callers too).
+function prewarmAiSidebar(bvid) {
+  const id = String(bvid || '').trim();
+  if (!id || aiPrewarmRuns.has(id)) return;
+  aiPrewarmRuns.add(id);
+  Promise.resolve()
+    .then(() => engineCall('ai.sidebar.context', { bvid: id }, 30000))
+    .then((result) => {
+      if (result && result.bundle) return null;
+      return engineCall('ai.sidebar.analyze', { bvid: id, force: false }, 300000);
+    })
+    .catch((error) => {
+      console.error('ai sidebar prewarm failed', error);
+    })
+    .finally(() => {
+      aiPrewarmRuns.delete(id);
+    });
+}
+
 function buildAiContext(record) {
   const options = record.options || {};
   const state = record.state || {};
@@ -709,6 +734,7 @@ async function launchNativePlayer(options) {
     await engineCall('player.open', { ...record.options, playerId }, 120000);
     record.opened = true;
     record.lastFocused = Date.now();
+    prewarmAiSidebar(record.options?.bvid);
     await queueEnqueue(record.options).catch((error) => {
       console.error('native queue enqueue failed', error);
     });
@@ -747,6 +773,7 @@ async function replaceNativePlayback(record, options) {
     record.endedHandled = false;
     record.queueRetired = false;
     record.lastFocused = Date.now();
+    prewarmAiSidebar(record.options?.bvid);
     await queueReplace(oldBvid, record.options).catch((error) => {
       console.error('native queue replace failed', error);
     });
@@ -2159,6 +2186,7 @@ ipcMain.handle('player:open', async (event, options) => {
     90000,
   );
   entry.opened = true;
+  prewarmAiSidebar(entry.options?.bvid);
   pushPlayerRect(entry);
   return result;
 });

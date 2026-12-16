@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.200\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.201\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.201 AI 侧栏完全由工具栏 AI 开关控制，分析仍在后台自动开始**：
+  - 撤销 `Engine::new` / `begin_source_replace` 的自动 `open_ai_sidebar()`：打开 / 切换 / 自动连播视频不再强行弹出 AI 侧栏，`sidebar_open` 保持当前开关状态（新窗口默认关闭），工具栏 AI 按钮打开 / 关闭侧栏（以及浮层自带关闭按钮）是唯一控制入口；切换新视频时保留当前开关状态，不再忽略用户已关闭的开关重新弹出。
+  - AI 分析仍自动开始：Electron 主进程在 `launchNativePlayer` / `replaceNativePlayback` / `player:open` 拿到 bvid 后调用 `prewarmAiSidebar`，后台先查 `ai.sidebar.context` 缓存、无缓存再调 `ai.sidebar.analyze`，不打开 AI 窗口也会自动生成速览并写入 `生成-<视频名>` 历史记录；随后点开 AI 按钮直接显示缓存速览，不重复调用模型。
+  - 引擎 `FishEngine` 新增 `sidebar_inflight` 去重：后台预热与手动打开 AI 侧栏同时请求同一视频分析时，第二个调用等待已有结果并复用缓存，不会并发重复扣费；失败释放后下一次调用可重试。
+  - 验证：`sidebar` 5 项核心测试与 `native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频 `aiOpen=false`、`aiRect=null`（不再自动打开）但 mock 分析自动调用 1 次且历史自动出现 `生成-你好！同志！`；向工具栏 AI 按钮命中坐标发送点击后 `aiOpen=true`、浮层可见并直接显示缓存速览且 mock 调用仍为 1 次；再点一次 `aiOpen=false`、`aiRect=null`；关闭状态下切换到第二个视频 `aiOpen` 保持 false、后台自动分析并新增第二条历史；再点工具栏 AI 后正常打开新视频侧栏。
 - **0.9.200 打开视频即生成 `生成-<视频名>` 历史对话（速览自动落入历史）**：
   - 修复上一版只保存侧栏手动问答的问题：现在 AI 速览生成完成（`sidebar_analyze` 新分析或 `ai.sidebar.context` 读取已有缓存）时，自动为视频创建 / 更新历史对话 `sidebar-<bvid>`，标题 `生成-<视频名>`；不需要先提问，只要打开视频（自动开启 AI 并分析）历史记录里就会自动出现该入口。
   - 速览作为首条 assistant 消息写入对话（速览结论、摘要、要点、高能片段、标签），后续侧栏问答继续追加在同一对话；`messages` 写入 system + assistant 速览占位，可在主 Agent 点击后继续聊；历史统计累计速览的 token / 费用 / 模型用时；旧版仅缓存过速览的视频在下次打开时会用缓存补建历史入口。
