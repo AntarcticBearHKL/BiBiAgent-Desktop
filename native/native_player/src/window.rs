@@ -37,8 +37,8 @@ use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetParent,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    IsZoomed, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
@@ -276,6 +276,13 @@ pub struct WindowEvents {
     video_inset_right: Mutex<i32>,
     /// External sidebar window shown beside the player in windowed mode.
     sidebar: AtomicIsize,
+    /// Electron-painted AI sidebar overlay HWND bound to this player. The
+    /// window proc repositions it synchronously on every move/resize, so it
+    /// follows exactly like the native lane instead of waiting on IPC polls.
+    ai_overlay: AtomicIsize,
+    /// Mirrors Engine::fullscreen for the lane geometry computed in the window
+    /// proc during WM_MOVE / WM_SIZE.
+    fullscreen: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -727,6 +734,25 @@ impl WindowEvents {
         );
     }
 
+    /// Bind (or clear, with `0`) the Electron AI overlay window owned by the
+    /// shell for this player.
+    pub fn set_ai_overlay(&self, hwnd: isize) {
+        self.ai_overlay.store(hwnd, Ordering::SeqCst);
+    }
+
+    fn ai_overlay_hwnd(&self) -> Option<HWND> {
+        let value = self.ai_overlay.load(Ordering::SeqCst);
+        if value == 0 {
+            None
+        } else {
+            Some(HWND(value as *mut c_void))
+        }
+    }
+
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        self.fullscreen.store(fullscreen, Ordering::SeqCst);
+    }
+
     pub fn drain(&self) -> Vec<InputEvent> {
         self.queue
             .lock()
@@ -885,6 +911,7 @@ unsafe extern "system" fn wndproc(
             }
             if let Some(events) = events {
                 unsafe { position_sidebar(hwnd, events) };
+                position_ai_overlay(hwnd, events);
             }
             LRESULT(0)
         }
@@ -905,6 +932,7 @@ unsafe extern "system" fn wndproc(
                 } else {
                     unsafe { position_sidebar(hwnd, events) };
                 }
+                position_ai_overlay(hwnd, events);
             }
             LRESULT(0)
         }
@@ -1768,6 +1796,33 @@ pub fn ai_lane_rect(owner: HWND, fullscreen: bool) -> Option<[i32; 4]> {
         }
         Some([x, y, lane, height])
     }
+}
+
+/// Move the attached Electron AI overlay window to the current lane rect
+/// (physical pixels). Called from WM_MOVE / WM_SIZE so it tracks a drag or
+/// resize in the same frame as the native lane window.
+pub fn position_ai_overlay(owner: HWND, events: &WindowEvents) {
+    let Some(overlay) = events.ai_overlay_hwnd() else {
+        return;
+    };
+    if !unsafe { IsWindow(Some(overlay)) }.as_bool() {
+        events.set_ai_overlay(0);
+        return;
+    }
+    let Some(rect) = ai_lane_rect(owner, events.fullscreen.load(Ordering::SeqCst)) else {
+        return;
+    };
+    let _ = unsafe {
+        SetWindowPos(
+            overlay,
+            None,
+            rect[0],
+            rect[1],
+            rect[2],
+            rect[3],
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+    };
 }
 
 /// True when the native player window itself currently owns the foreground.

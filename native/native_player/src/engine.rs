@@ -7,7 +7,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicI64, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering,
 };
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -223,6 +223,9 @@ pub struct SharedState {
     /// Native window handle, published so the shell can place its AI sidebar
     /// overlay next to the video without guessing the window bounds.
     pub hwnd: AtomicIsize,
+    /// Window-event hub for this player; lets the shell attach the Electron AI
+    /// overlay HWND so WM_MOVE / WM_SIZE can reposition it synchronously.
+    pub events: OnceLock<Arc<window::WindowEvents>>,
     pub position_ms: AtomicU64,
     pub duration_ms: AtomicU64,
     pub playing: AtomicBool,
@@ -1305,6 +1308,7 @@ impl Engine {
         };
         log::line("player init window created");
         shared.hwnd.store(hwnd.0 as isize, Ordering::SeqCst);
+        let _ = shared.events.set(events.clone());
         // Shift-resize needs the source aspect inside the window proc.
         events.set_video_aspect(source.source_width, source.source_height);
         // The picture is locked to its source aspect; window mismatch is
@@ -7566,6 +7570,10 @@ impl Engine {
 
     fn sync_shared(&self) {
         self.shared.sync(self);
+        if let Some(events) = self.shared.events.get() {
+            events.set_fullscreen(self.fullscreen);
+            window::position_ai_overlay(self.hwnd, events);
+        }
     }
 
     // ------------------------------------------------------------- commands

@@ -2867,6 +2867,15 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             }
         }
         "player.command" => player_command(app, params).await,
+        "player.ai.attach" => {
+            let id = player_id(&params);
+            let hwnd = params.get("hwnd").and_then(Value::as_i64).unwrap_or(0) as isize;
+            let guard = app.players.lock().await;
+            if let Some(player) = guard.get(&id) {
+                player.set_ai_overlay(hwnd);
+            }
+            Ok(json!(null))
+        }
         "player.rect" => {
             let id = player_id(&params);
             let guard = app.players.lock().await;

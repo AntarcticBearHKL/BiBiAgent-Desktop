@@ -781,6 +781,14 @@ impl Player {
         self.send(Command::CloseSidebar);
     }
 
+    /// Bind (or clear, with `0`) the Electron AI overlay HWND so the native
+    /// player moves it in the same WM_MOVE / WM_SIZE as the native lanes.
+    pub fn set_ai_overlay(&self, hwnd: isize) {
+        if let Some(events) = self.shared.events.get() {
+            events.set_ai_overlay(hwnd);
+        }
+    }
+
     /// Load a different video into this existing window. The window keeps its
     /// size, position and chrome; the engine resolves the new source on a
     /// worker and swaps the media session in place.

@@ -255,6 +255,26 @@ export default function AiSidebar() {
     [],
   );
 
+  // Follow the main app's light/dark theme tokens (including live switches).
+  useEffect(() => {
+    let alive = true;
+    const applyTheme = (value: any) => {
+      document.documentElement.dataset.theme = value?.theme === 2 ? 'dark' : 'light';
+    };
+    callRaw<any>('settings.get')
+      .then((settings) => {
+        if (alive) applyTheme(settings);
+      })
+      .catch(() => {
+        /* keep the default light theme */
+      });
+    const off = window.o11a1?.settingsChanged?.((value: any) => applyTheme(value));
+    return () => {
+      alive = false;
+      if (typeof off === 'function') off();
+    };
+  }, []);
+
   useEffect(() => {
     let alive = true;
     const apply = (value: AiContext | null) => {

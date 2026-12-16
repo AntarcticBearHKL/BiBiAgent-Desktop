@@ -64,6 +64,8 @@ let aiTarget = null;
 let aiContextKey = '';
 let aiAlwaysOnTop = false;
 let aiTopLevel = '';
+let aiAttachedPlayerId = '';
+let aiAttachedHwnd = 0;
 let aiSyncScheduled = false;
 let engineProcess = null;
 let engineSocket = null;
@@ -431,6 +433,40 @@ function loadAiRenderer(win) {
   }
 }
 
+function nativeWindowHandle(win) {
+  try {
+    if (!win || win.isDestroyed()) return 0;
+    const buffer = win.getNativeWindowHandle();
+    if (!buffer || buffer.length < 4) return 0;
+    const raw = buffer.length >= 8 ? buffer.readBigUInt64LE(0).toString() : String(buffer.readUInt32LE(0));
+    const value = Number(raw);
+    return Number.isSafeInteger(value) ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function detachAiOverlay() {
+  const id = aiAttachedPlayerId;
+  aiAttachedPlayerId = '';
+  aiAttachedHwnd = 0;
+  if (id) {
+    engineCall('player.ai.attach', { playerId: id, hwnd: 0 }).catch(() => {});
+  }
+}
+
+function attachAiOverlay(target, overlay) {
+  const hwnd = nativeWindowHandle(overlay);
+  if (!target || !hwnd) return;
+  if (aiAttachedPlayerId === target.playerId && aiAttachedHwnd === hwnd) return;
+  if (aiAttachedPlayerId && aiAttachedPlayerId !== target.playerId) {
+    engineCall('player.ai.attach', { playerId: aiAttachedPlayerId, hwnd: 0 }).catch(() => {});
+  }
+  aiAttachedPlayerId = target.playerId;
+  aiAttachedHwnd = hwnd;
+  engineCall('player.ai.attach', { playerId: target.playerId, hwnd }).catch(() => {});
+}
+
 function createAiWindow() {
   if (aiWindow && !aiWindow.isDestroyed()) return aiWindow;
   aiContextKey = '';
@@ -472,6 +508,7 @@ function createAiWindow() {
     aiContextKey = '';
     aiAlwaysOnTop = false;
     aiTopLevel = '';
+    detachAiOverlay();
   });
   win.webContents.on('did-finish-load', () => {
     aiContextKey = '';
@@ -561,6 +598,7 @@ function syncAiWindow() {
   const open = !!(target && state && state.open !== false && state.aiOpen);
   const win = aiWindow && !aiWindow.isDestroyed() ? aiWindow : null;
   if (!open) {
+    detachAiOverlay();
     if (win) {
       if (win.isVisible()) win.hide();
       if (aiAlwaysOnTop) {
@@ -578,6 +616,7 @@ function syncAiWindow() {
   }
   const overlay = win || createAiWindow();
   if (!overlay || overlay.isDestroyed()) return;
+  attachAiOverlay(target, overlay);
   const dip = toDipRect(overlay, rect);
   const current = overlay.getBounds();
   if (

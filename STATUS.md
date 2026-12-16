@@ -150,6 +150,9 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.196 AI 陪看栏统一主题色并绑定播放器移动 / 缩放**：
+  - 右侧 AI 陪看栏改用与主界面一致的暖纸 / 深色主题变量（`--bg`、`--surface`、`--surface-2`、`--surface-3`、`--text`、`--text-dim`、`--text-faint`、`--accent`、`--accent-soft`、`--accent-line`、`--line`、`--success`、`--danger` 等），并加载 Alibaba PuHuiTi 3.0 字体；读取 `settings.get` 并监听 `settingsChanged`，浅色 / 深色主题实时同步，不再使用写死的黑底蓝字配色。
+  - 原生播放器通过 `WindowEvents.ai_overlay` 绑定 Electron AI 浮层 HWND（新增 RPC `player.ai.attach`）：`WM_MOVE` / `WM_SIZE` 在窗口线程内直接以物理像素同步移动 / 调整浮层，与原生侧边栏同样即时跟随播放器拖拽和缩放；全屏切换 / 状态同步也会更新浮层位置，浮层关闭或切换播放器时自动解绑。
 - **0.9.195 播放器右侧 AI 陪看栏**：
   - 原生播放器右侧 AI 页签升级为独立 Electron React 浮层（360 逻辑像素，跟随播放器移动 / 缩放 / 全屏）；窗口化时隐藏原生占位 lane，浮层只在播放器或自身处于前台时显示，失焦自动收起；打开播放器后后台预热，点击 AI 即时显示。
   - 后端新增 `FishEngine::sidebar_analyze` / `sidebar_ask` / `sidebar_make_poster` / `sidebar_rate` 与 RPC `ai.sidebar.context` / `analyze` / `ask` / `poster` / `rate`：速览（结论、摘要、要点、2–4 个可点击高能时间点、标签、相关推荐）按 bvid 缓存到 `ai_sidebar/<bvid>.json` 并复用已打开视频；问答按当前片段（当前播放位置前后字幕）、整期视频或口味记忆构造上下文，使用关闭思考的 JSON 快答；片尾评价与口味调整立即写入本地口味记忆；画报复用速览生成草稿并交给后台 FFmpeg 线程。
