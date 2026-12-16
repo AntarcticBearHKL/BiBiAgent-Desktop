@@ -1103,6 +1103,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.199.exe`（228,426,841 字节，SHA-256 `3C68E99EC68077F66AAFF87926A098A1504D36E45C1D6D796F85E61495CFC0B2`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.199/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.199 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测自动开启 AI 侧栏 / 自动分析、后台同层跟随与点回置前、侧栏提问写入历史并自动出现 / 刷新按钮 / 点开查看完整对话；`dist/ai.html`、`ai-BS66hMjv.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.199），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
 - 产物：`release/O11A1 Setup 0.9.198.exe`（228,431,770 字节，SHA-256 `67337EF0CA3FC566D12EA7486C22A2A0B34E056B4CCA7C35F42239720D74F5EA`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.198/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.198 验证：`native/core` 新增单元测试 `sidebar_turns_accumulate_in_generated_video_history_chat` 及 `chat` / `sidebar` 相关测试通过；`npm run typecheck` 通过；`scripts/package.ps1` 发布打包通过；真实模型 + 真实 B 站视频端到端 RPC 实测 3 轮问答写入 `sidebar-BV14LUKzTErU`（标题 `生成-《流浪地球3》首曝片段，信息量爆炸！MOSS竟成神明一样的存在！？【科幻Fans 布玛】`，消息数 7，累计输入 2,586 / 输出 308 token，模型用时 20.95s）；Electron 隔离 profile 实测「历史记录」列表显示该条目、点开后显示 3 组问答与依据、切到新对话再点回仍保留 3 轮；`dist/ai.html` 与 `ai-*.js/css` 已打入 `app.asar`（版本 0.9.198），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
