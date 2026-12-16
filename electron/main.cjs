@@ -420,9 +420,11 @@ function sendToPlayer(entry, channel, data) {
 // The native player keeps its own right strip for info/comments/settings, but
 // the AI lane is a React BrowserWindow owned here. The engine publishes the
 // lane's physical rect with every `player.state` tick; this shell aligns the
-// overlay to it and hides it whenever the player (and the overlay) are not in
-// the foreground. Keeping the lane in Electron lets the sidebar reuse the
-// existing preload/engine bridge, streaming chat input and rich styling.
+// overlay to it and mirrors the player's z-order band (normal / topmost) so a
+// background player keeps its sidebar beside it behind the active window. The
+// overlay only hides when the AI tab closes or the player is minimized/closed.
+// Keeping the lane in Electron lets the sidebar reuse the existing
+// preload/engine bridge, streaming chat input and rich styling.
 // ---------------------------------------------------------------------------
 
 function loadAiRenderer(win) {
@@ -611,6 +613,9 @@ function syncAiWindow() {
   }
   const rect = state.aiRect;
   if (!rect || !(Number(rect.width) > 0) || !(Number(rect.height) > 0)) {
+    // Player minimized or hidden: its lane has no screen rect, so hide the
+    // overlay until the window is restored.
+    aiPlayerWasForeground = false;
     if (win && win.isVisible()) win.hide();
     return;
   }
@@ -628,42 +633,52 @@ function syncAiWindow() {
   ) {
     overlay.setBounds(dip);
   }
-  const shouldShow = !!state.foreground || overlay.isFocused();
+  const playerForeground = !!state.foreground;
   // Mirror only the player's own always-on-top state, never silently promote a
-  // normal player's sidebar into a floating window. When the player is active
-  // we keep the overlay directly above it in the same z-order band (including
-  // fullscreen); when focus moves to another app the overlay hides with the
-  // player and drops topmost so it can never float over unrelated windows.
+  // normal player's sidebar into a floating window. The sidebar belongs to the
+  // player's z-order band: while the player is active it sits directly above
+  // the player (including fullscreen); when another window is activated both
+  // fall behind that window together instead of the sidebar disappearing.
   const playerTopmost = !!state.topmost;
-  if (shouldShow) {
-    const topmostChanged = playerTopmost !== aiAlwaysOnTop;
-    if (topmostChanged) {
-      overlay.setAlwaysOnTop(playerTopmost, playerTopmost ? 'floating' : 'normal');
-      aiAlwaysOnTop = playerTopmost;
-    }
-    if (!overlay.isVisible()) {
-      overlay.showInactive();
-      try { overlay.moveTop(); } catch { /* best effort */ }
-    } else if (
-      (state.foreground && !aiPlayerWasForeground) ||
-      (topmostChanged && state.foreground)
-    ) {
-      // The player just became active again (for example the user clicked
-      // back into a fullscreen video) or changed its always-on-top state:
-      // raise the sidebar directly above it in the same z-order band.
-      try { overlay.moveTop(); } catch { /* best effort */ }
-    }
-    aiPlayerWasForeground = !!state.foreground;
-    const key = `${target.playerId}:${target.options?.bvid || ''}:${target.options?.cid || 0}`;
-    if (key !== aiContextKey) pushAiContext(target);
-  } else {
-    aiPlayerWasForeground = false;
-    if (overlay.isVisible()) overlay.hide();
-    if (aiAlwaysOnTop) {
-      overlay.setAlwaysOnTop(false);
-      aiAlwaysOnTop = false;
-    }
+  const topmostChanged = playerTopmost !== aiAlwaysOnTop;
+  if (topmostChanged) {
+    overlay.setAlwaysOnTop(playerTopmost, playerTopmost ? 'floating' : 'normal');
+    aiAlwaysOnTop = playerTopmost;
   }
+  let loading = false;
+  try {
+    loading = !overlay.webContents.isDestroyed() && overlay.webContents.isLoadingMainFrame();
+  } catch {
+    loading = false;
+  }
+  const raiseOverlay = () => {
+    try { overlay.moveTop(); } catch { /* best effort */ }
+    engineCall('player.ai.front', { playerId: target.playerId }).catch(() => {});
+  };
+  if (!overlay.isVisible()) {
+    if (!loading) {
+      overlay.showInactive();
+      if (playerForeground || playerTopmost) {
+        raiseOverlay();
+      } else {
+        // The player is behind the active window (for example restored in the
+        // background): place the overlay directly above the player instead of
+        // raising it over the foreground window.
+        engineCall('player.ai.front', { playerId: target.playerId }).catch(() => {});
+      }
+    }
+  } else if (
+    (playerForeground && !aiPlayerWasForeground) ||
+    (topmostChanged && playerForeground)
+  ) {
+    // The player just became active again (for example the user clicked
+    // back into a fullscreen video) or changed its always-on-top state:
+    // raise the sidebar directly above it in the same z-order band.
+    raiseOverlay();
+  }
+  aiPlayerWasForeground = playerForeground;
+  const key = `${target.playerId}:${target.options?.bvid || ''}:${target.options?.cid || 0}`;
+  if (key !== aiContextKey) pushAiContext(target);
 }
 
 function scheduleAiSync() {

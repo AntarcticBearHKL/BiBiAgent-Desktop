@@ -215,6 +215,9 @@ pub enum Command {
     /// Close the standalone AI lane (the Electron overlay asks for this when
     /// its own close button is used).
     CloseSidebar,
+    /// Put the attached Electron AI overlay directly above this player in the
+    /// z-order band without activating it.
+    PlaceAiOverlay,
     Close,
 }
 
@@ -1289,6 +1292,12 @@ impl Engine {
         let host = config.host.clone();
         let title = format!("O11A1 · {}", source.title);
         let external = host.is_some();
+        let auto_ai = !external
+            && config
+                .bvid
+                .as_deref()
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false);
         let is_live = config.is_live;
         if is_live {
             log::line("live mode: interpolation and enhancement disabled");
@@ -1813,6 +1822,12 @@ impl Engine {
             started_at: Instant::now(),
         };
         engine.sync_shared();
+        if auto_ai {
+            // Open the AI sidebar with the video window so the sidebar overlay
+            // and its analysis start automatically instead of waiting for a
+            // toolbar click.
+            engine.open_ai_sidebar();
+        }
         engine.prewarm_sidebar_window();
         log::line(&format!(
             "player state applied path={} volume={} muted={} speed={:.2} aspect={} brightness={:.2} audio_only={} ontop={} danmaku={} qn={:?} codecid={:?} audio_index={:?}",
@@ -7679,6 +7694,9 @@ impl Engine {
                     self.set_sidebar(false, SidebarTab::Ai);
                 }
             }
+            Command::PlaceAiOverlay => {
+                window::raise_ai_overlay(self.hwnd, &self.events);
+            }
             Command::Close => self.quit = true,
         }
     }
@@ -9767,6 +9785,18 @@ impl Engine {
             self.queued_replace = Some(config);
             log::line("source replace queued behind in-flight resolve");
             return;
+        }
+        if !self.external
+            && !self.mini
+            && config
+                .bvid
+                .as_deref()
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+        {
+            // Every newly opened video starts with the AI sidebar open so its
+            // analysis and conversation begin automatically.
+            self.open_ai_sidebar();
         }
         log::line(&format!(
             "source replace start bvid={:?} cid={:?} title={:?} live={}",

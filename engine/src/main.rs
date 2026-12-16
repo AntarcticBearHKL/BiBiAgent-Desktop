@@ -2876,6 +2876,14 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             }
             Ok(json!(null))
         }
+        "player.ai.front" => {
+            let id = player_id(&params);
+            let guard = app.players.lock().await;
+            if let Some(player) = guard.get(&id) {
+                player.place_ai_overlay();
+            }
+            Ok(json!(null))
+        }
         "player.rect" => {
             let id = player_id(&params);
             let guard = app.players.lock().await;

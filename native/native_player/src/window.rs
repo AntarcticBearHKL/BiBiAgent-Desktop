@@ -37,11 +37,11 @@ use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetParent,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
-    GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    GWLP_USERDATA, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
     ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
     PM_REMOVE,
@@ -941,6 +941,7 @@ unsafe extern "system" fn wndproc(
             // focus sequence to decide which player window a card replaces.
             if let Some(events) = events {
                 events.push(InputEvent::Focus);
+                raise_ai_overlay(hwnd, events);
             }
             LRESULT(0)
         }
@@ -1821,6 +1822,36 @@ pub fn position_ai_overlay(owner: HWND, events: &WindowEvents) {
             rect[2],
             rect[3],
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+    };
+}
+
+/// Place the attached Electron AI overlay directly above the owner window in
+/// the same z-order band without activating either window. Called when the
+/// player regains focus so the sidebar follows the player back in front of
+/// other normal windows immediately, before the shell's next state poll.
+pub fn raise_ai_overlay(owner: HWND, events: &WindowEvents) {
+    let Some(overlay) = events.ai_overlay_hwnd() else {
+        return;
+    };
+    if !unsafe { IsWindow(Some(overlay)) }.as_bool() {
+        events.set_ai_overlay(0);
+        return;
+    }
+    // SetWindowPos inserts the window after `hWndInsertAfter` in top-to-bottom
+    // z-order, so the owner handle itself would put the overlay *behind* the
+    // player. Inserting after the window just above the owner keeps the pair
+    // together with the sidebar directly on top of the player.
+    let above_owner = unsafe { GetWindow(owner, GW_HWNDPREV) }.ok();
+    let _ = unsafe {
+        SetWindowPos(
+            overlay,
+            above_owner,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
     };
 }

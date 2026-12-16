@@ -786,6 +786,12 @@ impl Player {
         self.send(Command::CloseSidebar);
     }
 
+    /// Place the Electron AI overlay directly above this player window in the
+    /// same z-order band without activating either window.
+    pub fn place_ai_overlay(&self) {
+        self.send(Command::PlaceAiOverlay);
+    }
+
     /// Bind (or clear, with `0`) the Electron AI overlay HWND so the native
     /// player moves it in the same WM_MOVE / WM_SIZE as the native lanes.
     pub fn set_ai_overlay(&self, hwnd: isize) {

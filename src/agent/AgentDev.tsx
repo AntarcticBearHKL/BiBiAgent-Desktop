@@ -781,6 +781,7 @@ function AgentChat() {
   const [chats, setChats] = useState<FishChatMeta[]>([]);
   const [currentChatId, setCurrentChatId] = useState('');
   const [switchingChat, setSwitchingChat] = useState(false);
+  const [chatsRefreshing, setChatsRefreshing] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
   const [clearConfirm, setClearConfirm] = useState(false);
   const [panel, setPanel] = useState<'inbox' | 'memory' | 'trace' | null>(null);
@@ -871,6 +872,39 @@ function AgentChat() {
       /* engine may still be booting; the next load retries */
     }
   }, [load]);
+
+  const refreshChats = useCallback(async () => {
+    if (chatsRefreshing) return;
+    setChatsRefreshing(true);
+    try {
+      await loadChats();
+    } finally {
+      setChatsRefreshing(false);
+    }
+  }, [chatsRefreshing, loadChats]);
+
+  // The player's AI sidebar can add a conversation while this tab is already
+  // open; poll gently and refresh on window focus / visibility so returning
+  // from the player shows the newest entry without a restart.
+  useEffect(() => {
+    if (mode !== 'history') return;
+    let alive = true;
+    const refresh = () => {
+      if (alive) void loadChats();
+    };
+    const timer = window.setInterval(refresh, 2500);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [mode, loadChats]);
 
   // The engine is spawned in parallel, so wait for its socket instead of
   // flashing the connection error for the first second.
@@ -1045,6 +1079,7 @@ function AgentChat() {
     setDeleteConfirmId('');
     if (id === currentChatId) {
       switchMode('chat');
+      void load(true);
       return;
     }
     setSwitchingChat(true);
@@ -1321,6 +1356,15 @@ function AgentChat() {
                   <p>已保存的对话按更新时间排列，点开即可继续聊；也可以删除单个对话或清空全部记录。</p>
                 </div>
                 <div className="agent-history-actions">
+                  <button
+                    type="button"
+                    className="agent-dev-chats-new"
+                    title="重新读取已保存的对话"
+                    onClick={() => void refreshChats()}
+                    disabled={chatsRefreshing}
+                  >
+                    {chatsRefreshing ? '刷新中…' : '刷新'}
+                  </button>
                   <button
                     type="button"
                     className="agent-dev-chats-new"
