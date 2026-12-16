@@ -468,7 +468,14 @@ function attachAiOverlay(target, overlay) {
   }
   aiAttachedPlayerId = target.playerId;
   aiAttachedHwnd = hwnd;
-  engineCall('player.ai.attach', { playerId: target.playerId, hwnd }).catch(() => {});
+  engineCall('player.ai.attach', { playerId: target.playerId, hwnd }).catch(() => {
+    // The engine player may not be registered yet (or the call raced with a
+    // close): forget the optimistic binding so the next state tick retries.
+    if (aiAttachedPlayerId === target.playerId && aiAttachedHwnd === hwnd) {
+      aiAttachedPlayerId = '';
+      aiAttachedHwnd = 0;
+    }
+  });
 }
 
 function createAiWindow() {

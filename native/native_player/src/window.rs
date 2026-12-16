@@ -36,18 +36,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetParent,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetParent, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
-    GWLP_HWNDPARENT, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP,
+    GWLP_HWNDPARENT, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
     ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
     PM_REMOVE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
     WM_NCLBUTTONUP, WM_PAINT,
@@ -946,6 +946,23 @@ unsafe extern "system" fn wndproc(
             }
             LRESULT(0)
         }
+        WM_ACTIVATE => {
+            // The AI overlay is owned by this player. Windows moves the owned
+            // pair together on activation once the overlay has been placed
+            // above the owner; re-assert that placement in case the overlay
+            // was bound while the player was already active or restored from
+            // another window without the owned band.
+            if (wparam.0 & 0xffff) != 0 {
+                if let Some(events) = events {
+                    if let Some(overlay) = events.ai_overlay_hwnd() {
+                        if unsafe { IsWindow(Some(overlay)) }.as_bool() {
+                            stack_ai_overlay_above_owner(hwnd, overlay);
+                        }
+                    }
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if wparam.0 as u32 == VK_SHIFT.0 as u32 {
@@ -1800,6 +1817,73 @@ pub fn ai_lane_rect(owner: HWND, fullscreen: bool) -> Option<[i32; 4]> {
     }
 }
 
+/// Place the Electron AI overlay directly above its owner in the z-order.
+///
+/// `SetWindowLongPtrW(GWLP_HWNDPARENT)` changes the owner field but does not
+/// move the window. Because the overlay is bound after the player window was
+/// first shown/raised, it could stay below the player (and behind the main
+/// window) until the next time the owner happened to be activated, at which
+/// point Windows would repair the owned order. Insert the overlay directly
+/// above the owner now; Windows then keeps the owned pair together for every
+/// later activation, minimize/restore and move.
+fn stack_ai_overlay_above_owner(owner: HWND, overlay: HWND) {
+    unsafe {
+        if GetWindowLongPtrW(overlay, GWLP_HWNDPARENT) != owner.0 as isize {
+            return;
+        }
+        let topmost = |hwnd: HWND| {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            style & WS_EX_TOPMOST.0 != 0
+        };
+        let owner_topmost = topmost(owner);
+        if topmost(overlay) != owner_topmost {
+            let band = if owner_topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            };
+            let _ = SetWindowPos(
+                overlay,
+                Some(band),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+        let above = GetWindow(owner, GW_HWNDPREV).unwrap_or_default();
+        if above == overlay {
+            return;
+        }
+        // `hWndInsertAfter` precedes the positioned window in the z-order, so
+        // inserting after the window currently above the owner puts the
+        // overlay exactly between that window and the owner. When the owner is
+        // at the top of its band, HWND_TOP is the right insertion point.
+        let insert_after = if above.0.is_null() || topmost(above) != owner_topmost {
+            // The nearest window above a top-of-band owner comes from the
+            // other (topmost/normal) band; inserting relative to it would
+            // cross bands, so anchor at the top of the owner's band instead.
+            HWND_TOP
+        } else {
+            above
+        };
+        let _ = SetWindowPos(
+            overlay,
+            Some(insert_after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOACTIVATE
+                | SWP_NOOWNERZORDER
+                | SWP_NOSENDCHANGING,
+        );
+    }
+}
+
 /// Move the attached Electron AI overlay window to the current lane rect
 /// (physical pixels). Called from WM_MOVE / WM_SIZE so it tracks a drag or
 /// resize in the same frame as the native lane window.
@@ -1888,6 +1972,7 @@ pub fn set_ai_overlay(owner: HWND, events: &WindowEvents, hwnd: isize) {
         let _ = SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner_raw);
     }
     position_ai_overlay(owner, events);
+    stack_ai_overlay_above_owner(owner, overlay);
 }
 
 /// True when the native player window itself currently owns the foreground.

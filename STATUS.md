@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.205\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.206\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,10 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.206 修复 AI 侧栏绑定 owner 后层级未抬到播放器上方，导致 AI 落在主界面 / 视频后面**：
+  - 根因：`SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner)` 只写入 owner 字段，不会移动窗口的 z-order。Electron AI 浮层是在播放器窗口已 `show_player` / `raise_new_window` 之后才异步绑定 owner 的，因此浮层仍停在播放器下方；点击播放器前，视频窗口在前、主界面和 AI 浮层在后；再点主界面后变成「主界面 > 视频 > AI」——AI 被夹在主界面和视频后面，正是用户看到的现象。Windows 只在下次 owner 被 activate 时才顺手把 owned 窗口抬上去。
+  - 修复：`window::stack_ai_overlay_above_owner` 在绑定 owner 时把浮层用 `SetWindowPos` 插到 owner 正上方（锚点是当前位于 owner 之上的窗口，owner 在顶层时用 `HWND_TOP`，并先对齐 topmost band），之后 Windows 原生保持「AI 紧贴播放器上方」的 owned 组；`WM_ACTIVATE`（WA_ACTIVE / WA_CLICKACTIVE）再次兜底校正，避免恢复 / 重激活时掉队。Electron `attachAiOverlay` 的 `player.ai.attach` 失败（例如播放器尚未注册）时清空已绑定标记，下个 `player.state` 自动重试；引擎 `player.ai.attach` 找不到播放器时返回明确错误而不是静默成功。
+  - 验证：`native_player` 122 项单测与 1 项 doc-test 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测（z 值越小越靠前）：刚打开视频 `zAi=32, zPlayer=33, zMain=46`（AI 在播放器正上方）；激活主界面 `zMain=27, zAi=38, zPlayer=39`（主界面盖住整个视频组，AI 仍在视频上方）；激活播放器 `zAi=28, zPlayer=29, zMain=32`（视频组回到主界面前，AI 仍紧贴视频上方）；工具栏 AI 关闭 / 打开后 owner 保持且开关状态正常（mock 分析请求 1→3 次重新生成）；主界面在前时开关 AI 仍保持「主界面 > AI > 播放器」；最小化时 Windows 自动隐藏浮层，恢复后 `zAi=28, zPlayer=29` 自动回来；全屏 / 退出全屏 `zAi` 始终在 `zPlayer` 上方，浮层矩形随全屏车道 `[1560,0,1920,1080]` 与窗口车道 `[1080,60,1440,660]` 正确切换；拖动后 `aiRect=[1260,140,1620,740]` 跟随且层级不变。
 - **0.9.205 修复引擎单连接串行 RPC 阻塞事件导致的 AI 侧栏延迟 / 暴走弹出**：
   - 根因：`engine/src/main.rs` 的 `serve` 在同一连接上 `dispatch(...).await` 完成后才继续读取下一请求和转发广播事件；Electron 主进程把 `ai.sidebar.analyze`（后台预热 / 重新生成，模型调用数秒）发在承载 `player.state` 事件的同一连接后，该连接在 LLM 返回前无法再转发 `player.state`，导致工具栏 AI 按钮已亮但浮层不显示、多次点击无响应，模型返回后积压的 `player.state` 事件一次性涌出、浮层延迟弹出并疯狂开合。
   - 修复：`serve` 改为单个 writer task（`tokio::sync::mpsc` 串行写回响应和事件）+ 每个请求 `tokio::spawn` 并发 `dispatch`，读循环持续读取新请求并立即转发 `events.recv()`；长耗时模型调用不再阻塞 `player.state`、`ai.sidebar.forget/context`、`player.ai.attach` 等任何其他请求或事件。响应仍按 request id 匹配，事件与响应通过同一写队列有序写出不交叉。
