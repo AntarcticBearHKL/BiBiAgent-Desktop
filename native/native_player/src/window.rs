@@ -1717,6 +1717,64 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     }
 }
 
+/// Screen rect (physical pixels) where the standalone AI lane sits for this
+/// native player: the reserved external lane while windowed, or the right
+/// overlay lane while fullscreen. Returns `None` while minimized/hidden.
+pub fn ai_lane_rect(owner: HWND, fullscreen: bool) -> Option<[i32; 4]> {
+    unsafe {
+        if IsIconic(owner).as_bool() || !IsWindowVisible(owner).as_bool() {
+            return None;
+        }
+        let mut client = RECT::default();
+        if GetClientRect(owner, &mut client).is_err() {
+            return None;
+        }
+        let width = client.right - client.left;
+        let height = client.bottom - client.top;
+        if width <= 1 || height <= 1 {
+            return None;
+        }
+        let mut origin = POINT {
+            x: client.left,
+            y: client.top,
+        };
+        if !ClientToScreen(owner, &mut origin).as_bool() {
+            return None;
+        }
+        let dpi = GetDpiForWindow(owner) as f32 / 96.0;
+        let lane = (360.0 * dpi.max(0.75)).round().max(240.0) as i32;
+        if fullscreen {
+            return Some([origin.x + width - lane, origin.y, lane, height]);
+        }
+        let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            info.rcWork
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        };
+        let x = origin.x + width;
+        let mut y = origin.y;
+        if y + height > work.bottom {
+            y = (work.bottom - height).max(work.top);
+        }
+        Some([x, y, lane, height])
+    }
+}
+
+/// True when the native player window itself currently owns the foreground.
+pub fn is_foreground(owner: HWND) -> bool {
+    unsafe { GetForegroundWindow() == owner }
+}
+
 unsafe extern "system" fn sidebar_wndproc(
     hwnd: HWND,
     message: u32,

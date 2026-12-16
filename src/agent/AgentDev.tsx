@@ -799,6 +799,36 @@ function AgentChat() {
   const autoSelected = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  // The player's right-strip AI sidebar can hand a finished poster back to
+  // the main Agent window. Whether this page was already mounted or is being
+  // navigated to right now, open that exact poster once.
+  useEffect(() => {
+    const openPoster = (rawId: unknown) => {
+      const id = String(rawId || '').trim();
+      if (!id) return;
+      setMode('lake');
+      setPosterId(id);
+      try {
+        localStorage.setItem('o11a1:agent-mode', 'lake');
+        localStorage.removeItem('o11a1:open-poster');
+      } catch {
+        /* mode still applies for this window */
+      }
+    };
+    let pending = '';
+    try {
+      pending = localStorage.getItem('o11a1:open-poster') || '';
+      if (pending) localStorage.removeItem('o11a1:open-poster');
+    } catch {
+      /* ignore storage errors */
+    }
+    if (pending) openPoster(pending);
+    const off = window.o11a1?.app?.onOpenPoster?.((payload: any) => openPoster(payload?.id));
+    return () => {
+      if (typeof off === 'function') off();
+    };
+  }, []);
+
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {

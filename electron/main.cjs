@@ -58,6 +58,13 @@ const clipWindows = new Map();
 const clipReady = new Set();
 /** Native Rust player windows. They have no BrowserWindow entry. */
 const nativePlayers = new Map();
+/** Right-strip AI overlay window (one at a time, over the active native player). */
+let aiWindow = null;
+let aiTarget = null;
+let aiContextKey = '';
+let aiAlwaysOnTop = false;
+let aiTopLevel = '';
+let aiSyncScheduled = false;
 let engineProcess = null;
 let engineSocket = null;
 let enginePort = 0;
@@ -405,6 +412,221 @@ function sendToPlayer(entry, channel, data) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Native-player AI sidebar overlay
+//
+// The native player keeps its own right strip for info/comments/settings, but
+// the AI lane is a React BrowserWindow owned here. The engine publishes the
+// lane's physical rect with every `player.state` tick; this shell aligns the
+// overlay to it and hides it whenever the player (and the overlay) are not in
+// the foreground. Keeping the lane in Electron lets the sidebar reuse the
+// existing preload/engine bridge, streaming chat input and rich styling.
+// ---------------------------------------------------------------------------
+
+function loadAiRenderer(win) {
+  if (IS_DEV) {
+    win.loadURL(`${process.env.O11A1_DEV_URL}/ai.html`);
+  } else {
+    win.loadFile(path.join(ROOT, 'dist', 'ai.html'));
+  }
+}
+
+function createAiWindow() {
+  if (aiWindow && !aiWindow.isDestroyed()) return aiWindow;
+  aiContextKey = '';
+  aiAlwaysOnTop = false;
+  aiTopLevel = '';
+  const win = new BrowserWindow({
+    width: 360,
+    height: 640,
+    minWidth: 220,
+    minHeight: 320,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+  win.setMenuBarVisibility(false);
+  win.on('focus', () => syncAiWindow());
+  win.on('blur', () => {
+    setTimeout(() => syncAiWindow(), 220);
+  });
+  win.on('closed', () => {
+    aiWindow = null;
+    aiContextKey = '';
+    aiAlwaysOnTop = false;
+    aiTopLevel = '';
+  });
+  win.webContents.on('did-finish-load', () => {
+    aiContextKey = '';
+    if (aiWindow === win) syncAiWindow();
+  });
+  win.webContents.on('render-process-gone', () => {
+    aiContextKey = '';
+    if (aiWindow === win && !win.isDestroyed()) {
+      try { win.hide(); } catch { /* already gone */ }
+    }
+  });
+  aiWindow = win;
+  loadAiRenderer(win);
+  return win;
+}
+
+function warmAiWindow() {
+  if (quitting) return;
+  try {
+    createAiWindow();
+  } catch (error) {
+    console.error('ai window warm failed', error);
+  }
+}
+
+function buildAiContext(record) {
+  const options = record.options || {};
+  const state = record.state || {};
+  return {
+    playerId: record.playerId,
+    bvid: String(options.bvid || ''),
+    cid: Number(options.cid) || 0,
+    title: String(options.title || options.name || ''),
+    owner: String(options.owner || options.author || ''),
+    cover: String(options.cover || options.pic || ''),
+    duration: Number(state.duration) || 0,
+    position: Number(state.position) || 0,
+    playing: !!state.playing,
+    ended: !!state.ended,
+    fullscreen: !!state.fullscreen,
+  };
+}
+
+function pushAiContext(record) {
+  if (!record || !aiWindow || aiWindow.isDestroyed()) return;
+  const context = buildAiContext(record);
+  aiContextKey = `${context.playerId}:${context.bvid}:${context.cid}`;
+  if (!aiWindow.webContents.isDestroyed()) {
+    aiWindow.webContents.send('ai:context', context);
+  }
+}
+
+function toDipRect(win, rect) {
+  try {
+    if (typeof screen.screenToDipRect === 'function') {
+      const dip = screen.screenToDipRect(win || null, rect);
+      if (dip && Number.isFinite(dip.x) && Number.isFinite(dip.y)) {
+        return {
+          x: Math.round(dip.x),
+          y: Math.round(dip.y),
+          width: Math.max(200, Math.round(dip.width)),
+          height: Math.max(240, Math.round(dip.height)),
+        };
+      }
+    }
+  } catch {
+    /* fall through to scale-factor conversion */
+  }
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(rect.x + rect.width / 2),
+    y: Math.round(rect.y + rect.height / 2),
+  });
+  const scale = display.scaleFactor || 1;
+  return {
+    x: Math.round(rect.x / scale),
+    y: Math.round(rect.y / scale),
+    width: Math.max(200, Math.round(rect.width / scale)),
+    height: Math.max(240, Math.round(rect.height / scale)),
+  };
+}
+
+function syncAiWindow() {
+  const target =
+    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
+  if (aiTarget && !target) aiTarget = null;
+  const state = target && target.state ? target.state : null;
+  const open = !!(target && state && state.open !== false && state.aiOpen);
+  const win = aiWindow && !aiWindow.isDestroyed() ? aiWindow : null;
+  if (!open) {
+    if (win) {
+      if (win.isVisible()) win.hide();
+      if (aiAlwaysOnTop) {
+        win.setAlwaysOnTop(false);
+        aiAlwaysOnTop = false;
+        aiTopLevel = '';
+      }
+    }
+    return;
+  }
+  const rect = state.aiRect;
+  if (!rect || !(Number(rect.width) > 0) || !(Number(rect.height) > 0)) {
+    if (win && win.isVisible()) win.hide();
+    return;
+  }
+  const overlay = win || createAiWindow();
+  if (!overlay || overlay.isDestroyed()) return;
+  const dip = toDipRect(overlay, rect);
+  const current = overlay.getBounds();
+  if (
+    !current ||
+    current.x !== dip.x ||
+    current.y !== dip.y ||
+    current.width !== dip.width ||
+    current.height !== dip.height
+  ) {
+    overlay.setBounds(dip);
+  }
+  const shouldShow = !!state.foreground || overlay.isFocused();
+  // The overlay is a separate top-level window, not owned by the native
+  // player. Keep it above normal windows only while the player (or the
+  // overlay itself) is active; it hides and drops topmost as soon as the user
+  // switches away, so it can never float over unrelated apps.
+  const topLevel = state.fullscreen ? 'screen-saver' : 'floating';
+  if (shouldShow) {
+    if (!aiAlwaysOnTop || aiTopLevel !== topLevel) {
+      overlay.setAlwaysOnTop(true, topLevel);
+      aiAlwaysOnTop = true;
+      aiTopLevel = topLevel;
+    }
+  } else if (aiAlwaysOnTop) {
+    overlay.setAlwaysOnTop(false);
+    aiAlwaysOnTop = false;
+    aiTopLevel = '';
+  }
+  if (shouldShow) {
+    if (!overlay.isVisible()) {
+      overlay.showInactive();
+      try { overlay.moveTop(); } catch { /* best effort */ }
+    }
+    const key = `${target.playerId}:${target.options?.bvid || ''}:${target.options?.cid || 0}`;
+    if (key !== aiContextKey) pushAiContext(target);
+  } else if (overlay.isVisible()) {
+    overlay.hide();
+  }
+}
+
+function scheduleAiSync() {
+  if (aiSyncScheduled) return;
+  aiSyncScheduled = true;
+  setImmediate(() => {
+    aiSyncScheduled = false;
+    syncAiWindow();
+  });
+}
+
 async function launchNativePlayer(options) {
   playerSeq += 1;
   const playerId = `native-${Date.now()}-${playerSeq}`;
@@ -427,6 +649,10 @@ async function launchNativePlayer(options) {
     await queueEnqueue(record.options).catch((error) => {
       console.error('native queue enqueue failed', error);
     });
+    // Warm the right-strip AI overlay while the loading card is up so the
+    // first click on AI paints immediately instead of waiting on a renderer
+    // boot.
+    setTimeout(warmAiWindow, 900);
     return playerId;
   } catch (error) {
     nativePlayers.delete(playerId);
@@ -461,6 +687,11 @@ async function replaceNativePlayback(record, options) {
     await queueReplace(oldBvid, record.options).catch((error) => {
       console.error('native queue replace failed', error);
     });
+    if (aiTarget === record) {
+      aiContextKey = '';
+      pushAiContext(record);
+      scheduleAiSync();
+    }
   } catch (error) {
     // The native window can disappear between the map update and the replace
     // (closed by its own titlebar, by the OS, or by a player.closeAll). Drop
@@ -676,6 +907,7 @@ function handleEngineEvent(message) {
   const native = data.id ? nativePlayers.get(String(data.id)) : null;
   if (message.event === 'player.state') {
     if (native) {
+      native.state = data;
       const focus = Number(data.focusSeq) || 0;
       if (focus > (native.focusSeq || 0)) {
         native.focusSeq = focus;
@@ -692,15 +924,32 @@ function handleEngineEvent(message) {
       }
       if (data.open === false) {
         nativePlayers.delete(native.playerId);
-      } else if (data.ended) {
-        if (!native.endedHandled) {
-          native.endedHandled = true;
-          const loopMode = Number.isInteger(data.loopMode) ? data.loopMode : 2;
-          void advanceNativePlaylist(native, loopMode);
-        }
+        if (aiTarget === native) aiTarget = null;
       } else {
-        native.endedHandled = false;
+        if (data.aiOpen) {
+          if (aiTarget && aiTarget !== native) {
+            // Only one AI lane is painted at a time; close a previous
+            // native lane before moving the overlay to this player.
+            engineCall('player.command', {
+              playerId: aiTarget.playerId,
+              cmd: 'close_sidebar',
+            }).catch(() => {});
+          }
+          aiTarget = native;
+        } else if (aiTarget === native) {
+          aiTarget = null;
+        }
+        if (data.ended) {
+          if (!native.endedHandled) {
+            native.endedHandled = true;
+            const loopMode = Number.isInteger(data.loopMode) ? data.loopMode : 2;
+            void advanceNativePlaylist(native, loopMode);
+          }
+        } else {
+          native.endedHandled = false;
+        }
       }
+      scheduleAiSync();
     }
     sendToPlayer(entry, 'player:state', data);
   } else if (message.event === 'player.opened') {
@@ -728,6 +977,8 @@ function handleEngineEvent(message) {
     }
     if (native) {
       nativePlayers.delete(native.playerId);
+      if (aiTarget === native) aiTarget = null;
+      scheduleAiSync();
       if (!quitting) void retireNativeQueueEntry(native);
     } else if (data.id) {
       nativePlayers.delete(String(data.id));
@@ -1360,6 +1611,11 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  if (aiWindow && !aiWindow.isDestroyed()) {
+    try { aiWindow.destroy(); } catch { /* already gone */ }
+  }
+  aiWindow = null;
+  aiTarget = null;
   engineCall('player.closeAll').catch(() => {});
   if (engineSocket) engineSocket.destroy();
   if (engineProcess) {
@@ -1375,6 +1631,58 @@ if (!gotLock) {
     showMainWindow();
   });
 }
+
+ipcMain.handle('ai:context', () => {
+  const target =
+    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
+  return target ? buildAiContext(target) : null;
+});
+
+ipcMain.handle('ai:close', async () => {
+  const target =
+    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
+  if (target) {
+    await engineCall('player.command', {
+      playerId: target.playerId,
+      cmd: 'close_sidebar',
+    }).catch(() => {});
+  }
+  if (aiWindow && !aiWindow.isDestroyed()) aiWindow.hide();
+  scheduleAiSync();
+  return true;
+});
+
+ipcMain.handle('ai:open-video', async (_event, options) => {
+  const target =
+    aiTarget && nativePlayers.get(aiTarget.playerId) === aiTarget ? aiTarget : null;
+  if (!target) return { ok: false, error: '没有正在播放的视频' };
+  try {
+    await replaceNativePlayback(target, options || {});
+    aiContextKey = '';
+    pushAiContext(target);
+    scheduleAiSync();
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+});
+
+ipcMain.handle('ai:open-poster', async (_event, id) => {
+  const posterId = String(id || '').trim();
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  showMainWindow();
+  const wc = mainWindow.webContents;
+  if (posterId) {
+    await wc
+      .executeJavaScript(
+        `try { localStorage.setItem('o11a1:open-poster', ${JSON.stringify(posterId)}); } catch {}`,
+      )
+      .catch(() => {});
+  }
+  wc.send('app:open-poster', { id: posterId });
+  wc.send('app:navigate', 'fish');
+  return true;
+});
 
 ipcMain.handle('engine:call', async (event, method, params) => {
   try {

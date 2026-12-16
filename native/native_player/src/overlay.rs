@@ -3927,15 +3927,10 @@ impl Overlay {
             },
             &self.sidebar_panel_line,
         );
-        // The AI sidebar is its own page: no tab strip, just the centred
-        // under-development placeholder in the standalone lane.
+        // The AI sidebar is painted by the Electron overlay (see the layout
+        // lane geometry published through SharedState); leave only the
+        // surface behind it.
         if model.sidebar_tab == SidebarTab::Ai {
-            self.text_centered(
-                "正在开发",
-                layout.sidebar,
-                &self.tab_active_format,
-                &self.sidebar_text_dim,
-            );
             return;
         }
         // The selected tab sits on one shared ink pill that slides between

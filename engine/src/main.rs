@@ -526,6 +526,14 @@ fn warmup_json() -> Value {
 
 fn player_json(id: &str, player: &Player) -> Value {
     let (owner_mid, owner_click_seq) = player.owner_click();
+    let ai_rect = player.ai_lane_rect().map(|rect| {
+        json!({
+            "x": rect[0],
+            "y": rect[1],
+            "width": rect[2],
+            "height": rect[3],
+        })
+    });
     json!({
         "id": id,
         "open": player.is_open(),
@@ -561,6 +569,10 @@ fn player_json(id: &str, player: &Player) -> Value {
         "clipSaved": player.clip_saved(),
         "clipStartFrame": player.clip_start_frame(),
         "clipEndFrame": player.clip_end_frame(),
+        "fullscreen": player.is_fullscreen(),
+        "aiOpen": player.ai_active(),
+        "aiRect": ai_rect,
+        "foreground": player.is_foreground(),
     })
 }
 
@@ -2335,6 +2347,65 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let removed = engine.active_clear_cache().map_err(e)?;
             Ok(json!({ "removed": removed, "snapshot": engine.snapshot() }))
         }
+        "ai.sidebar.context" => {
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            let bundle = engine.sidebar_cached_bundle(&bvid);
+            Ok(json!({ "bundle": bundle }))
+        }
+        "ai.sidebar.analyze" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            let force = flag(&params, "force");
+            let started = Instant::now();
+            let bundle = engine
+                .sidebar_analyze(session, &bvid, force)
+                .await
+                .map_err(e)?;
+            o11a1::debug_log(&format!(
+                "ai sidebar analyze bvid={bvid} force={force} ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(json!({ "bundle": bundle }))
+        }
+        "ai.sidebar.ask" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            let question = text(&params, "question");
+            let scope = text(&params, "scope");
+            let position_s = params
+                .get("position_s")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let started = Instant::now();
+            let answer = engine
+                .sidebar_ask(session, &bvid, &question, &scope, position_s)
+                .await
+                .map_err(e)?;
+            o11a1::debug_log(&format!(
+                "ai sidebar ask bvid={bvid} scope={scope} ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(answer)
+        }
+        "ai.sidebar.poster" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            engine
+                .sidebar_make_poster(session, &bvid)
+                .await
+                .map_err(e)
+        }
+        "ai.sidebar.rate" => {
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            let verdict = text(&params, "verdict");
+            let tags = string_list(&params, "tags");
+            engine.sidebar_rate(&bvid, &verdict, &tags).map_err(e)
+        }
         "fish.agent.taste.get" => {
             let engine = fish_engine(app).await?;
             engine.taste_get().map_err(e)
@@ -3082,6 +3153,7 @@ async fn player_command(app: &Arc<App>, params: Value) -> Rpc<Value> {
                 value.as_u64().filter(|value| *value > 0),
             );
         }
+        "close_sidebar" => player.close_sidebar(),
         "mini" => player.toggle_mini(),
         "speed_up" => player.speed_up(),
         "speed_down" => player.speed_down(),

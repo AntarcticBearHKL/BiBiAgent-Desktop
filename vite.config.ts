@@ -11,6 +11,7 @@ export default defineConfig({
       input: {
         main: 'index.html',
         clip: 'clip.html',
+        ai: 'ai.html',
       },
     },
   },

@@ -45,6 +45,13 @@ contextBridge.exposeInMainWorld('o11a1', {
     ready: () => ipcRenderer.invoke('clip:ready'),
     source: (playerId) => ipcRenderer.invoke('clip:source', playerId),
   },
+  ai: {
+    context: () => ipcRenderer.invoke('ai:context'),
+    close: () => ipcRenderer.invoke('ai:close'),
+    openVideo: (options) => ipcRenderer.invoke('ai:open-video', options),
+    openPoster: (id) => ipcRenderer.invoke('ai:open-poster', id),
+    onContext: (callback) => on('ai:context', callback),
+  },
   player: {
     launch: (options, newWindow) => ipcRenderer.invoke('player:launch', options, !!newWindow),
     options: () => ipcRenderer.invoke('player:options'),
@@ -84,6 +91,7 @@ contextBridge.exposeInMainWorld('o11a1', {
   app: {
     navigateMain: (route) => ipcRenderer.invoke('app:navigate-main', route),
     onNavigate: (callback) => on('app:navigate', callback),
+    onOpenPoster: (callback) => on('app:open-poster', callback),
   },
   updateResult: (callback) => on('update:result', callback),
   accountChanged: (callback) => on('account:changed', callback),

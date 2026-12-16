@@ -731,6 +731,56 @@ impl Player {
         )
     }
 
+    /// True while the standalone AI sidebar tab is open in this window.
+    pub fn ai_active(&self) -> bool {
+        self.shared
+            .ai_active
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.shared
+            .fullscreen
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// True when this player window owns the foreground (not the Electron AI
+    /// overlay). The shell keeps the overlay visible while the overlay itself
+    /// is focused and hides it when both windows lose focus.
+    pub fn is_foreground(&self) -> bool {
+        let raw = self
+            .shared
+            .hwnd
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if raw == 0 {
+            return false;
+        }
+        window::is_foreground(windows::Win32::Foundation::HWND(raw as *mut _))
+    }
+
+    /// Physical screen rect of the right-strip AI lane while that tab is open.
+    pub fn ai_lane_rect(&self) -> Option<[i32; 4]> {
+        if !self.ai_active() {
+            return None;
+        }
+        let raw = self
+            .shared
+            .hwnd
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if raw == 0 {
+            return None;
+        }
+        window::ai_lane_rect(
+            windows::Win32::Foundation::HWND(raw as *mut _),
+            self.is_fullscreen(),
+        )
+    }
+
+    /// Close the standalone AI sidebar, if it is showing.
+    pub fn close_sidebar(&self) {
+        self.send(Command::CloseSidebar);
+    }
+
     /// Load a different video into this existing window. The window keeps its
     /// size, position and chrome; the engine resolves the new source on a
     /// worker and swaps the media session in place.

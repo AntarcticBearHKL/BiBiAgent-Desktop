@@ -3,7 +3,9 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering,
+};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -210,11 +212,17 @@ pub enum Command {
         at_ms: u64,
         end: bool,
     },
+    /// Close the standalone AI lane (the Electron overlay asks for this when
+    /// its own close button is used).
+    CloseSidebar,
     Close,
 }
 
 #[derive(Default)]
 pub struct SharedState {
+    /// Native window handle, published so the shell can place its AI sidebar
+    /// overlay next to the video without guessing the window bounds.
+    pub hwnd: AtomicIsize,
     pub position_ms: AtomicU64,
     pub duration_ms: AtomicU64,
     pub playing: AtomicBool,
@@ -233,6 +241,12 @@ pub struct SharedState {
     pub topmost: AtomicBool,
     pub brightness_milli: AtomicU32,
     pub audio_only: AtomicBool,
+    /// True while the window is in borderless fullscreen; the shell uses this
+    /// to keep the AI overlay above a fullscreen video.
+    pub fullscreen: AtomicBool,
+    /// Sidebar is open and currently showing the standalone AI lane.
+    pub sidebar_open: AtomicBool,
+    pub ai_active: AtomicBool,
     pub closed: AtomicBool,
     /// True after the decoder reached the natural end of the stream. The shell
     /// uses it to advance the persistent play queue.
@@ -300,6 +314,13 @@ impl SharedState {
             Ordering::SeqCst,
         );
         self.audio_only.store(engine.audio_only, Ordering::SeqCst);
+        self.fullscreen.store(engine.fullscreen, Ordering::SeqCst);
+        self.sidebar_open
+            .store(engine.sidebar_open, Ordering::SeqCst);
+        self.ai_active.store(
+            engine.sidebar_open && engine.sidebar_tab == SidebarTab::Ai && !engine.mini,
+            Ordering::SeqCst,
+        );
         self.ended.store(engine.ended, Ordering::SeqCst);
         self.loop_mode.store(engine.loop_mode, Ordering::SeqCst);
         self.speed_milli
@@ -1283,6 +1304,7 @@ impl Engine {
             }
         };
         log::line("player init window created");
+        shared.hwnd.store(hwnd.0 as isize, Ordering::SeqCst);
         // Shift-resize needs the source aspect inside the window proc.
         events.set_video_aspect(source.source_width, source.source_height);
         // The picture is locked to its source aspect; window mismatch is
@@ -7644,6 +7666,11 @@ impl Engine {
             }
             Command::CancelClip => self.cancel_clip_export(),
             Command::PreviewFrame { at_ms, end } => self.request_clip_frame(at_ms, end),
+            Command::CloseSidebar => {
+                if self.sidebar_open && self.sidebar_tab == SidebarTab::Ai {
+                    self.set_sidebar(false, SidebarTab::Ai);
+                }
+            }
             Command::Close => self.quit = true,
         }
     }
@@ -8697,15 +8724,16 @@ impl Engine {
     }
 
     fn sync_sidebar_window(&mut self) {
-        if !self.sidebar_external {
+        // The standalone AI lane is painted by the Electron overlay; keeping
+        // the native lane hidden avoids a placeholder flash underneath it.
+        if !self.sidebar_external || self.sidebar_tab == SidebarTab::Ai {
             window::show_sidebar(self.hwnd, &self.events, false);
             return;
         }
         if let Err(error) = self.ensure_sidebar_window() {
             log::line(&format!("sidebar window unavailable: {error:#}"));
             self.sidebar_external = false;
-            self.overlay
-                .set_chrome_state(self.sidebar_open, self.fullscreen, false);
+            self.overlay.set_chrome_state(self.sidebar_open, self.fullscreen, false);
             return;
         }
         let lane = self.sidebar_lane_width();
@@ -8751,7 +8779,6 @@ impl Engine {
             return;
         }
         let sidebar_started = Instant::now();
-        let was_open = self.sidebar_open;
         self.restore_live_danmaku();
         self.close_dm_menu();
         if self.fav_picker.take().is_some() {
@@ -8793,14 +8820,17 @@ impl Engine {
             self.center_sidebar_episode();
         }
         if self.sidebar_external {
-            // A tab switch keeps the same visible lane window; only size
-            // changes and the first open need to sync/position/show it.
-            if !was_open || self.sidebar_window.is_none() {
+            // The standalone AI lane is painted by the Electron overlay; the
+            // native lane window stays hidden for that tab.
+            if self.sidebar_tab == SidebarTab::Ai {
+                self.hide_sidebar_window();
+            } else {
                 self.sync_sidebar_window();
             }
         } else {
             self.hide_sidebar_window();
         }
+        self.sync_shared();
 
         // The video never moves for the lane; only the overlay/sidebar window
         // visibility changes. Recomputing the video transforms and relaying
@@ -11869,6 +11899,7 @@ impl Engine {
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
         self.ui_dirty = true;
+        self.sync_shared();
         log::line(&format!("fullscreen={}", u8::from(self.fullscreen)));
     }
 
@@ -11989,6 +12020,7 @@ impl Engine {
             self.apply_client_geometry();
             self.shared.mini.store(true, Ordering::SeqCst);
             self.shared.topmost.store(false, Ordering::SeqCst);
+            self.sync_shared();
             self.ui_dirty = true;
             log::line(&format!(
                 "mini=1 client={}x{} saved_client={}x{} saved_rect={}x{} topmost={}",
