@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.196\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.197\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -1093,6 +1093,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.197.exe`（228,424,956 字节，SHA-256 `DF3B43AA96E6F71ADA8D46668A2C5E10FA8F9247BFD26FC9DF727D4971C5CA18`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.197/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.197 验证：`npm run typecheck` 通过；`scripts/build-engine.ps1` 发布构建通过；Electron 隔离 profile + 本地 mock 模型实测扁平线字浅色 / 深色界面与单线分割，一键动作为透明背景 / 0 圆角 / Alibaba PuHuiTi 3.0 10.5px / 500 字重的三列文字 + 竖线 + 同色线条图标；原生播放器与 AI 浮层置顶层级实测：置顶时两者均 `topmost=True` 且浮层在播放器上方，切回普通时两者均 `topmost=False` 且浮层仍在播放器上方，再置顶时两者回到 `topmost=True` 且浮层在播放器上方；`ai-BS66hMjv.js` / `ai-DDM3QaTy.css` 已打入 `app.asar`，两份 `o11a1-engine.exe` SHA-256 一致。
 - 产物：`release/O11A1 Setup 0.9.196.exe`（228,425,451 字节，SHA-256 `8DDF62C4C759F8E7DA3D369AF2AF20D9FF9D646919F77714EB07551EC3135E47`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.196/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.196 验证：`native_player` 122 项测试通过；`npm run typecheck` 通过；`scripts/build-engine.ps1` 发布构建通过；Electron 隔离 profile + 本地 mock 模型实测浅色主题背景 `#f3efe7` / 主色 `#2f5bea` 与主界面一致、`settings.patch(theme:2)` 后实时切到深色主题 `#0f1013` / `#8aa7ff` 并切回，字体为 Alibaba PuHuiTi 3.0；播放器窗口从 `126,106` 移到 `240,100` 时 AI 浮层同步从 `1126,106` 移到 `1240,100`（同帧跟随），缩放 / 状态轮询后尺寸对齐；`ai-CwiMJzwZ.css` / `ai-Dle2p6sB.js` 已打入 `app.asar`，两份 `o11a1-engine.exe` SHA-256 一致。
