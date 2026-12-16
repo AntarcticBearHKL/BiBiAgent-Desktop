@@ -1132,6 +1132,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.205.exe`（228,500,774 字节，SHA-256 `8D65BA0381934E8801E808119FA7F22F4EBB0374F19B81CD4FBE7C904E650F16`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.205/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.205 验证：`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 5 秒延迟慢速 mock 模型 + 真实 B 站视频实测：视频打开 260ms 返回、`aiOpen=true` 314ms 可见（不等模型）；分析请求在途期间点击工具栏 AI 关闭 300ms 内 `aiOpen=false`，再点开 300ms 内 `aiOpen=true` 且浮层可见（mock 日志确认模型仍延迟中）；5 秒后模型返回状态保持 `aiOpen=true`、浮层持续可见无暴走；两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致，`app.asar` 版本 0.9.205 且包含 `dist/ai.html`。
 - 产物：`release/O11A1 Setup 0.9.204.exe`（228,473,595 字节，SHA-256 `C912856F00CF9F1CE5AE6058469C493DCB51BE8AA38E080E7F40BEBE7CF60950`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.204/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.204 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：打开视频自动 `aiOpen=true`，浮层 `GetWindowLongPtr(GWLP_HWNDPARENT) == player hwnd` 且 visible；工具栏点击关闭 `aiOpen=false` 浮层隐藏且 owner 保持；再点开 `aiOpen=true` 浮层可见并触发新的 mock 模型调用（1→2 次）；关闭播放器后浮层未销毁（隐藏、owner=0），重新打开视频后自动打开并绑定新播放器 owner；`dist/ai.html`、`ai-5xkOZLx3.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.204），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
