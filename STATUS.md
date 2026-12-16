@@ -1128,6 +1128,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.204.exe`（228,473,595 字节，SHA-256 `C912856F00CF9F1CE5AE6058469C493DCB51BE8AA38E080E7F40BEBE7CF60950`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.204/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.204 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：打开视频自动 `aiOpen=true`，浮层 `GetWindowLongPtr(GWLP_HWNDPARENT) == player hwnd` 且 visible；工具栏点击关闭 `aiOpen=false` 浮层隐藏且 owner 保持；再点开 `aiOpen=true` 浮层可见并触发新的 mock 模型调用（1→2 次）；关闭播放器后浮层未销毁（隐藏、owner=0），重新打开视频后自动打开并绑定新播放器 owner；`dist/ai.html`、`ai-5xkOZLx3.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.204），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
 - 产物：`release/O11A1 Setup 0.9.203.exe`（228,481,063 字节，SHA-256 `09AC2949DEB21555BC62FCBC10795478594279FC3701C32D05C313C9F3CDD81C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.203/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.203 验证：`sidebar` 4 项与 `chat` 6 项单测通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：启动清除旧缓存 / 历史，打开视频后台请求 1 次且历史 0 条 / 不建 `ai_sidebar`，首次开侧栏复用该次（仍 1 次），关闭重开变 2 次并刷新，侧栏开启切换视频变 3 次，再关闭重开变 4 次，历史与 `fish.agent.chats` 始终为空；`dist/ai.html`、`ai-5xkOZLx3.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.203），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
