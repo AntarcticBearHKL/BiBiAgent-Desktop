@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.203\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.204\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.204 AI 侧栏窗口改用原生侧边栏同款 owned 窗口模型，并恢复新播放器自动打开**：
+  - Electron AI 浮层通过 `player.ai.attach` 绑定到原生播放器进程：`window::set_ai_overlay` 在播放器线程用 `SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner)` 把浮层设为播放器的 owned 伴随窗口，完全照搬原生侧边栏 `create_sidebar(owner)` 的窗口关系；Windows 自动保证侧栏始终紧贴播放器上方、随播放器一起落到其他窗口后面、随播放器最小化 / 恢复，移除 Electron 侧 `moveTop` / `player.ai.front` / 焦点补偿逻辑，仅镜像播放器自身置顶状态。
+  - 窗口销毁保护：播放器关闭 / 销毁时 `detach_ai_overlay` 在 `WM_DESTROY` / `WM_NCDESTROY` 解除 owner 并隐藏（仅当 owner 仍是自己时），避免 Windows 随 owner 销毁 Electron 持久浮层；下次打开播放器复用同一 Electron 窗口并重新绑定新 owner。切换播放器时通过 owner 校验避免旧播放器抢回或隐藏浮层。
+  - 还原原生侧边栏开关逻辑：新播放器窗口 `Engine::new` 自动打开 AI 页签（`open_ai_sidebar`，工具栏同步亮起），之后完全由工具栏 AI 开关 / 浮层关闭按钮控制；在同一窗口切换视频（`replace`）保持当前开关状态，不再每次重新弹出或被忽略；关闭后再次打开继续走「不保留记录、每次重新生成」逻辑刷新分析。
+  - 验证：`native_player` 122 项测试通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：打开视频自动 `aiOpen=true`，`GetWindowLongPtr(overlay, GWLP_HWNDPARENT) == player hwnd` 且浮层 visible；工具栏点击关闭后 `aiOpen=false`、浮层隐藏、owner 保持；再次点击打开后 `aiOpen=true`、浮层可见且 mock 模型调用从 1 次变 2 次（重新生成）；关闭播放器后浮层窗口未被销毁（隐藏、owner=0），重新打开视频后自动打开并重新绑定新播放器 owner 可见。
 - **0.9.203 AI 记录改为临时不落盘，每次进入重新生成**：
   - 不再保存 AI 侧栏历史：移除 `sidebar-*` 对话写入（速览、工具调用、问答都不再写入 `chats`）；引擎启动时 `purge_legacy_sidebar_artifacts` 删除旧的 `sidebar-*` 历史记录、对应临时工作目录以及 `ai_sidebar/` 磁盘缓存目录。
   - 速览缓存改为仅当前进程内存：`sidebar_bundle_put/get` 不读写 `ai_sidebar/*.json`，重启即消失；`sidebar_forget_bundle` / RPC `ai.sidebar.forget` 可清除当前内存里的视频速览。

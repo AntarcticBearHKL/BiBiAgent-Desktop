@@ -786,18 +786,11 @@ impl Player {
         self.send(Command::CloseSidebar);
     }
 
-    /// Place the Electron AI overlay directly above this player window in the
-    /// same z-order band without activating either window.
-    pub fn place_ai_overlay(&self) {
-        self.send(Command::PlaceAiOverlay);
-    }
-
-    /// Bind (or clear, with `0`) the Electron AI overlay HWND so the native
-    /// player moves it in the same WM_MOVE / WM_SIZE as the native lanes.
+    /// Bind (or clear, with `0`) the Electron AI overlay HWND as an owned
+    /// companion window of this player, matching the native sidebar lane. The
+    /// player thread also moves and resizes it in the same WM_MOVE / WM_SIZE.
     pub fn set_ai_overlay(&self, hwnd: isize) {
-        if let Some(events) = self.shared.events.get() {
-            events.set_ai_overlay(hwnd);
-        }
+        self.send(Command::SetAiOverlay(hwnd));
     }
 
     /// Load a different video into this existing window. The window keeps its

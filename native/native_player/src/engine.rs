@@ -215,9 +215,9 @@ pub enum Command {
     /// Close the standalone AI lane (the Electron overlay asks for this when
     /// its own close button is used).
     CloseSidebar,
-    /// Put the attached Electron AI overlay directly above this player in the
-    /// z-order band without activating it.
-    PlaceAiOverlay,
+    /// Bind (or clear, with 0) the Electron AI overlay HWND as an owned
+    /// companion window of this player, like the native sidebar lane.
+    SetAiOverlay(isize),
     Close,
 }
 
@@ -1292,6 +1292,12 @@ impl Engine {
         let host = config.host.clone();
         let title = format!("O11A1 · {}", source.title);
         let external = host.is_some();
+        let auto_ai = !external
+            && config
+                .bvid
+                .as_deref()
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false);
         let is_live = config.is_live;
         if is_live {
             log::line("live mode: interpolation and enhancement disabled");
@@ -1816,6 +1822,13 @@ impl Engine {
             started_at: Instant::now(),
         };
         engine.sync_shared();
+        if auto_ai {
+            // A newly opened player window starts with the AI sidebar open,
+            // just like the player's native toolbar state. Replacing the video
+            // in an existing window keeps whatever state the toolbar switch
+            // was left in.
+            engine.open_ai_sidebar();
+        }
         engine.prewarm_sidebar_window();
         log::line(&format!(
             "player state applied path={} volume={} muted={} speed={:.2} aspect={} brightness={:.2} audio_only={} ontop={} danmaku={} qn={:?} codecid={:?} audio_index={:?}",
@@ -7682,8 +7695,8 @@ impl Engine {
                     self.set_sidebar(false, SidebarTab::Ai);
                 }
             }
-            Command::PlaceAiOverlay => {
-                window::raise_ai_overlay(self.hwnd, &self.events);
+            Command::SetAiOverlay(hwnd) => {
+                window::set_ai_overlay(self.hwnd, &self.events, hwnd);
             }
             Command::Close => self.quit = true,
         }
