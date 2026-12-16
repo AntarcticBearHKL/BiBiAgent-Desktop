@@ -13176,6 +13176,305 @@ fn append_sidebar_turn(
     saved
 }
 
+/// Render the auto-generated sidebar overview (verdict, summary, takeaways,
+/// jump points, tags) as the opening assistant message of the video's history
+/// conversation.
+fn sidebar_overview_text(bundle: &serde_json::Value) -> String {
+    let verdict = bundle
+        .get("verdict")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let summary = bundle
+        .get("summary")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let mut out = String::new();
+    if !verdict.is_empty() {
+        out.push_str(&format!("速览结论：{verdict}\n\n"));
+    }
+    if !summary.is_empty() {
+        out.push_str(summary);
+        out.push_str("\n\n");
+    }
+    let takeaways = string_items(bundle.get("takeaways"), 4, 80);
+    if !takeaways.is_empty() {
+        out.push_str("要点：\n");
+        for item in takeaways {
+            out.push_str(&format!("· {item}\n"));
+        }
+        out.push('\n');
+    }
+    if let Some(highlights) = bundle
+        .get("highlights")
+        .and_then(serde_json::Value::as_array)
+    {
+        let mut rows = Vec::new();
+        for item in highlights.iter().take(4) {
+            let start = sidebar_parse_time(item.get("start_s"))
+                .unwrap_or(0.0)
+                .max(0.0);
+            let title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("高能片段");
+            let reason = item
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let mut row = format!("· {} {title}", mmss(start as u64));
+            if !reason.is_empty() {
+                row.push_str(&format!("：{reason}"));
+            }
+            rows.push(row);
+        }
+        if !rows.is_empty() {
+            out.push_str("高能片段：\n");
+            for row in rows {
+                out.push_str(&row);
+                out.push('\n');
+            }
+            out.push('\n');
+        }
+    }
+    let tags = string_items(bundle.get("tags"), 8, 24);
+    if !tags.is_empty() {
+        out.push_str(&format!("标签：{}\n", tags.join(" · ")));
+    }
+    out.trim().to_string()
+}
+
+/// Insert or refresh the auto overview in a video's `生成-<视频名>` history
+/// conversation. Returns `None` when the persisted entry already carries the
+/// same overview and no new model usage arrived, so cached reads stay read-only.
+fn apply_sidebar_overview(
+    previous: Option<SavedChat>,
+    bundle: &serde_json::Value,
+    fallback_model: &str,
+    asked: Option<&Asked>,
+    elapsed_ms: u64,
+    at_ms: i64,
+) -> Option<SavedChat> {
+    let bvid = bundle
+        .get("bvid")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if bvid.is_empty() {
+        return None;
+    }
+    let overview = sidebar_overview_text(bundle);
+    if overview.is_empty() {
+        return None;
+    }
+    let step_text = clip(&overview, 12_000);
+    let previous_step = previous
+        .as_ref()
+        .and_then(|saved| {
+            saved
+                .agent
+                .steps
+                .iter()
+                .find(|step| step.id == "side-overview")
+        })
+        .cloned();
+    let overview_changed = previous_step
+        .as_ref()
+        .map(|step| step.thinking != step_text)
+        .unwrap_or(true);
+    let previous_overview_message = previous
+        .as_ref()
+        .and_then(|saved| saved.messages.get(1))
+        .filter(|message| {
+            message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+        });
+    let message_changed = previous_overview_message
+        .and_then(|message| message.get("content").and_then(serde_json::Value::as_str))
+        .map(|content| content != overview)
+        .unwrap_or(true);
+    if !overview_changed && !message_changed && asked.is_none() && previous.is_some() {
+        return None;
+    }
+
+    let bundle_title = bundle
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let up_name = bundle
+        .get("up_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let cover = bundle
+        .get("cover")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let duration_s = bundle
+        .get("duration_s")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let model = bundle
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback_model.trim());
+
+    let entry_id = format!("sidebar-{}", sidebar_safe_id(bvid));
+    let mut saved = previous.unwrap_or_else(|| {
+        let work_dir = std::env::temp_dir()
+            .join("o11a1-fish-chat")
+            .join(format!("chat-{entry_id}"));
+        let _ = std::fs::create_dir_all(&work_dir);
+        SavedChat {
+            id: entry_id.clone(),
+            title: sidebar_chat_title(bundle_title),
+            agent: AgentView::begin_chat(if model.is_empty() {
+                fallback_model
+            } else {
+                model
+            }),
+            work_dir: work_dir.to_string_lossy().to_string(),
+            session: opencode_session("sidebar"),
+            ..SavedChat::default()
+        }
+    });
+    saved.id = entry_id;
+    if !bundle_title.is_empty() {
+        saved.title = sidebar_chat_title(bundle_title);
+    } else if saved.title.trim().is_empty() {
+        saved.title = sidebar_chat_title(&saved.agent.title);
+    }
+    if saved.work_dir.trim().is_empty() {
+        let work_dir = std::env::temp_dir()
+            .join("o11a1-fish-chat")
+            .join(format!("chat-{}", saved.id));
+        let _ = std::fs::create_dir_all(&work_dir);
+        saved.work_dir = work_dir.to_string_lossy().to_string();
+    }
+    if saved.session.trim().is_empty() {
+        saved.session = opencode_session("sidebar");
+    }
+    let video_title = if bundle_title.is_empty() {
+        saved.agent.title.clone()
+    } else {
+        bundle_title.to_string()
+    };
+    let video_up = if up_name.is_empty() {
+        saved.agent.up_name.clone()
+    } else {
+        up_name.to_string()
+    };
+    let video_cover = if cover.is_empty() {
+        saved.agent.cover.clone()
+    } else {
+        cover.to_string()
+    };
+    {
+        let agent = &mut saved.agent;
+        if !model.is_empty() {
+            agent.model = model.to_string();
+        }
+        agent.set_video(bvid, &video_title, &video_up, &video_cover, duration_s);
+        if agent.system_prompt.trim().is_empty() {
+            agent.system_prompt = SIDEBAR_ASK_SYSTEM.to_string();
+        }
+        let previous_index = agent.steps.iter().position(|step| step.id == "side-overview");
+        let step_ms = if asked.is_some() {
+            elapsed_ms
+        } else {
+            previous_index.map(|index| agent.steps[index].ms).unwrap_or(0)
+        };
+        let step_tokens = if let Some(asked) = asked {
+            asked.tokens_in.saturating_add(asked.tokens_out)
+        } else {
+            previous_index
+                .map(|index| agent.steps[index].tokens)
+                .unwrap_or(0)
+        };
+        let step = AgentStepView {
+            id: "side-overview".to_string(),
+            at: at_ms,
+            kind: "assistant".to_string(),
+            title: "Agent".to_string(),
+            state: "ok".to_string(),
+            detail: clip(&collapse_ws(&overview), 180),
+            thinking: step_text,
+            tool: "assistant".to_string(),
+            ms: step_ms,
+            tokens: step_tokens,
+            ..AgentStepView::default()
+        };
+        match previous_index {
+            Some(index) => agent.steps[index] = step,
+            None => agent.steps.insert(0, step),
+        }
+        agent.state = "idle".to_string();
+        let turns = agent
+            .steps
+            .iter()
+            .filter(|step| step.kind == "user")
+            .count();
+        agent.note = if turns > 0 {
+            format!("AI 陪看 · 速览 + {turns} 轮问答")
+        } else {
+            "AI 陪看 · 速览".to_string()
+        };
+        if let Some(asked) = asked {
+            agent.tokens_in = agent.tokens_in.saturating_add(asked.tokens_in);
+            agent.tokens_out = agent.tokens_out.saturating_add(asked.tokens_out);
+            agent.tokens_cached = agent
+                .tokens_cached
+                .saturating_add(asked.tokens_cached.min(asked.tokens_in));
+            agent.cost_tokens = agent
+                .cost_tokens
+                .saturating_add(asked.tokens_in)
+                .saturating_add(asked.tokens_out);
+            agent.cost_cny += asked.cost_cny;
+            agent.model_ms = agent.model_ms.saturating_add(elapsed_ms);
+        }
+        agent.updated_at = now();
+    }
+
+    let has_system = saved
+        .messages
+        .first()
+        .and_then(|message| message.get("role"))
+        .and_then(serde_json::Value::as_str)
+        == Some("system");
+    if !has_system {
+        saved.messages.insert(
+            0,
+            serde_json::json!({ "role": "system", "content": SIDEBAR_ASK_SYSTEM }),
+        );
+    }
+    let overview_message = serde_json::json!({ "role": "assistant", "content": overview });
+    let overview_at_one = saved
+        .messages
+        .get(1)
+        .and_then(|message| message.get("role"))
+        .and_then(serde_json::Value::as_str)
+        == Some("assistant");
+    if overview_at_one {
+        saved.messages[1] = overview_message;
+    } else {
+        let at = 1.min(saved.messages.len());
+        saved.messages.insert(at, overview_message);
+    }
+    saved.tokens_in = saved.agent.tokens_in;
+    saved.tokens_out = saved.agent.tokens_out;
+    saved.tokens_cached = saved.agent.tokens_cached;
+    saved.cost_cny = saved.agent.cost_cny;
+    saved.model_ms = saved.agent.model_ms;
+    Some(saved)
+}
+
 fn sidebar_content_type(opened: &OpenedVideo) -> &'static str {
     let text = format!("{} {}", opened.tname, opened.title);
     if ["菜谱", "美食", "烹饪", "食谱"].iter().any(|key| text.contains(key)) {
@@ -13371,9 +13670,19 @@ impl FishEngine {
     }
 
     /// Cached right-strip bundle read by the AI sidebar when it opens. Never
-    /// calls the network or the model.
+    /// calls the network or the model. Also makes sure the video's
+    /// `生成-<视频名>` history entry exists, so opening a video with a cached
+    /// analysis still surfaces its overview in 历史记录.
     pub fn sidebar_cached_bundle(&self, bvid: &str) -> Option<serde_json::Value> {
-        self.sidebar_bundle_get(bvid)
+        let bundle = self.sidebar_bundle_get(bvid)?;
+        let model = bundle
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if let Err(error) = self.record_sidebar_overview(&bundle, model, None, 0) {
+            crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
+        }
+        Some(bundle)
     }
 
     fn sidebar_opened_get(&self, bvid: &str) -> Option<OpenedVideo> {
@@ -13541,6 +13850,13 @@ impl FishEngine {
         }
         if !force {
             if let Some(cached) = self.sidebar_bundle_get(bvid) {
+                let model = cached
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&config.model);
+                if let Err(error) = self.record_sidebar_overview(&cached, model, None, 0) {
+                    crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
+                }
                 return Ok(cached);
             }
         }
@@ -13551,6 +13867,7 @@ impl FishEngine {
         )
         .await;
         let user = sidebar_analyze_input(&opened, &peaks_text);
+        let started = Instant::now();
         let asked = self
             .ask(
                 &config,
@@ -13560,6 +13877,7 @@ impl FishEngine {
                 1_400,
             )
             .await?;
+        let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let bundle = sidebar_parse_bundle(
             &opened,
             &asked.content,
@@ -13568,6 +13886,11 @@ impl FishEngine {
             &config.model,
         );
         self.sidebar_bundle_put(bvid, &bundle);
+        if let Err(error) =
+            self.record_sidebar_overview(&bundle, &config.model, Some(&asked), elapsed_ms)
+        {
+            crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
+        }
         Ok(bundle)
     }
 
@@ -13602,6 +13925,13 @@ impl FishEngine {
             0.0
         };
         let bundle = self.sidebar_bundle_get(&opened.bvid);
+        if let Some(existing) = bundle.as_ref() {
+            if let Err(error) =
+                self.record_sidebar_overview(existing, &config.model, None, 0)
+            {
+                crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
+            }
+        }
         let taste = self.taste_get().unwrap_or_else(|_| serde_json::json!({}));
         let user = sidebar_ask_input(&opened, bundle.as_ref(), &taste, scope, position, question);
         let started = Instant::now();
@@ -13628,6 +13958,60 @@ impl FishEngine {
             "sources": sources,
             "model": config.model,
         }))
+    }
+
+    /// Save or refresh the auto-generated overview in the video's
+    /// `生成-<视频名>` history conversation. Returns whether the stored entry
+    /// changed; cached reads with an unchanged overview do not rewrite it.
+    fn record_sidebar_overview(
+        &self,
+        bundle: &serde_json::Value,
+        fallback_model: &str,
+        asked: Option<&Asked>,
+        elapsed_ms: u64,
+    ) -> Result<bool> {
+        let bvid = bundle
+            .get("bvid")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            return Ok(false);
+        }
+        let entry_id = format!("sidebar-{}", sidebar_safe_id(&bvid));
+        let existing = {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            db.query_row(
+                "SELECT data FROM chats WHERE id = ?1",
+                params![entry_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        };
+        let previous = existing.and_then(|data| serde_json::from_str::<SavedChat>(&data).ok());
+        let Some(saved) = apply_sidebar_overview(
+            previous,
+            bundle,
+            fallback_model,
+            asked,
+            elapsed_ms,
+            now_ms(),
+        ) else {
+            return Ok(false);
+        };
+        self.persist_sidebar_chat(&saved)?;
+        let is_current = self
+            .chat
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()))
+            .as_deref()
+            == Some(saved.id.as_str());
+        if is_current && !self.chat_busy.load(Ordering::SeqCst) {
+            self.install_saved_chat(saved)?;
+        }
+        Ok(true)
     }
 
     /// Save one sidebar Q&A turn into the video's `生成-<视频名>` history
@@ -19690,6 +20074,180 @@ mod tests {
         if !second.work_dir.trim().is_empty() {
             let _ = std::fs::remove_dir_all(&second.work_dir);
         }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_overview_creates_generated_video_history_chat() {
+        let path = temp_db("sidebar-overview");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bundle = serde_json::json!({
+            "bvid": "BV1SidebarOverview",
+            "title": "测试视频标题",
+            "up_name": "测试UP",
+            "cover": "",
+            "duration_s": 120,
+            "verdict": "值得看",
+            "summary": "测试摘要",
+            "takeaways": ["要点一", "要点二"],
+            "highlights": [
+                { "start_s": 35, "title": "关键论证", "reason": "信息量高" }
+            ],
+            "tags": ["标签一", "标签二"],
+            "model": "test-model"
+        });
+        let asked = Asked {
+            content: "{}".to_string(),
+            reasoning: String::new(),
+            tokens_in: 300,
+            tokens_out: 80,
+            tokens_cached: 100,
+            cost_cny: 0.002,
+            response: String::new(),
+        };
+        let saved = apply_sidebar_overview(
+            None,
+            &bundle,
+            "fallback-model",
+            Some(&asked),
+            1_500,
+            1_000,
+        )
+        .expect("overview entry");
+        assert_eq!(saved.id, "sidebar-BV1SidebarOverview");
+        assert_eq!(saved.title, "生成-测试视频标题");
+        assert_eq!(saved.agent.steps.len(), 1);
+        let step = &saved.agent.steps[0];
+        assert_eq!(step.id, "side-overview");
+        assert_eq!(step.kind, "assistant");
+        assert!(step.thinking.contains("速览结论：值得看"));
+        assert!(step.thinking.contains("测试摘要"));
+        assert!(step.thinking.contains("· 要点一"));
+        assert!(step.thinking.contains("0:35 关键论证：信息量高"));
+        assert!(step.thinking.contains("标签：标签一 · 标签二"));
+        assert_eq!(saved.agent.tokens_in, 300);
+        assert_eq!(saved.agent.tokens_out, 80);
+        assert_eq!(saved.messages.len(), 2);
+        assert_eq!(saved.messages[0]["role"].as_str(), Some("system"));
+        assert_eq!(saved.messages[1]["role"].as_str(), Some("assistant"));
+        assert_eq!(saved.messages[1]["content"].as_str(), Some(step.thinking.as_str()));
+
+        engine.persist_sidebar_chat(&saved).expect("persist overview");
+        // Reading the cached bundle again must not rewrite an unchanged entry.
+        assert!(!engine
+            .record_sidebar_overview(&bundle, "test-model", None, 0)
+            .expect("cached overview idempotent"));
+        let list = engine.chat_list().expect("list chats");
+        let items = list["items"].as_array().expect("items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["title"].as_str(), Some("生成-测试视频标题"));
+        assert_eq!(items[0]["message_count"].as_i64(), Some(2));
+        assert_eq!(items[0]["tokens_in"].as_i64(), Some(300));
+        assert_eq!(items[0]["model_ms"].as_u64(), Some(1_500));
+
+        let opened = OpenedVideo {
+            bvid: "BV1SidebarOverview".to_string(),
+            title: "测试视频标题".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            ..OpenedVideo::default()
+        };
+        let with_turn = append_sidebar_turn(
+            Some(saved),
+            &opened,
+            "test-model",
+            "这个视频讲什么？",
+            "第一轮回答",
+            &["当前片段".to_string()],
+            &asked,
+            900,
+            2_000,
+        );
+        assert_eq!(with_turn.agent.steps.len(), 3);
+        assert_eq!(with_turn.agent.steps[0].id, "side-overview");
+        assert_eq!(with_turn.agent.steps[1].kind, "user");
+        assert_eq!(with_turn.agent.steps[2].kind, "assistant");
+        assert_eq!(with_turn.messages.len(), 4);
+        assert_eq!(with_turn.messages[1]["role"].as_str(), Some("assistant"));
+        assert_eq!(with_turn.messages[2]["role"].as_str(), Some("user"));
+        assert_eq!(with_turn.agent.tokens_in, 600);
+        assert_eq!(with_turn.agent.tokens_out, 160);
+        engine.persist_sidebar_chat(&with_turn).expect("persist turn");
+        engine
+            .select_chat("sidebar-BV1SidebarOverview")
+            .expect("select history entry");
+        let agent = engine
+            .agent
+            .lock()
+            .expect("agent lock")
+            .as_ref()
+            .cloned()
+            .expect("agent");
+        assert_eq!(agent.steps.len(), 3);
+        assert_eq!(agent.steps[0].id, "side-overview");
+        assert!(agent.steps[0].thinking.contains("测试摘要"));
+        assert_eq!(agent.steps[1].thinking, "这个视频讲什么？");
+        if !with_turn.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&with_turn.work_dir);
+        }
+
+        // A cached bundle read also backfills the overview entry for videos
+        // that were analyzed before history persistence existed.
+        let cached_bundle = serde_json::json!({
+            "bvid": "BV1SidebarCachedOverview",
+            "title": "缓存视频",
+            "verdict": "可以看",
+            "summary": "缓存摘要",
+            "model": "test-model"
+        });
+        engine.sidebar_bundle_put("BV1SidebarCachedOverview", &cached_bundle);
+        let cached = engine
+            .sidebar_cached_bundle("BV1SidebarCachedOverview")
+            .expect("cached bundle");
+        assert_eq!(cached["title"].as_str(), Some("缓存视频"));
+        let list = engine.chat_list().expect("list chats after cache read");
+        let cached_item = list["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["id"].as_str() == Some("sidebar-BV1SidebarCachedOverview"))
+            .cloned()
+            .expect("cached video history entry");
+        assert_eq!(cached_item["title"].as_str(), Some("生成-缓存视频"));
+        assert_eq!(cached_item["message_count"].as_i64(), Some(2));
+        engine
+            .select_chat("sidebar-BV1SidebarCachedOverview")
+            .expect("select cached entry");
+        let agent = engine
+            .agent
+            .lock()
+            .expect("agent lock")
+            .as_ref()
+            .cloned()
+            .expect("agent");
+        assert_eq!(agent.steps.len(), 1);
+        assert!(agent.steps[0].thinking.contains("缓存摘要"));
+        drop(agent);
+        let cached_dir = serde_json::from_str::<SavedChat>(
+            &engine
+                .db
+                .lock()
+                .expect("db lock")
+                .query_row(
+                    "SELECT data FROM chats WHERE id = 'sidebar-BV1SidebarCachedOverview'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .expect("cached chat data"),
+        )
+        .expect("parse cached chat")
+        .work_dir;
+        if !cached_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&cached_dir);
+        }
+        let _ = std::fs::remove_file(engine.sidebar_cache_path("BV1SidebarCachedOverview"));
         drop(engine);
         cleanup(&path);
     }
