@@ -269,7 +269,7 @@ export default function AiSidebar() {
       .catch(() => {
         /* keep the default light theme */
       });
-    const off = window.o11a1?.settingsChanged?.((value: any) => applyTheme(value));
+    const off = window.bibiagent?.settingsChanged?.((value: any) => applyTheme(value));
     return () => {
       alive = false;
       if (typeof off === 'function') off();
@@ -292,11 +292,11 @@ export default function AiSidebar() {
         return value;
       });
     };
-    window.o11a1.ai
+    window.bibiagent.ai
       .context()
       .then(apply)
       .catch(() => {});
-    const off = window.o11a1.ai.onContext(apply);
+    const off = window.bibiagent.ai.onContext(apply);
     return () => {
       alive = false;
       if (typeof off === 'function') off();
@@ -644,7 +644,7 @@ export default function AiSidebar() {
     if (switching) return;
     setSwitching(true);
     try {
-      const res = await window.o11a1.ai.openVideo({
+      const res = await window.bibiagent.ai.openVideo({
         bvid: item.bvid,
         cid: Number(item.cid) || 0,
         title: item.title || '',
@@ -682,7 +682,7 @@ export default function AiSidebar() {
             type="button"
             className="ai-icon-btn"
             title="在主窗口打开 Agent"
-            onClick={() => void window.o11a1.app.navigateMain('fish')}
+            onClick={() => void window.bibiagent.app.navigateMain('fish')}
           >
             <OpenIcon />
           </button>
@@ -690,7 +690,7 @@ export default function AiSidebar() {
             type="button"
             className="ai-icon-btn"
             title="关闭 AI 陪看"
-            onClick={() => void window.o11a1.ai.close()}
+            onClick={() => void window.bibiagent.ai.close()}
           >
             <CloseIcon />
           </button>
@@ -911,8 +911,8 @@ export default function AiSidebar() {
                       type="button"
                       className="ai-task-action primary"
                       onClick={() => {
-                        if (posterTask.jobId) void window.o11a1.ai.openPoster(posterTask.jobId);
-                        else void window.o11a1.app.navigateMain('fish');
+                        if (posterTask.jobId) void window.bibiagent.ai.openPoster(posterTask.jobId);
+                        else void window.bibiagent.app.navigateMain('fish');
                       }}
                     >
                       打开画报

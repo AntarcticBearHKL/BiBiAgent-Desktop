@@ -48,7 +48,7 @@ export default function SettingsPage() {
   const [appVersion, setAppVersion] = useState('0.2.1');
 
   useEffect(() => {
-    window.o11a1.info().then((info: any) => setAppVersion(info.version || '0.2.1')).catch(() => {});
+    window.bibiagent.info().then((info: any) => setAppVersion(info.version || '0.1.0')).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -59,8 +59,8 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const onRefresh = () => reloadSettings();
-    window.addEventListener('o11a1:refresh', onRefresh);
-    return () => window.removeEventListener('o11a1:refresh', onRefresh);
+    window.addEventListener('bibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
   }, [reloadSettings]);
 
   useEffect(() => {
@@ -103,7 +103,7 @@ export default function SettingsPage() {
   const checkUpdate = async () => {
     setUpdateState('检查中…');
     try {
-      const result = await window.o11a1.update.check();
+      const result = await window.bibiagent.update.check();
       if (result?.download?.status === 'ready') {
         setUpdateReady(result.download);
         setUpdateState(`发现 ${result?.update?.version || result?.latest || ''} · 安装包已就绪`);
@@ -119,13 +119,13 @@ export default function SettingsPage() {
 
   useEffect(() => {
     void checkUpdate();
-    const offProgress = window.o11a1.update.onProgress?.((state: any) => {
+    const offProgress = window.bibiagent.update.onProgress?.((state: any) => {
       if (state?.status === 'ready') {
         setUpdateReady(state);
         setUpdateState(`发现 ${state.version} · 安装包已就绪`);
       }
     });
-    const offReady = window.o11a1.update.onReady?.((state: any) => {
+    const offReady = window.bibiagent.update.onReady?.((state: any) => {
       setUpdateReady(state);
       setUpdateState(`发现 ${state.version} · 安装包已就绪`);
     });
@@ -327,23 +327,23 @@ export default function SettingsPage() {
               </SettingsRow>
               <SettingsRow name="检查更新" desc={updateState || 'GitHub Release'}>
                 {updateReady ? (
-                  <button className="btn sm primary" onClick={() => window.o11a1.update.install()}>重启安装</button>
+                  <button className="btn sm primary" onClick={() => window.bibiagent.update.install()}>重启安装</button>
                 ) : (
                   <button className="btn sm" onClick={checkUpdate}>检查更新</button>
                 )}
               </SettingsRow>
               <SettingsRow name="Agent 工作区" desc={settings.workspace_dir ? `Agent 唯一可读写目录：${settings.workspace_dir}` : '安装时选择；空值使用文档目录'}>
-                <button className="btn sm" onClick={() => settings.workspace_dir && window.o11a1.shell.openPath(settings.workspace_dir)}>打开</button>
+                <button className="btn sm" onClick={() => settings.workspace_dir && window.bibiagent.shell.openPath(settings.workspace_dir)}>打开</button>
                 <button className="btn sm" onClick={async () => {
-                  const dir = await window.o11a1.dialog.pickFolder('选择 Agent 工作区');
+                  const dir = await window.bibiagent.dialog.pickFolder('选择 Agent 工作区');
                   if (dir) saveSettings({ workspace_dir: dir });
                 }}>更换</button>
               </SettingsRow>
               <SettingsRow name="数据目录" desc="设置、账号、缓存与下载">
-                <button className="btn sm" onClick={() => window.o11a1.info().then((info: any) => window.o11a1.shell.openPath(info.dataRoot))}>打开</button>
+                <button className="btn sm" onClick={() => window.bibiagent.info().then((info: any) => window.bibiagent.shell.openPath(info.dataRoot))}>打开</button>
               </SettingsRow>
               <SettingsRow name="版本" desc="Electron + Rust sidecar">
-                <span style={{ color: 'var(--text-faint)', fontSize: 12 }}>O11A1 {appVersion}</span>
+                <span style={{ color: 'var(--text-faint)', fontSize: 12 }}>哔哔姬 {appVersion}</span>
               </SettingsRow>
             </div>
           ) : null}

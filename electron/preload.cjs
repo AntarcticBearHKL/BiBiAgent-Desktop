@@ -8,7 +8,7 @@ function on(channel, callback) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-contextBridge.exposeInMainWorld('o11a1', {
+contextBridge.exposeInMainWorld('bibiagent', {
   call: (method, params) => ipcRenderer.invoke('engine:call', method, params),
   engineStatus: () => ipcRenderer.invoke('engine:status'),
   info: () => ipcRenderer.invoke('app:info'),

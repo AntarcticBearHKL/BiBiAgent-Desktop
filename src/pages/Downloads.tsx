@@ -18,7 +18,7 @@ export default function Downloads() {
       for (const task of next) {
         if (previous.current[task.id] && previous.current[task.id] !== 'done' && task.status === 'done') {
           toast(`下载完成：${task.title}`);
-          window.o11a1.tray?.balloon('O11A1 下载完成', task.title);
+          window.bibiagent.tray?.balloon('哔哔姬 下载完成', task.title);
         }
         previous.current[task.id] = task.status;
       }
@@ -79,7 +79,7 @@ export default function Downloads() {
                 <button className="btn sm" onClick={() => cancel(task)}>取消</button>
               ) : null}
               {task.status === 'done' ? (
-                <button className="btn sm" onClick={() => window.o11a1.shell.openPath(task.path)}><IconDownload size={13} /> 打开</button>
+                <button className="btn sm" onClick={() => window.bibiagent.shell.openPath(task.path)}><IconDownload size={13} /> 打开</button>
               ) : null}
               <button className="btn sm ghost" onClick={() => remove(task)}><IconTrash size={13} /></button>
             </div>

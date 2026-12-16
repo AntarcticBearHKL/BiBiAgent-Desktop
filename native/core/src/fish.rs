@@ -172,7 +172,7 @@ fn opencode_session(prefix: &str) -> String {
         .unwrap_or_default()
         .as_millis();
     format!(
-        "o11a1-{prefix}-{stamp}-{}",
+        "bibiagent-{prefix}-{stamp}-{}",
         SEQ.fetch_add(1, Ordering::Relaxed)
     )
 }
@@ -894,11 +894,11 @@ pub struct ActiveRunSummary {
 
 /// Aggregate view of the last `days` days (`0` = everything).
 ///
-/// The Slint app reads [`FishEngine::dashboard`] instead; `o11a1-core` exposes
+/// The Slint app reads [`FishEngine::dashboard`] instead; `bibiagent-core` exposes
 /// this flat window so a native page can show one range without the 3-window
 /// board.
 #[derive(Clone, Debug, Serialize)]
-#[allow(dead_code)] // used by `o11a1-core`; the legacy app uses `dashboard`
+#[allow(dead_code)] // used by `bibiagent-core`; the legacy app uses `dashboard`
 pub struct FishStats {
     pub watched: u32,
     pub recommend: u32,
@@ -1026,7 +1026,7 @@ impl EngineConfig {
         let model = settings::normalise_fish_model(&settings.fish_model);
         let key = settings.deepseek_key.trim().to_string();
         // Internal QA/proxy override; normal builds talk to OpenCode Go.
-        let endpoint = std::env::var("O11A1_MODEL_ENDPOINT")
+        let endpoint = std::env::var("BIBIAGENT_MODEL_ENDPOINT")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -1097,7 +1097,7 @@ fn watch_config_from_settings(
             model: model.to_string(),
             endpoint: endpoint.to_string(),
         },
-        work_dir: std::env::temp_dir().join("o11a1-fishwatch"),
+        work_dir: std::env::temp_dir().join("bibiagent-fishwatch"),
         ffmpeg: {
             let candidate = crate::paths::ffmpeg_dir().join(if cfg!(windows) {
                 "ffmpeg.exe"
@@ -2962,7 +2962,7 @@ impl FishEngine {
                 .unwrap_or_default()
                 .as_millis();
             let work_dir = std::env::temp_dir()
-                .join("o11a1-fish-chat")
+                .join("bibiagent-fish-chat")
                 .join(format!("chat-{stamp}"));
             if let Err(error) = std::fs::create_dir_all(&work_dir) {
                 self.chat_busy.store(false, Ordering::SeqCst);
@@ -4679,7 +4679,7 @@ impl FishEngine {
         self.active_trace_user_prompt(&user);
         self.publish();
 
-        let work_dir = std::env::temp_dir().join("o11a1-fish-active");
+        let work_dir = std::env::temp_dir().join("bibiagent-fish-active");
         let _ = std::fs::remove_dir_all(&work_dir);
         if let Err(error) = std::fs::create_dir_all(&work_dir) {
             let reason = format!("创建 Agent 工作目录失败：{error}");
@@ -6500,7 +6500,7 @@ impl FishEngine {
             .unwrap_or_default()
             .as_millis();
         let work_dir = std::env::temp_dir()
-            .join("o11a1-fish-agent")
+            .join("bibiagent-fish-agent")
             .join(format!("run-{stamp}"));
         std::fs::create_dir_all(&work_dir)
             .with_context(|| format!("创建 Agent 工作目录失败：{}", work_dir.display()))?;
@@ -11113,7 +11113,7 @@ impl FishEngine {
         } else {
             clip(input.comment.trim(), 600)
         };
-        let system = "你是 O11A1 的知识库整理器。用户刚读完一份赛博画报并做了评价。\
+        let system = "你是哔哔姬的知识库整理器。用户刚读完一份赛博画报并做了评价。\
 你要把评价和画报内容分别提炼成两个知识库的可复用事实，不要写读后感、摘要或报表。\
 知识库一：用户 Profile 知识库（profile），只写用户本人的长期偏好、口味、喜欢/不喜欢、评分理由和对之后推荐有用的注意事项。\
 知识库二：视频知识库（video），只写从画报正文里得到的可复用事实、概念、步骤、数字、结论和风险，不写用户偏好。\
@@ -12136,7 +12136,7 @@ impl FishEngine {
         }
         let (user, videos_analyzed, opened_analyzed) = rec_taste_input(&groups);
 
-        let system = "你是 O11A1 的首页视频流点击观察分析器。输入包含用户首页视频流最近保留的全部批次（每批列出全部视频并标记打开状态）以及所有已打开观看视频的汇总；请完整覆盖全部批次，\
+        let system = "你是哔哔姬的首页视频流点击观察分析器。输入包含用户首页视频流最近保留的全部批次（每批列出全部视频并标记打开状态）以及所有已打开观看视频的汇总；请完整覆盖全部批次，\
 以及其中哪些视频被点开、观看了多久，给出暂时的、可继续验证的偏好假设，供之后推荐做小范围测试参考。\n\
 这是少量点击行为的观察，不是对用户长期偏好的定论。\n\
 规则：\n\
@@ -12541,7 +12541,7 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
     marks
 }
 
-const SIDEBAR_BUNDLE_SYSTEM: &str = r#"你是 O11A1 的“AI 陪看”助手。用户正在看一个视频，你要根据提供的视频信息、官方字幕节选和弹幕高能片段，给出一眼能看懂的速览。只输出一个 JSON 对象，不要 Markdown，不要代码块。
+const SIDEBAR_BUNDLE_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手。用户正在看一个视频，你要根据提供的视频信息、官方字幕节选和弹幕高能片段，给出一眼能看懂的速览。只输出一个 JSON 对象，不要 Markdown，不要代码块。
 JSON 格式：
 {"verdict":"值得看|可以看|不值得","summary":"2–3 句总体判断，说清讲了什么、值不值得继续看，80–160 字","takeaways":["2–4 条关键信息，每条 12–36 字"],"highlights":[{"start_s":秒数,"title":"高能点标题，8–18 字","reason":"为什么值得看，12–30 字"}],"tags":["5–8 个短标签，每个 2–8 字"]}
 规则：
@@ -12550,7 +12550,7 @@ JSON 格式：
 - 用语自然、有判断，不要绝对化；不要写“用户绝对/从不”之类偏好结论。
 - tags 用短名词，不要带 #。"#;
 
-const SIDEBAR_ASK_SYSTEM: &str = r#"你是 O11A1 的“AI 陪看”助手，正在陪用户看当前视频。根据提供的视频信息、已有速览、字幕和口味记忆回答用户的问题。只使用材料里的事实，信息不足时直接说明，不要编造画面或情节。
+const SIDEBAR_ASK_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手，正在陪用户看当前视频。根据提供的视频信息、已有速览、字幕和口味记忆回答用户的问题。只使用材料里的事实，信息不足时直接说明，不要编造画面或情节。
 回答简洁、具体、口语化，2–4 句为宜。只输出一个 JSON 对象，不要 Markdown，不要代码块：
 {"answer":"回答正文","sources":["依据1","依据2"]}
 sources 最多 3 条，写清依据来自哪里（例如「字幕 12:20–12:58」「视频简介」「视频速览」「口味记忆」）；没有可靠依据时返回空数组。"#;
@@ -15186,7 +15186,7 @@ fn fallback_verdict() -> ParsedVerdict {
     }
 }
 
-const ACTIVE_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent。\
+const ACTIVE_SYSTEM_PROMPT: &str = "你是哔哔姬的主动看片 Agent。\
 你的任务不是复述视频简介，而是判断这个视频对当前用户是否值得花时间，并指出真正值得看的重点。\
 只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
 只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
@@ -15279,7 +15279,7 @@ fn active_prompt(opened: &OpenedVideo, taste: &str, peaks: &str) -> (String, Str
     (ACTIVE_SYSTEM_PROMPT.to_string(), user)
 }
 
-const RANKING_SYSTEM_PROMPT: &str = "你是 O11A1 的热门视频分析 Agent。\
+const RANKING_SYSTEM_PROMPT: &str = "你是哔哔姬的热门视频分析 Agent。\
 用户要的不是“替我看”，而是“这个视频哪里好看、为什么能上榜”。\
 只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
 不要复述简介；必须给出具体的时间点或内容点。\
@@ -15307,7 +15307,7 @@ fn ranking_prompt(
     (RANKING_SYSTEM_PROMPT.to_string(), user)
 }
 
-const ACTIVE_AGENT_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent，只分析用户给的一个 BV。\
+const ACTIVE_AGENT_SYSTEM_PROMPT: &str = "你是哔哔姬的主动看片 Agent，只分析用户给的一个 BV。\
 你有工具，自己决定先看什么、看多少：open_video 读视频信息和字幕概览，subtitles/danmaku 按时间窗读字幕和弹幕，comments 读评论，video_peaks 找弹幕高能段，search_in_video 在字幕/弹幕/评论里搜关键词，watch_clip 是独立工具：直接传任意 bvid 抽帧看纯画面段落，不需要也不依赖当前打开/播放的视频。\
 先用 open_video 打开视频，再根据材料决定下一步；不要假设一定有字幕或弹幕。\
 材料足够时，按讲解逻辑单元分段，每段给时间范围、核心内容、0-10 分和理由；时间段可以不连续，跳过寒暄、广告、重复和空镜。尽量覆盖整支视频。\
@@ -15316,7 +15316,7 @@ const ACTIVE_AGENT_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent，�
 证据收集完成后，必须调用 submit_report 提交最终 JSON；不要用普通文本结束。\
 只依据工具返回的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。";
 
-const FAST_VIDEO_SYSTEM_PROMPT: &str = "你是 O11A1 的快速看片 Agent。\
+const FAST_VIDEO_SYSTEM_PROMPT: &str = "你是哔哔姬的快速看片 Agent。\
 用户给出一个 BV 号，你只根据这一次给出的字幕、评论和弹幕材料，一次回答给出时间推荐列表。\
 不要调用工具，不要假设材料里没有的内容。\
 不要给整支视频一个总分；用知识性、乐趣、信息密度、实用性、可信度五个维度分别打 0-10 分，再给 verdict。\
@@ -16389,7 +16389,7 @@ mod tests {
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
         let dir =
-            std::env::temp_dir().join(format!("o11a1-fish-{tag}-{}-{nanos}", std::process::id()));
+            std::env::temp_dir().join(format!("bibiagent-fish-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join(DB_FILE)
     }
@@ -19400,7 +19400,7 @@ mod tests {
         assert!(engine.sidebar_cached_bundle("BV1SidebarEphemeral").is_none());
 
         // Legacy sidebar history rows, work dirs and ai_sidebar files are purged on open.
-        let legacy_dir = std::env::temp_dir().join("o11a1-fish-chat-test-sidebar-legacy");
+        let legacy_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-sidebar-legacy");
         let _ = std::fs::create_dir_all(&legacy_dir);
         let legacy = SavedChat {
             id: "sidebar-BV1Legacy".to_string(),

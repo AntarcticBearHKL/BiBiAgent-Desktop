@@ -1,8 +1,8 @@
 # native_player
 
-A standalone, Slint-free native video player window for O11A1: Win32 +
+A standalone, Slint-free native video player window for BiBiAgent: Win32 +
 DirectComposition + D3D11 + Direct2D/DirectWrite, with ffmpeg for decode and
-WinMM `waveOut` for audio. The window is frameless and wears the old O11A1
+WinMM `waveOut` for audio. The window is frameless and wears the old BiBiAgent
 player chrome: a custom 44px top strip, a floating 300px right sidebar
 (信息/选集/评论/性能/设置), a compact centered toolbar, and the 弹幕 settings
 popover, all drawn in the D2D overlay over the full-bleed video.
@@ -15,7 +15,7 @@ UI embeds; `src/main.rs` is a small CLI/env runner for the standalone
 
 ```powershell
 $env:PATH = "C:\Users\antar\.cargo\bin;$env:PATH"
-$env:CARGO_TARGET_DIR = "C:\Users\antar\AppData\Local\Temp\opencode\o11a1-player-target"
+$env:CARGO_TARGET_DIR = "C:\Users\antar\AppData\Local\Temp\opencode\bibiagent-player-target"
 cargo build --release -p native_player
 cargo test -p native_player
 
@@ -59,7 +59,7 @@ player.set_aspect(AspectMode::Fill);
 player.toggle_always_on_top();
 player.set_brightness(1.2);
 player.toggle_audio_only();
-player.screenshot();          // <root>/screenshots/O11A1_<timestamp>.png
+player.screenshot();          // <root>/screenshots/BiBiAgent_<timestamp>.png
 player.seek(30_000);
 player.set_volume(80);
 player.pause();
@@ -119,7 +119,7 @@ controls: `set_danmaku_visible(bool)`, `toggle_danmaku()`, `danmaku_visible()`,
 | Ctrl+M / Alt+M | 迷你窗 开 / 关 |
 | D | 弹幕 开 / 关 |
 | F / F11 | 全屏 |
-| S | 截图到 `<paths::root()>/screenshots/O11A1_<YYYYMMDD_HHMMSS>.png` |
+| S | 截图到 `<paths::root()>/screenshots/BiBiAgent_<YYYYMMDD_HHMMSS>.png` |
 | A | 比例：适应 / 填充 / 拉伸 |
 | T | 置顶 开 / 关（迷你窗内始终保持置顶） |
 | - / = (or Shift+↓/↑) | 亮度 −/+ 10%（范围 40–200%） |
@@ -290,7 +290,7 @@ play/pause and a double-click restores the normal window.
   audio-master clock as the picture. Pause stops drawing/motion; resume continues
   from the same position. Seek clears active comments and re-seeds from the
   target (no old comment is replayed); end clears the layer.
-* Settings come from `o11a1::settings::load()` at start: `danmaku_opacity`
+* Settings come from `bibiagent::settings::load()` at start: `danmaku_opacity`
   (0–100), `danmaku_font` (0/1/2 → 0.85/1.0/1.2), `danmaku_speed`
   (50–200, 100 = 8 s crossing), `danmaku_area` (25/50/75/100 % of the video
   band), `block_scroll`/`block_top`/`block_bottom`, `blocked_senders`,
@@ -327,7 +327,7 @@ expiry test), `fault` (QA-injected error card for the retry UI), `retry` and
 `BILI_PLAYER_SECONDS` auto-exits. The QA `shot` action keeps its legacy output
 path: `BILI_PLAYER_SHOT`, or `%TEMP%\opencode\native_player_qa.png`. The `S` key
 (and `Player::screenshot()`) writes the timestamped
-`<o11a1::paths::root()>/screenshots/O11A1_<YYYYMMDD_HHMMSS>.png` instead.
+`<bibiagent::paths::root()>/screenshots/BiBiAgent_<YYYYMMDD_HHMMSS>.png` instead.
 
 Danmaku verification used the default upload plus a dense comment track:
 
@@ -420,9 +420,9 @@ path and the 弹幕 cadence are intact. `cargo test -p native_player` is 19 test
 With 置顶 on before mini, restore logged
 `mini=1 ... topmost=1` → `mini=0 ... topmost=1`; with the default it logged
 `topmost=0`. The real `S` key wrote
-`...\release\screenshots\O11A1_20261110_121412.png` (1296×759, mean RGB
+`...\release\screenshots\BiBiAgent_20261110_121412.png` (1296×759, mean RGB
 ~81/80/88, so not black; the executable folder is `paths::root()` for this
-build because its name is `o11a1-player-target`, not a component named
+build because its name is `bibiagent-player-target`, not a component named
 `target`) without pausing; the next log entries continued at 30 fps. A
 synchronous PNG encode can briefly cost frames in that one-second window, but
 the playback clock and audio never pause.
@@ -480,14 +480,14 @@ can keep it visible in a screenshot.
 ## P0 player-gap verification (2026-11-10)
 
 Commands used the shared target
-`C:\Users\antar\AppData\Local\Temp\opencode\o11a1-parallel-player-target` and
-`O11A1_HOME=C:\Users\antar\AppData\Local\Temp\opencode\player-qa-home`
+`C:\Users\antar\AppData\Local\Temp\opencode\bibiagent-parallel-player-target` and
+`BIBIAGENT_HOME=C:\Users\antar\AppData\Local\Temp\opencode\player-qa-home`
 (a copy of the saved account plus `theme=1`), so the screenshots are the light
 sidebar. The QA executable is passed explicitly because `qa.ps1`'s default
 `-Exe` points at the older target.
 
 ```powershell
-$exe = "$env:TEMP\o11a1-parallel-player-target\release\native_player.exe"
+$exe = "$env:TEMP\bibiagent-parallel-player-target\release\native_player.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File native_player\qa.ps1 -Exe $exe `
   -Qa "settings,quality,stats" -Seconds 22 `
   -OutPng "$env:TEMP\player_light_quality.png" -LogPath "$env:TEMP\player_light_quality.log"
@@ -597,7 +597,7 @@ click test and the Direct2D menu cannot disagree.
 ### Persistence
 
 `native_player/src/state.rs` writes `player_state.json` under
-`o11a1::paths::root()`: `volume`, `muted`, `speed`, `aspect`, `brightness`,
+`bibiagent::paths::root()`: `volume`, `muted`, `speed`, `aspect`, `brightness`,
 `audio_only`, `topmost`, `danmaku_visible`, `quality_qn`,
 `quality_codecid` and `audio_index`. 单曲循环 is intentionally absent (it stays
 in `settings.json`). The file is loaded before the first `source::resolve`; a
@@ -621,10 +621,10 @@ open`, `danmaku long-press fired`, `danmaku action kind=…`, `danmaku block
 mid_hash=`, `danmaku copy content`, `danmaku history applied`, …).
 
 Verified on `BV1mv4Y6rESW` (3207 live comments) with
-`O11A1_HOME` pointing at fresh copies of the saved account:
+`BIBIAGENT_HOME` pointing at fresh copies of the saved account:
 
 ```powershell
-$exe = "$env:TEMP\o11a1-parallel-player2-target\release\native_player.exe"
+$exe = "$env:TEMP\bibiagent-parallel-player2-target\release\native_player.exe"
 powershell -NoProfile -ExecutionPolicy Bypass -File native_player\qa.ps1 -Exe $exe `
   -Bvid BV1mv4Y6rESW -Qa "danmaku,dm_menu" -Seconds 16 `
   -OutPng "$env:TEMP\player2_light_menu.png"
@@ -658,7 +658,7 @@ quality-low switch persisted `qn=16 codecid=7 audio_index=0` and reopened on it.
 ## Honest caveats
 
 * **No Slint types are referenced anywhere in `native_player/`.** It depends on
-  `o11a1-core` for `bilibili`/`accounts`/`paths`/settings, and that crate is now
+  `bibiagent-core` for `bilibili`/`accounts`/`paths`/settings, and that crate is now
   Slint-free, so no Slint runtime is linked into the native player.
 * Anime4K is the shipped 1:1 tier (`Clamp_Highlights` + `Restore_CNN_S`) and not
   the `_M` variant; the x2 upscale stage does not run at the video layer's 1:1
@@ -668,7 +668,7 @@ quality-low switch persisted `qn=16 codecid=7 audio_index=0` and reopened on it.
 * Mini mode is frameless too: the window is exactly 480×270; its top 26 px is
   the drag handle. Entering mini from fullscreen leaves fullscreen and restores
   to the normal window, not back to fullscreen.
-* The 信息 description is `暂无简介`: `o11a1::bilibili::VideoDetail` exposes the
+* The 信息 description is `暂无简介`: `bibiagent::bilibili::VideoDetail` exposes the
   cover/title/owner/views/date/pages but not the video description. The player
   cannot add that field without changing core's public model.
 * 选集 page switching itself is still same-decoded-size only; a page whose
@@ -717,9 +717,9 @@ quality-low switch persisted `qn=16 codecid=7 audio_index=0` and reopened on it.
   no silent audio track substitute.
 * A direct URL with a container ffprobe cannot read has no duration until ffmpeg
   exposes it; seeks are then clamped only by the target itself.
-* Screenshot paths follow `o11a1::paths::root()` exactly. When the executable
+* Screenshot paths follow `bibiagent::paths::root()` exactly. When the executable
   lives beside the workspace but its folder is not literally named `target`
-  (for example this QA target is `o11a1-player-target`), `root()` resolves to the
+  (for example this QA target is `bibiagent-player-target`), `root()` resolves to the
   executable folder, so `S` writes under
   `<exe folder>\screenshots\` rather than the repository root.
 * `S` uses the existing GDI `BitBlt` capture of the window rect (PrintWindow has
@@ -766,7 +766,7 @@ quality-low switch persisted `qn=16 codecid=7 audio_index=0` and reopened on it.
   the right edge.
 * `player_state.json` is per-home: a packaged player keeps it beside the
   executable, a dev/QA run under `target\...` keeps it at the manifest root,
-  and `O11A1_HOME` overrides both. `topmost` is applied once at open; the shell
+  and `BIBIAGENT_HOME` overrides both. `topmost` is applied once at open; the shell
   can still pin the window itself.
 * Scrolling, top and bottom comments each avoid overlap within their own lane
   set, but the three sets share the same vertical band, so an extremely dense

@@ -130,8 +130,8 @@ export default function Member() {
       call('account.nav').then(setNav).catch(() => {});
       loadVip();
     };
-    window.addEventListener('o11a1:refresh', onRefresh);
-    return () => window.removeEventListener('o11a1:refresh', onRefresh);
+    window.addEventListener('bibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
   }, [account, loadVip]);
 
   const doVip = async (method: string) => {

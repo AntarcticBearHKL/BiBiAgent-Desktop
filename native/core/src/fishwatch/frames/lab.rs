@@ -478,7 +478,7 @@ pub async fn build_with_meta(
         .as_millis();
     let lab_id = format!("{}-{stamp}", sanitise(&meta.bvid));
     let dir = std::env::temp_dir()
-        .join("o11a1-fish-frames")
+        .join("bibiagent-fish-frames")
         .join(&lab_id);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)
@@ -1346,7 +1346,7 @@ async fn ask_sheet(
     let response = http
         .post(&config.deepseek.endpoint)
         .bearer_auth(config.deepseek.key.trim())
-        .header("x-opencode-session", "o11a1-vision")
+        .header("x-opencode-session", "bibiagent-vision")
         .json(&body)
         .send()
         .await

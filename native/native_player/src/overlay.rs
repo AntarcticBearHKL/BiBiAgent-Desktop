@@ -1255,7 +1255,7 @@ impl Layout {
             right: fav_create_card.right - 16.0 * s,
             bottom: create_btn_top + 42.0 * s,
         };
-        // O11A1 mobile CommentsPanel: 56dp header, “评论” at 18dp, and a
+        // BiBiAgent mobile CommentsPanel: 56dp header, “评论” at 18dp, and a
         // 105×36 sort dock 14dp in from the right. The dock holds two 46×30
         // buttons (最新 5dp in, 最热 after a 3dp gap, 5dp trailing inset).
         let comments_header = Rect {
@@ -2447,7 +2447,7 @@ pub struct Overlay {
     sidebar_chip: ID2D1SolidColorBrush,
     sidebar_hover: ID2D1SolidColorBrush,
     sidebar_avatar_bg: ID2D1SolidColorBrush,
-    /// O11A1 mobile comment palette: neutral grey metadata, pink like hearts,
+    /// BiBiAgent mobile comment palette: neutral grey metadata, pink like hearts,
     /// blue reply bubbles and six age tints. The lane surface itself is the
     /// comment background; there is no separate paper card.
     comments_fg: ID2D1SolidColorBrush,
@@ -2661,7 +2661,7 @@ impl Overlay {
             let comment_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let reply_author_format = text_format(&dwrite, 12.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let reply_text_format = text_format(&dwrite, 14.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
-            // O11A1 mobile CommentsPanel header/sort; comment and reply body
+            // BiBiAgent mobile CommentsPanel header/sort; comment and reply body
             // faces are compacted below the original 16.5/15.5 sizes.
             let comments_header_format = text_format(&dwrite, 16.0 * s, DWRITE_FONT_WEIGHT_BOLD)?;
             let comments_sort_format = text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_BOLD)?;
@@ -2863,7 +2863,7 @@ impl Overlay {
             let text_ok = player_font_available();
             let gdi = std::cell::RefCell::new(
                 if !text_ok
-                    || std::env::var("O11A1_PLAYER_GDI")
+                    || std::env::var("BIBIAGENT_PLAYER_GDI")
                         .map(|value| value == "0")
                         .unwrap_or(false)
                 {
@@ -9095,7 +9095,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             .pointer
             .map(|(x, y)| layout.loop_btn.contains(x, y))
             .unwrap_or(false);
-        let loop_active = model.loop_menu_open || model.loop_mode == o11a1::settings::LOOP_ONE;
+        let loop_active = model.loop_menu_open || model.loop_mode == bibiagent::settings::LOOP_ONE;
         self.draw_toolbar_cell(layout.loop_btn, loop_active, loop_hot, s);
         self.icon_loop(
             (layout.loop_btn.left + layout.loop_btn.right) * 0.5,
@@ -9281,8 +9281,8 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             anchor = Some(layout.loop_btn);
             label = Some(
                 match model.loop_mode {
-                    o11a1::settings::LOOP_PAUSE => "结束行为：暂停",
-                    o11a1::settings::LOOP_ONE => "结束行为：循环",
+                    bibiagent::settings::LOOP_PAUSE => "结束行为：暂停",
+                    bibiagent::settings::LOOP_ONE => "结束行为：循环",
                     _ => "结束行为：继续",
                 }
                 .to_string(),
@@ -9441,7 +9441,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
             .DrawRoundedRectangle(&rounded, &self.panel_border, 1.0 * s, None);
         let labels = ["循环", "继续", "下一分P", "暂停"];
         for (index, row) in layout.loop_rows.iter().enumerate() {
-            let active = model.loop_mode == o11a1::settings::LOOP_MENU_ORDER[index];
+            let active = model.loop_mode == bibiagent::settings::LOOP_MENU_ORDER[index];
             let hot = model
                 .pointer
                 .map(|(x, y)| row.contains(x, y))
@@ -12190,7 +12190,7 @@ fn format_date(unix: i64) -> String {
         return String::new();
     }
     let days = unix / 86_400;
-    let (year, month, day) = o11a1::civil_from_days(days);
+    let (year, month, day) = bibiagent::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
 }
 

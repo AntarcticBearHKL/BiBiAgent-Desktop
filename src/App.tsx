@@ -128,7 +128,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
   useEffect(() => {
     let alive = true;
     const sync = () => {
-      window.o11a1.window
+      window.bibiagent.window
         ?.isMaximized?.()
         .then((value: boolean) => {
           if (alive) setMaximized(!!value);
@@ -148,7 +148,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
   useEffect(() => {
     if (!account?.mid) return;
     try {
-      localStorage.setItem('o11a1:last-account', JSON.stringify({
+      localStorage.setItem('bibiagent:last-account', JSON.stringify({
         mid: account.mid,
         uname: account.uname,
         face: account.face,
@@ -359,9 +359,9 @@ export default function App({ initial }: { initial?: AppInitial }) {
   }, [initial]);
 
   useEffect(() => {
-    window.o11a1.info().then((info: any) => setAppVersion(info.version)).catch(() => {});
-    const off = window.o11a1.accountChanged?.((value: Account | null) => setAccount(value));
-    const offSettings = window.o11a1.settingsChanged?.((value: Settings) => setSettings(value));
+    window.bibiagent.info().then((info: any) => setAppVersion(info.version)).catch(() => {});
+    const off = window.bibiagent.accountChanged?.((value: Account | null) => setAccount(value));
+    const offSettings = window.bibiagent.settingsChanged?.((value: Settings) => setSettings(value));
     return () => { off?.(); offSettings?.(); };
   }, []);
 
@@ -391,7 +391,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
     let timer: any;
     const touch = setTimeout(async () => {
       try {
-        const result = await window.o11a1.update.check();
+        const result = await window.bibiagent.update.check();
         if (result?.update) {
           setNotice(result.update);
           if (result.download) setUpdateDownload(result.download);
@@ -400,7 +400,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
         /* offline is fine */
       }
     }, 4000);
-    const off = window.o11a1.update.onResult?.((result: any) => {
+    const off = window.bibiagent.update.onResult?.((result: any) => {
       if (result?.update) {
         setNotice(result.update);
         if (result.download) setUpdateDownload(result.download);
@@ -409,8 +409,8 @@ export default function App({ initial }: { initial?: AppInitial }) {
     });
     // The shell downloads the installer in the background and reports its
     // progress here; the banner turns into the restart-install action.
-    const offProgress = window.o11a1.update.onProgress?.((state: any) => setUpdateDownload(state));
-    const offReady = window.o11a1.update.onReady?.((state: any) => setUpdateDownload(state));
+    const offProgress = window.bibiagent.update.onProgress?.((state: any) => setUpdateDownload(state));
+    const offReady = window.bibiagent.update.onReady?.((state: any) => setUpdateDownload(state));
     return () => {
       clearTimeout(timer);
       off?.();
@@ -420,7 +420,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
   }, [show]);
 
   useEffect(() => {
-    const off = window.o11a1.engineStatusChanged?.((status: any) => {
+    const off = window.bibiagent.engineStatusChanged?.((status: any) => {
       if (status?.ok) setBootError('');
     });
     return () => off?.();
@@ -440,7 +440,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
       const next = await call<Settings>('settings.patch', patch);
       setSettings(next);
       if ('autostart' in patch) {
-        await window.o11a1.autostart.set(!!next.autostart);
+        await window.bibiagent.autostart.set(!!next.autostart);
       }
     } catch (error: any) {
       show(error?.message || '保存设置失败', true);
@@ -506,7 +506,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
   }, [refreshAccount, show]);
 
   useEffect(() => {
-    const off = window.o11a1.app?.onNavigate?.((route: string) => {
+    const off = window.bibiagent.app?.onNavigate?.((route: string) => {
       if (route) navigate(route);
     });
     return () => off?.();
@@ -556,7 +556,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
       // Do not steal the page scrollbar thumb.
       if (event.clientX >= rect.left + page.clientWidth - 1) return;
     }
-    window.o11a1.window.startDrag?.().catch?.(() => {});
+    window.bibiagent.window.startDrag?.().catch?.(() => {});
   }, []);
 
   const dockGo = useCallback((key: string) => {
@@ -582,7 +582,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
       if (!hasVideo) return;
       event.preventDefault();
       show('正在打开分享视频…');
-      window.o11a1.share?.open(text).then((result: any) => {
+      window.bibiagent.share?.open(text).then((result: any) => {
         if (result?.ok) show('已打开分享视频');
         else show(result?.error || '没有识别到视频', true);
       }).catch((error: any) => show(error?.message || '打开分享视频失败', true));
@@ -792,7 +792,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
     return (
       <div className="app" style={{ display: 'grid', placeItems: 'center' }}>
         <div style={{ textAlign: 'center', maxWidth: 460 }}>
-          <div className="brand" style={{ fontSize: 30, marginBottom: 14 }}>O11A1<span>.</span></div>
+          <div className="brand" style={{ fontSize: 30, marginBottom: 14 }}>哔哔姬<span>.</span></div>
           {bootError ? (
             <>
               <div style={{ color: 'var(--text-dim)', fontSize: 13, marginBottom: 16 }}>正在连接视频引擎…</div>
@@ -1083,14 +1083,14 @@ export default function App({ initial }: { initial?: AppInitial }) {
             </div>
 
             <div className="window-controls no-drag">
-              <button className="icon-btn" title="最小化" onClick={() => window.o11a1.window.minimize()}><IconMin /></button>
-              <button className="icon-btn" title={maximized ? '还原' : '最大化'} onClick={async () => setMaximized(await window.o11a1.window.maximize())}><IconMax /></button>
+              <button className="icon-btn" title="最小化" onClick={() => window.bibiagent.window.minimize()}><IconMin /></button>
+              <button className="icon-btn" title={maximized ? '还原' : '最大化'} onClick={async () => setMaximized(await window.bibiagent.window.maximize())}><IconMax /></button>
               <button
                 className="icon-btn close"
                 title={settings.close_action === 2 ? '退出程序' : '关闭到托盘'}
                 onClick={() => {
-                  if (settings.close_action === 2) window.o11a1.window.quit();
-                  else window.o11a1.window.close();
+                  if (settings.close_action === 2) window.bibiagent.window.quit();
+                  else window.bibiagent.window.close();
                 }}
               ><IconClose /></button>
             </div>
@@ -1114,9 +1114,9 @@ export default function App({ initial }: { initial?: AppInitial }) {
                   </span>
                   <span className="spacer" />
                   {updateDownload?.version === notice.version && updateDownload.status === 'ready' ? (
-                    <button className="btn sm primary" onClick={() => window.o11a1.update.install()}>重启安装</button>
+                    <button className="btn sm primary" onClick={() => window.bibiagent.update.install()}>重启安装</button>
                   ) : (
-                    <button className="btn sm primary" onClick={() => window.o11a1.update.open(notice.url)}>查看</button>
+                    <button className="btn sm primary" onClick={() => window.bibiagent.update.open(notice.url)}>查看</button>
                   )}
                   <button className="btn sm ghost" onClick={() => setNotice(null)}>忽略</button>
                 </div>

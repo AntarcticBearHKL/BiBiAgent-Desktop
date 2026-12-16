@@ -157,7 +157,7 @@ pub fn shared(settings: FxSettings) -> SharedFx {
 }
 
 pub fn store_path() -> PathBuf {
-    o11a1::paths::root().join("audio_fx.json")
+    bibiagent::paths::root().join("audio_fx.json")
 }
 
 pub fn load() -> FxSettings {

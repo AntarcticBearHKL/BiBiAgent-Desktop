@@ -25,7 +25,7 @@ export interface LaunchOptions {
 export async function launchPlayer(options: LaunchOptions, newWindow = false): Promise<void> {
   // Stop any queued feed prefetch so the active playback gets the bandwidth.
   resetVideoPrefetch();
-  await window.o11a1.player.launch(options, newWindow);
+  await window.bibiagent.player.launch(options, newWindow);
 }
 
 /// Warm the two server calls the native player repeats on every open. A card

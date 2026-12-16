@@ -229,7 +229,7 @@ impl Default for WatchConfig {
             online: false,
             vision: VisionOptions::default(),
             deepseek: DeepseekOptions::default(),
-            work_dir: std::env::temp_dir().join("o11a1-fishwatch"),
+            work_dir: std::env::temp_dir().join("bibiagent-fishwatch"),
             ffmpeg: "ffmpeg".to_string(),
         }
     }

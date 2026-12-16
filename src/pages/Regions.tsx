@@ -38,8 +38,8 @@ export default function Regions() {
 
   useEffect(() => {
     const onRefresh = () => load(1, false);
-    window.addEventListener('o11a1:refresh', onRefresh);
-    return () => window.removeEventListener('o11a1:refresh', onRefresh);
+    window.addEventListener('bibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
   }, [load]);
 
   return (

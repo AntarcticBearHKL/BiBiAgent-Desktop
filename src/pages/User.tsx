@@ -115,8 +115,8 @@ export default function User({ mid }: { mid: number }) {
 
   useEffect(() => {
     const onRefresh = () => load();
-    window.addEventListener('o11a1:refresh', onRefresh);
-    return () => window.removeEventListener('o11a1:refresh', onRefresh);
+    window.addEventListener('bibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
   }, [load]);
 
   const more = useCallback(async () => {

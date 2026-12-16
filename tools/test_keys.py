@@ -1,11 +1,11 @@
 import json, os, subprocess, socket
 from pathlib import Path
 
-exe = Path(r'D:\Dev\bilibili-electron\runtime\o11a1-engine.exe')
-home = Path(r'D:\Dev\bilibili-electron\.keys-home')
+exe = Path(r'D:\Dev\BiBiAgent\runtime\bibiagent-engine.exe')
+home = Path(r'D:\Dev\BiBiAgent\.keys-home')
 home.mkdir(exist_ok=True)
 env = os.environ.copy()
-env['O11A1_HOME'] = str(home)
+env['BIBIAGENT_HOME'] = str(home)
 env['BILI_FFMPEG_DIR'] = r'C:\Programs\ffmpeg-unpack\bin'
 keys = [32, 37, 39, 38, 40, 77, 70, 27, 68, 76, 83]
 

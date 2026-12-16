@@ -1,4 +1,4 @@
-//! O11A1 Electron sidecar.
+//! BiBiAgent Electron sidecar.
 //!
 //! One local TCP connection carries newline-delimited JSON. The sidecar owns
 //! the Bilibili session, settings, downloads, 养鱼 engine and the native video
@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use o11a1::accounts::{self, Account};
-use o11a1::bilibili::{
+use bibiagent::accounts::{self, Account};
+use bibiagent::bilibili::{
     self as bili, CommentLikeResult, LivePlay, MsgKind, NavOutcome, SearchKind, Session, VipCode,
 };
-use o11a1::fish::FishEngine;
-use o11a1::settings::{self, Settings};
+use bibiagent::fish::FishEngine;
+use bibiagent::settings::{self, Settings};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -96,8 +96,8 @@ fn clip_text(text: &str, max: usize) -> String {
 /// Replace this poster's previous feedback line in 口味备注 so reopening a
 /// poster does not stack duplicates. The full evaluation lives in the
 /// knowledge base; the note keeps the latest signal inside the prompt budget.
-fn poster_knowledge_content(poster: &o11a1::fishwatch::poster::Poster) -> String {
-    use o11a1::fishwatch::poster::PosterBlock;
+fn poster_knowledge_content(poster: &bibiagent::fishwatch::poster::Poster) -> String {
+    use bibiagent::fishwatch::poster::PosterBlock;
     let mut parts = Vec::new();
     for block in &poster.blocks {
         match block {
@@ -132,7 +132,7 @@ fn poster_knowledge_content(poster: &o11a1::fishwatch::poster::Poster) -> String
     clip_text(&parts.join("\n\n"), 8_000)
 }
 
-fn poster_knowledge_results(poster: &o11a1::fishwatch::poster::Poster) -> String {
+fn poster_knowledge_results(poster: &bibiagent::fishwatch::poster::Poster) -> String {
     let mut parts = Vec::new();
     if !poster.takeaways.is_empty() {
         parts.push(format!("关键收获：{}", poster.takeaways.join("；")));
@@ -282,7 +282,7 @@ struct FrameJob {
     error: String,
     result: Option<Value>,
     cancel: Option<Arc<AtomicBool>>,
-    lab: Option<o11a1::fishwatch::frames::lab::BuiltLab>,
+    lab: Option<bibiagent::fishwatch::frames::lab::BuiltLab>,
 }
 
 impl Default for FrameJob {
@@ -309,7 +309,7 @@ fn frame_progress(
     app: Arc<App>,
     kind: &'static str,
     generation: u64,
-) -> impl Fn(o11a1::fishwatch::frames::lab::LabProgress) + Send + Sync + 'static {
+) -> impl Fn(bibiagent::fishwatch::frames::lab::LabProgress) + Send + Sync + 'static {
     move |progress| {
         if let Ok(mut job) = app.frames.lock() {
             if job.generation != generation {
@@ -329,7 +329,7 @@ fn frame_finish(
     app: &App,
     generation: u64,
     result: Result<Value, String>,
-    lab: Option<o11a1::fishwatch::frames::lab::BuiltLab>,
+    lab: Option<bibiagent::fishwatch::frames::lab::BuiltLab>,
 ) {
     if let Ok(mut job) = app.frames.lock() {
         if job.generation != generation {
@@ -487,7 +487,7 @@ fn warm_session(session: Arc<Session>) {
     let nav = session.clone();
     tokio::spawn(async move {
         if let Err(error) = nav.nav().await {
-            o11a1::debug_log(&format!("session nav prewarm failed: {error:#}"));
+            bibiagent::debug_log(&format!("session nav prewarm failed: {error:#}"));
         }
     });
     // Start the slow risk-control ticket immediately too; it no longer gates
@@ -631,7 +631,7 @@ async fn main() -> Result<()> {
         .await
         .context("bind control port")?;
     let port = listener.local_addr()?.port();
-    println!("O11A1-ENGINE READY {port}");
+    println!("BIBIAGENT-ENGINE READY {port}");
     use std::io::Write as _;
     let _ = std::io::stdout().flush();
 
@@ -671,7 +671,7 @@ async fn main() -> Result<()> {
                     let session = Arc::new(session);
                     *app.session.lock().await = Some(session.clone());
                     warm_session(session.clone());
-                    o11a1::bilibili::set_shared_session(boot_mid, session);
+                    bibiagent::bilibili::set_shared_session(boot_mid, session);
                 }
                 Err(error) => {
                     *app.session_error.lock().await = Some(error);
@@ -1032,7 +1032,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                         let session = Arc::new(session);
                         *app.session.lock().await = Some(session.clone());
                         warm_session(session.clone());
-                        o11a1::bilibili::set_shared_session(mid, session);
+                        bibiagent::bilibili::set_shared_session(mid, session);
                         app.session_note.notify_waiters();
                     }
                     Err(error) => {
@@ -1090,12 +1090,12 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 accounts::save(&account).map_err(e)?;
                 // The account just gained 720P/1080P streams; never let a
                 // tier table fetched before login shadow them.
-                o11a1::bilibili::clear_quality_tiers();
+                bibiagent::bilibili::clear_quality_tiers();
                 let token = accounts::to_token(&account);
                 let new_session = Arc::new(Session::from_token(&token).await.map_err(e)?);
                 *app.session.lock().await = Some(new_session.clone());
                 warm_session(new_session.clone());
-                o11a1::bilibili::set_shared_session(account.mid, new_session);
+                bibiagent::bilibili::set_shared_session(account.mid, new_session);
                 *app.account.lock().await = Some(account.clone());
                 app.session_note.notify_waiters();
                 let public = public_account(account);
@@ -1108,12 +1108,12 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let session = app.session().await?;
             let _ = session.logout().await;
             accounts::clear();
-            o11a1::bilibili::clear_quality_tiers();
+            bibiagent::bilibili::clear_quality_tiers();
             *app.account.lock().await = None;
             let anonymous = Arc::new(Session::new().await.map_err(e)?);
             *app.session.lock().await = Some(anonymous.clone());
             warm_session(anonymous.clone());
-            o11a1::bilibili::set_shared_session(0, anonymous);
+            bibiagent::bilibili::set_shared_session(0, anonymous);
             app.emit("account.changed", Value::Null);
             Ok(json!(null))
         }
@@ -1400,7 +1400,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     })
                     .await;
                     if let Ok(Err(error)) = job {
-                        o11a1::debug_log(&format!("video prefetch failed: {error:#}"));
+                        bibiagent::debug_log(&format!("video prefetch failed: {error:#}"));
                     }
                 }
                 drop(permit);
@@ -1990,21 +1990,21 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 }
             }))
         }
-        "fish.tools" => Ok(json!(o11a1::fishwatch::tool_catalog())),
-        "fish.agent.tools" => Ok(json!(o11a1::fishwatch::agent_tools::tool_catalog())),
+        "fish.tools" => Ok(json!(bibiagent::fishwatch::tool_catalog())),
+        "fish.agent.tools" => Ok(json!(bibiagent::fishwatch::agent_tools::tool_catalog())),
         "fish.agent.info" => {
             let settings = app.settings.lock().await;
             Ok(json!({
-                "system_prompt": o11a1::fishwatch::agent_tools::CHAT_SYSTEM_PROMPT,
-                "tools": o11a1::fishwatch::agent_tools::tool_catalog(),
-                "schema": o11a1::fishwatch::agent_tools::chat_tool_definitions(),
+                "system_prompt": bibiagent::fishwatch::agent_tools::CHAT_SYSTEM_PROMPT,
+                "tools": bibiagent::fishwatch::agent_tools::tool_catalog(),
+                "schema": bibiagent::fishwatch::agent_tools::chat_tool_definitions(),
                 "model": settings.fish_model,
             }))
         }
         "knowledge.list" => {
-            let scope = o11a1::knowledge::KnowledgeScope::parse(&text(&params, "scope"))
+            let scope = bibiagent::knowledge::KnowledgeScope::parse(&text(&params, "scope"))
                 .ok_or_else(|| "knowledge.list 需要 scope：profile 或 video".to_string())?;
-            rv(o11a1::knowledge::list(scope).map_err(e)?)
+            rv(bibiagent::knowledge::list(scope).map_err(e)?)
         }
         "fish.agent.chats" => {
             let engine = fish_engine(app).await?;
@@ -2106,10 +2106,10 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let engine = fish_engine(app).await?;
             rv(engine.montage_list())
         }
-        "poster.list" => rv(o11a1::fishwatch::poster::list()),
+        "poster.list" => rv(bibiagent::fishwatch::poster::list()),
         "poster.get" => {
             let id = text(&params, "id");
-            rv(o11a1::fishwatch::poster::get(&id).map_err(e)?)
+            rv(bibiagent::fishwatch::poster::get(&id).map_err(e)?)
         }
         "poster.feedback" => {
             let id = text(&params, "id");
@@ -2118,7 +2118,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let likes = string_list(&params, "likes");
             let dislikes = string_list(&params, "dislikes");
             let comment = text(&params, "comment");
-            let (poster, feedback) = o11a1::fishwatch::poster::set_feedback(
+            let (poster, feedback) = bibiagent::fishwatch::poster::set_feedback(
                 &id, &verdict, rating, likes, dislikes, &comment,
             )
             .map_err(e)?;
@@ -2128,7 +2128,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 _ => "一般",
             };
             let mut warnings = Vec::new();
-            let mut facts: Vec<o11a1::fish::KnowledgeFact> = Vec::new();
+            let mut facts: Vec<bibiagent::fish::KnowledgeFact> = Vec::new();
             let mut profile_fact_count = 0usize;
             let mut video_fact_count = 0usize;
             if let Ok(engine) = fish_engine(app).await {
@@ -2178,7 +2178,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     warnings.push(format!("口味备注写入失败：{error:#}"));
                 }
 
-                let input = o11a1::fish::KnowledgeExtractionInput {
+                let input = bibiagent::fish::KnowledgeExtractionInput {
                     title: poster.title.clone(),
                     summary: poster.summary.clone(),
                     tags: poster.tags.clone(),
@@ -2204,22 +2204,22 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                         // pre-split key space and the new scoped key spaces so
                         // re-evaluating a poster never leaves stale duplicates.
                         let old_prefix = format!("画报知识 · {} · ", poster.id);
-                        let _ = o11a1::knowledge::remove_prefix(
-                            o11a1::knowledge::KnowledgeScope::Profile,
+                        let _ = bibiagent::knowledge::remove_prefix(
+                            bibiagent::knowledge::KnowledgeScope::Profile,
                             &old_prefix,
                         );
-                        let _ = o11a1::knowledge::remove_prefix(
-                            o11a1::knowledge::KnowledgeScope::Video,
+                        let _ = bibiagent::knowledge::remove_prefix(
+                            bibiagent::knowledge::KnowledgeScope::Video,
                             &old_prefix,
                         );
                         let profile_prefix = format!("用户画像 · {} · ", poster.id);
-                        let _ = o11a1::knowledge::remove_prefix(
-                            o11a1::knowledge::KnowledgeScope::Profile,
+                        let _ = bibiagent::knowledge::remove_prefix(
+                            bibiagent::knowledge::KnowledgeScope::Profile,
                             &profile_prefix,
                         );
                         let video_prefix = format!("视频知识 · {} · ", poster.id);
-                        let _ = o11a1::knowledge::remove_prefix(
-                            o11a1::knowledge::KnowledgeScope::Video,
+                        let _ = bibiagent::knowledge::remove_prefix(
+                            bibiagent::knowledge::KnowledgeScope::Video,
                             &video_prefix,
                         );
                         for (index, fact) in extracted.profile.iter().enumerate() {
@@ -2235,8 +2235,8 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                                 "bvid": poster.bvid,
                                 "updated_at": feedback.updated_at,
                             });
-                            if let Err(error) = o11a1::knowledge::upsert(
-                                o11a1::knowledge::KnowledgeScope::Profile,
+                            if let Err(error) = bibiagent::knowledge::upsert(
+                                bibiagent::knowledge::KnowledgeScope::Profile,
                                 &key,
                                 value,
                             ) {
@@ -2256,8 +2256,8 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                                 "bvid": poster.bvid,
                                 "updated_at": feedback.updated_at,
                             });
-                            if let Err(error) = o11a1::knowledge::upsert(
-                                o11a1::knowledge::KnowledgeScope::Video,
+                            if let Err(error) = bibiagent::knowledge::upsert(
+                                bibiagent::knowledge::KnowledgeScope::Video,
                                 &key,
                                 value,
                             ) {
@@ -2286,7 +2286,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let id = text(&params, "id");
             let option = text(&params, "option");
             let (poster, choice) =
-                o11a1::fishwatch::poster::set_next_choice(&id, &option).map_err(e)?;
+                bibiagent::fishwatch::poster::set_next_choice(&id, &option).map_err(e)?;
             let mut warnings = Vec::new();
             if let Ok(engine) = fish_engine(app).await {
                 let marker = format!("[画报推荐:{}]", poster.id);
@@ -2303,7 +2303,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let id = text(&params, "id");
             let question_id = text(&params, "question_id");
             let option = text(&params, "option");
-            let (poster, answer) = o11a1::fishwatch::poster::set_probe_answer(
+            let (poster, answer) = bibiagent::fishwatch::poster::set_probe_answer(
                 &id,
                 &question_id,
                 &option,
@@ -2326,14 +2326,14 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             }
             Ok(json!({ "answer": answer, "warnings": warnings }))
         }
-        "poster.status" => rv(o11a1::fishwatch::poster::status()),
+        "poster.status" => rv(bibiagent::fishwatch::poster::status()),
         "poster.cancel" => {
-            o11a1::fishwatch::poster::cancel();
+            bibiagent::fishwatch::poster::cancel();
             Ok(json!({}))
         }
         "poster.delete" => {
             let id = text(&params, "id");
-            o11a1::fishwatch::poster::delete(&id).map_err(e)?;
+            bibiagent::fishwatch::poster::delete(&id).map_err(e)?;
             Ok(json!({}))
         }
         "fish.agent.lake.status" => {
@@ -2343,7 +2343,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         "fish.agent.lake.make" => {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;
-            let segments: Vec<o11a1::fishwatch::montage::MontageSegment> =
+            let segments: Vec<bibiagent::fishwatch::montage::MontageSegment> =
                 serde_json::from_value(
                     params
                         .get("segments")
@@ -2351,7 +2351,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                         .unwrap_or_else(|| Value::Array(Vec::new())),
                 )
                 .map_err(|error| format!("segments 格式不正确：{error}"))?;
-            let request = o11a1::fishwatch::montage::MontageRequest {
+            let request = bibiagent::fishwatch::montage::MontageRequest {
                 bvid: text(&params, "bvid"),
                 cid: params.get("cid").and_then(Value::as_u64),
                 title: text(&params, "title"),
@@ -2359,7 +2359,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 transition_s: params
                     .get("transition_s")
                     .and_then(Value::as_f64)
-                    .unwrap_or(o11a1::fishwatch::montage::TRANSITION_S),
+                    .unwrap_or(bibiagent::fishwatch::montage::TRANSITION_S),
                 danmaku: params
                     .get("danmaku")
                     .and_then(Value::as_bool)
@@ -2444,7 +2444,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .sidebar_analyze(session, &bvid, force)
                 .await
                 .map_err(e)?;
-            o11a1::debug_log(&format!(
+            bibiagent::debug_log(&format!(
                 "ai sidebar analyze bvid={bvid} force={force} ms={}",
                 started.elapsed().as_millis()
             ));
@@ -2465,7 +2465,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .sidebar_ask(session, &bvid, &question, &scope, position_s)
                 .await
                 .map_err(e)?;
-            o11a1::debug_log(&format!(
+            bibiagent::debug_log(&format!(
                 "ai sidebar ask bvid={bvid} scope={scope} ms={}",
                 started.elapsed().as_millis()
             ));
@@ -2709,7 +2709,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         "fish.frames.start" => {
             let session = app.session().await?;
             let settings = app.settings_snapshot().await;
-            let mut config = o11a1::fish::watch_config(&settings);
+            let mut config = bibiagent::fish::watch_config(&settings);
             config.online = true;
             let bvid = text(&params, "bvid");
             if bvid.trim().is_empty() {
@@ -2741,7 +2741,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let app2 = app.clone();
             tokio::spawn(async move {
                 let progress = frame_progress(app2.clone(), "build", generation);
-                let built = o11a1::fishwatch::frames::lab::build(
+                let built = bibiagent::fishwatch::frames::lab::build(
                     &config,
                     &session,
                     &bvid,
@@ -2751,7 +2751,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 )
                 .await;
                 match built {
-                    Ok(built) => match o11a1::fishwatch::frames::lab::build_view(&built)
+                    Ok(built) => match bibiagent::fishwatch::frames::lab::build_view(&built)
                         .and_then(|view| serde_json::to_value(view).map_err(Into::into))
                     {
                         Ok(view) => frame_finish(&app2, generation, Ok(view), Some(built)),
@@ -2764,7 +2764,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         }
         "fish.frames.observe" => {
             let settings = app.settings_snapshot().await;
-            let config = o11a1::fish::watch_config(&settings);
+            let config = bibiagent::fish::watch_config(&settings);
             let lab_id = text(&params, "labId");
             let focus = text(&params, "focus");
             let built = {
@@ -2800,7 +2800,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let app2 = app.clone();
             tokio::spawn(async move {
                 let progress = frame_progress(app2.clone(), "observe", generation);
-                let observed = o11a1::fishwatch::frames::lab::observe_standalone(
+                let observed = bibiagent::fishwatch::frames::lab::observe_standalone(
                     &config,
                     &built,
                     &focus,
@@ -2812,7 +2812,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     Ok(observed) => frame_finish(
                         &app2,
                         generation,
-                        Ok(o11a1::fishwatch::frames::lab::observation_view(&observed)),
+                        Ok(bibiagent::fishwatch::frames::lab::observation_view(&observed)),
                         None,
                     ),
                     Err(error) => frame_finish(&app2, generation, Err(e(error)), None),
@@ -2852,8 +2852,8 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         "fish.tool.run" => {
             let session = app.session().await?;
             let settings = app.settings_snapshot().await;
-            let config = o11a1::fish::watch_config(&settings);
-            let result = o11a1::fish::run_tool(
+            let config = bibiagent::fish::watch_config(&settings);
+            let result = bibiagent::fish::run_tool(
                 session,
                 config,
                 &text(&params, "id"),
@@ -2981,7 +2981,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         }
 
         "window.open.downloads" => {
-            let dir = o11a1::paths::root().join("downloads");
+            let dir = bibiagent::paths::root().join("downloads");
             let _ = std::fs::create_dir_all(&dir);
             Ok(json!(dir))
         }
@@ -3011,7 +3011,7 @@ fn msg_kind(kind: &str) -> MsgKind {
 
 fn engine_presets() -> Value {
     Value::Array(
-        o11a1::fish::presets()
+        bibiagent::fish::presets()
             .iter()
             .map(|preset| {
                 json!({
@@ -3033,8 +3033,8 @@ async fn auto_feed_tick(app: &Arc<App>) -> Result<()> {
     if !settings.fish_enabled || !settings.fish_auto_feed {
         return Ok(());
     }
-    let (now, offset) = o11a1::fish::local_now();
-    let (hour, minute) = o11a1::fish::local_hm(now, offset);
+    let (now, offset) = bibiagent::fish::local_now();
+    let (hour, minute) = bibiagent::fish::local_hm(now, offset);
     let target = settings.fish_feed_time.trim();
     let target = if target.is_empty() { "20:00" } else { target };
     let (target_hour, target_minute) = target
@@ -3044,8 +3044,8 @@ async fn auto_feed_tick(app: &Arc<App>) -> Result<()> {
     if hour != target_hour || minute != target_minute {
         return Ok(());
     }
-    let day = o11a1::fish::day_key(now, offset);
-    let marker = o11a1::paths::root().join("fish_auto.json");
+    let day = bibiagent::fish::day_key(now, offset);
+    let marker = bibiagent::paths::root().join("fish_auto.json");
     let already = std::fs::read_to_string(&marker)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -3085,7 +3085,7 @@ async fn fish_engine(app: &Arc<App>) -> Rpc<Arc<FishEngine>> {
 /// queue asks the native player for. `host` is only set on the first open.
 fn config_from_params(
     params: &Value,
-    settings: &o11a1::settings::Settings,
+    settings: &bibiagent::settings::Settings,
     host: Option<PlayerHost>,
 ) -> PlayerConfig {
     let quality = opt_i64(params, "quality")
@@ -3260,7 +3260,7 @@ async fn player_command(app: &Arc<App>, params: Value) -> Rpc<Value> {
 }
 
 fn search_history_path() -> PathBuf {
-    o11a1::paths::root().join("search_history.json")
+    bibiagent::paths::root().join("search_history.json")
 }
 
 fn load_search_history() -> Vec<String> {

@@ -954,7 +954,7 @@ impl Session {
         let buvid = self
             .cookie_value("buvid3")
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "o11a1".to_string());
+            .unwrap_or_else(|| "bibiagent".to_string());
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
@@ -6960,7 +6960,7 @@ mod message_pagination_tests {
     }
 
     /// Read-only live probe for the new data layer. Runs only with
-    /// `BILI_CORE2_PROBE=1` (and a real `O11A1_HOME`); every line goes through
+    /// `BILI_CORE2_PROBE=1` (and a real `BIBIAGENT_HOME`); every line goes through
     /// `BILI_DEBUG_LOG`. It performs no write action.
     #[test]
     fn core2_live_probe() {

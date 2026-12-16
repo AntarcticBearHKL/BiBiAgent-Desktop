@@ -43,7 +43,7 @@ use crate::gpu::Gpu;
 use crate::log;
 use crate::overlay::Rect;
 
-/// One fetched comment, already detached from the private o11a1 type.
+/// One fetched comment, already detached from the private bibiagent type.
 #[derive(Clone, Debug, Default)]
 pub struct DanmakuItem {
     pub progress_ms: u64,
@@ -327,7 +327,7 @@ impl LongPress {
     }
 }
 
-/// Static display settings, loaded from `o11a1::settings::load()` once per
+/// Static display settings, loaded from `bibiagent::settings::load()` once per
 /// player. The UI does not expose a live settings panel in this migration
 /// block; the persisted values are applied at start.
 pub struct DanmakuSettings {
@@ -346,7 +346,7 @@ pub struct DanmakuSettings {
 
 impl DanmakuSettings {
     pub fn load() -> Self {
-        let stored = o11a1::settings::load();
+        let stored = bibiagent::settings::load();
         let keywords: Vec<String> = stored
             .blocked_keywords
             .iter()
@@ -366,8 +366,8 @@ impl DanmakuSettings {
             })
             .collect();
         let font_scale =
-            o11a1::settings::normalise_danmaku_font(stored.danmaku_font) as f32 / 100.0;
-        let area_percent = o11a1::settings::clamp_area(stored.danmaku_area);
+            bibiagent::settings::normalise_danmaku_font(stored.danmaku_font) as f32 / 100.0;
+        let area_percent = bibiagent::settings::clamp_area(stored.danmaku_area);
         let font_sizes = font_sizes(font_scale);
         let settings = Self {
             opacity: stored.danmaku_opacity.min(100) as f32 / 100.0,
@@ -453,11 +453,11 @@ fn font_sizes(font_scale: f32) -> [f32; 3] {
 /// from a background thread in `Player::open`; the player thread only receives
 /// the finished list.
 pub fn fetch_with_session(
-    session: std::sync::Arc<o11a1::bilibili::Session>,
+    session: std::sync::Arc<bibiagent::bilibili::Session>,
     cid: u64,
     duration_ms: u64,
 ) -> Vec<DanmakuItem> {
-    let Some(runtime) = o11a1::bilibili::shared_runtime() else {
+    let Some(runtime) = bibiagent::bilibili::shared_runtime() else {
         log::line("danmaku fetch failed reason=no-runtime");
         return Vec::new();
     };
@@ -483,7 +483,7 @@ pub fn fetch_with_session(
 }
 
 /// Convert one core `Danmaku` into the player's detached draw item.
-pub fn convert_item(entry: o11a1::danmaku::Danmaku) -> DanmakuItem {
+pub fn convert_item(entry: bibiagent::danmaku::Danmaku) -> DanmakuItem {
     DanmakuItem {
         progress_ms: entry.progress_ms as u64,
         mode: entry.mode,

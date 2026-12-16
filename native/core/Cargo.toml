@@ -1,8 +1,8 @@
 [package]
-name = "o11a1-core"
+name = "bibiagent-core"
 version = "0.1.0"
 edition = "2021"
-description = "O11A1 network/session core without Slint"
+description = "BiBiAgent network/session core without Slint"
 
 [dependencies]
 anyhow = "1"

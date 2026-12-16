@@ -2,7 +2,7 @@ import WebSocket from 'ws';
 import fs from 'fs';
 
 const route = process.argv[2] || 'home';
-const out = process.argv[3] || `D:/Dev/bilibili-electron/shots/${route.replace(/[^a-z0-9]/gi, '_')}.png`;
+const out = process.argv[3] || `D:/Dev/BiBiAgent/shots/${route.replace(/[^a-z0-9]/gi, '_')}.png`;
 const wait = Number(process.argv[4] || 3500);
 
 const targets = await (await fetch(`http://127.0.0.1:${process.env.CDP_PORT || 9222}/json`)).json();
@@ -45,7 +45,7 @@ const text = await send('Runtime.evaluate', { expression: 'document.body.innerTe
 console.log('TEXT:', text.result.value);
 if (errors.length) console.log('ERRORS:', errors.slice(0, 20));
 const shot = await send('Page.captureScreenshot', { format: 'png' });
-fs.mkdirSync('D:/Dev/bilibili-electron/shots', { recursive: true });
+fs.mkdirSync('D:/Dev/BiBiAgent/shots', { recursive: true });
 fs.writeFileSync(out, Buffer.from(shot.data, 'base64'));
 console.log('saved', out);
 ws.close();

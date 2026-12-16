@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn legacy_file_migrates_to_two_separate_files() {
         let dir = std::env::temp_dir().join(format!(
-            "o11a1-knowledge-migrate-{}-{}",
+            "bibiagent-knowledge-migrate-{}-{}",
             std::process::id(),
             now_secs()
         ));

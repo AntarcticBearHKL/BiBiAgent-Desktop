@@ -302,7 +302,7 @@ impl VideoDecoder {
         let zero_copy_requested = std::env::var("BILI_DECODE")
             .map(|value| value.trim().to_ascii_lowercase() != "ffmpeg")
             .unwrap_or(true)
-            && o11a1::settings::load().player_mf_decode;
+            && bibiagent::settings::load().player_mf_decode;
         let (url, _cached) = resolve_url(spec, start_ms);
         if zero_copy_requested {
             let (_, queue_depth) = ring_plan(spec);
@@ -470,7 +470,7 @@ impl VideoDecoder {
         // QA hook: cap decode throughput to reproduce the 4K / slow-decoder
         // case where the picture cannot be produced in real time. Unset in
         // normal runs, so the reader never sleeps.
-        let qa_delay = std::env::var("O11A1_QA_DECODE_DELAY_MS")
+        let qa_delay = std::env::var("BIBIAGENT_QA_DECODE_DELAY_MS")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|ms| *ms > 0)

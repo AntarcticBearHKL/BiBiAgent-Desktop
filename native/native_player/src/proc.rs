@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 /// shipped app uses: `BILI_FFMPEG_DIR`, then packaged folders, then the
 /// developer machine's unpacked build).
 pub fn ffmpeg_dir() -> PathBuf {
-    o11a1::paths::ffmpeg_dir()
+    bibiagent::paths::ffmpeg_dir()
 }
 
 pub fn command(exe: &str) -> Command {

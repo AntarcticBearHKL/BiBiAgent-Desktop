@@ -8,7 +8,7 @@ new = '''    let under_target = exe.components().any(|part| {
             .to_ascii_lowercase()
             .contains("target")
     });'''
-for p in [Path(r'D:\Dev\bilibili-electron\native\core\src\paths.rs'), Path(r'D:\Dev\bilibili-slint\core\src\paths.rs')]:
+for p in [Path(r'D:\Dev\BiBiAgent\native\core\src\paths.rs'), Path(r'D:\Dev\bilibili-slint\core\src\paths.rs')]:
     t = p.read_text(encoding='utf-8')
     if old not in t:
         print('pattern missing', p)

@@ -76,8 +76,8 @@ export default function Live() {
       }
       loadIndex();
     };
-    window.addEventListener('o11a1:refresh', onRefresh);
-    return () => window.removeEventListener('o11a1:refresh', onRefresh);
+    window.addEventListener('bibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
   }, [area, index, loadArea, loadIndex, loadRoom, roomId]);
 
   const play = async () => {

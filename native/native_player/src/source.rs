@@ -31,7 +31,7 @@ fn decode_cap(native_size: bool) -> (u32, u32) {
 }
 
 fn decode_cap_for() -> (u32, u32) {
-    decode_cap(o11a1::settings::load().player_native_size)
+    decode_cap(bibiagent::settings::load().player_native_size)
 }
 
 /// One selectable DASH video representation, copied out of `PlayInfo` so the
@@ -211,7 +211,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// same login/cookies instead of re-authenticating.
 pub struct ResolvedSource {
     pub source: MediaSource,
-    pub session: Option<std::sync::Arc<o11a1::bilibili::Session>>,
+    pub session: Option<std::sync::Arc<bibiagent::bilibili::Session>>,
 }
 
 /// `BILI_PLAYER_URL` wins over everything (direct URL or local path). Otherwise
@@ -341,27 +341,27 @@ fn resolve_direct(url: &str, config: &PlayerConfig) -> Result<ResolvedSource> {
 
 fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource> {
     let runtime =
-        o11a1::bilibili::shared_runtime().ok_or_else(|| anyhow!("network runtime unavailable"))?;
+        bibiagent::bilibili::shared_runtime().ok_or_else(|| anyhow!("network runtime unavailable"))?;
     let bvid_owned = bvid.to_string();
-    let account = o11a1::accounts::load();
+    let account = bibiagent::accounts::load();
     let logged_in = account.is_some();
     let account_mid = account.as_ref().map(|account| account.mid).unwrap_or(0);
     let resolve_started = Instant::now();
-    let resolved: Result<(MediaSource, Option<std::sync::Arc<o11a1::bilibili::Session>>)> = runtime.block_on(async move {
+    let resolved: Result<(MediaSource, Option<std::sync::Arc<bibiagent::bilibili::Session>>)> = runtime.block_on(async move {
         use std::sync::Arc;
-        use o11a1::bilibili::Session;
+        use bibiagent::bilibili::Session;
         let session_started = Instant::now();
         // The sidecar already built the login session for its own API calls.
         // Reuse it instead of repeating cookie/fingerprint round-trips here.
-        let session = match o11a1::bilibili::shared_session(account_mid) {
+        let session = match bibiagent::bilibili::shared_session(account_mid) {
             Some(session) => session,
             None => {
                 let built = match &account {
-                    Some(account) => Session::from_token(&o11a1::accounts::to_token(account)).await?,
+                    Some(account) => Session::from_token(&bibiagent::accounts::to_token(account)).await?,
                     None => Session::new().await?,
                 };
                 let built = Arc::new(built);
-                o11a1::bilibili::set_shared_session(account_mid, built.clone());
+                bibiagent::bilibili::set_shared_session(account_mid, built.clone());
                 built
             }
         };
@@ -556,7 +556,7 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
             u8::from(logged_in),
             title,
             track.id,
-            o11a1::bilibili::codec_label(resolved_codecid),
+            bibiagent::bilibili::codec_label(resolved_codecid),
             hw_decoder,
             source_width,
             source_height,
@@ -595,11 +595,11 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
                 qn: track.id,
                 codecid: resolved_codecid,
                 audio_index,
-                qn_label: o11a1::bilibili::qn_label(track.id).to_string(),
+                qn_label: bibiagent::bilibili::qn_label(track.id).to_string(),
                 audio_label: audio
                     .map(|track| audio_menu_label(track.id, track.bandwidth, track.vip))
                     .unwrap_or_else(|| "无音轨".to_string()),
-                codec: o11a1::bilibili::codec_label(resolved_codecid).to_string(),
+                codec: bibiagent::bilibili::codec_label(resolved_codecid).to_string(),
                 hw_decoder: hw_decoder.to_string(),
                 video_tracks,
                 audio_tracks,
@@ -621,7 +621,7 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
 /// first, then Bilibili's history endpoint for a video it has never played.
 /// Both use the shared 3 s / 5 s rule from [`crate::watch`].
 async fn resume_position(
-    session: &o11a1::bilibili::Session,
+    session: &bibiagent::bilibili::Session,
     bvid: &str,
     cid: u64,
     duration_ms: u64,
@@ -693,7 +693,7 @@ struct ProbeInfo {
 
 /// The DASH audio track the initial open prefers: highest-bitrate non-VIP
 /// stream, then the first non-VIP one, then whatever is left.
-pub(crate) fn best_audio_index(info: &o11a1::bilibili::PlayInfo) -> usize {
+pub(crate) fn best_audio_index(info: &bibiagent::bilibili::PlayInfo) -> usize {
     info.audio_tracks
         .iter()
         .enumerate()
@@ -714,18 +714,18 @@ pub(crate) fn best_audio_index(info: &o11a1::bilibili::PlayInfo) -> usize {
 fn audio_menu_label(id: i64, bandwidth: u64, vip: bool) -> String {
     format!(
         "{} · {} kbps{}",
-        o11a1::bilibili::audio_label(id, bandwidth),
+        bibiagent::bilibili::audio_label(id, bandwidth),
         bandwidth / 1000,
         if vip { " · 大会员" } else { "" }
     )
 }
 
 fn preferred_height_track<'a>(
-    tracks: &[&'a o11a1::bilibili::VideoTrack],
+    tracks: &[&'a bibiagent::bilibili::VideoTrack],
     height: u32,
     codec: i64,
     cache_base: Option<(&str, u64)>,
-) -> Option<&'a o11a1::bilibili::VideoTrack> {
+) -> Option<&'a bibiagent::bilibili::VideoTrack> {
     if tracks.is_empty() {
         return None;
     }
@@ -774,7 +774,7 @@ fn preferred_height_track<'a>(
         .copied()
 }
 
-fn track_cache_key(bvid: &str, cid: u64, track: &o11a1::bilibili::VideoTrack) -> String {
+fn track_cache_key(bvid: &str, cid: u64, track: &bibiagent::bilibili::VideoTrack) -> String {
     format!(
         "{bvid}-{cid}-v{}-{}-{}x{}",
         track.id, track.codecid, track.width, track.height
@@ -798,11 +798,11 @@ fn auto_codec_rank(codecid: i64) -> u8 {
 /// accepted: an explicit codec wins, otherwise the most efficient codec at
 /// that quality (fewer stalls at the same picture).
 fn track_for_qn<'a>(
-    tracks: &[&'a o11a1::bilibili::VideoTrack],
+    tracks: &[&'a bibiagent::bilibili::VideoTrack],
     qn: i64,
     codec: i64,
     cache_base: Option<(&str, u64)>,
-) -> Option<&'a o11a1::bilibili::VideoTrack> {
+) -> Option<&'a bibiagent::bilibili::VideoTrack> {
     if codec != 0 {
         if let Some(track) = tracks
             .iter()
@@ -832,7 +832,7 @@ fn track_for_qn<'a>(
 }
 
 /// Every playurl representation whose codec NVDEC accepted in this process.
-fn supported_tracks(info: &o11a1::bilibili::PlayInfo) -> Vec<&o11a1::bilibili::VideoTrack> {
+fn supported_tracks(info: &bibiagent::bilibili::PlayInfo) -> Vec<&bibiagent::bilibili::VideoTrack> {
     hwdecode::prewarm(info.video_tracks.iter().map(|track| track.codecid));
     info.video_tracks
         .iter()
@@ -844,10 +844,10 @@ fn supported_tracks(info: &o11a1::bilibili::PlayInfo) -> Vec<&o11a1::bilibili::V
 }
 
 /// `AVC/HEVC/AV1` list for the "nothing is decodable" error message.
-fn unsupported_codec_summary(info: &o11a1::bilibili::PlayInfo) -> String {
+fn unsupported_codec_summary(info: &bibiagent::bilibili::PlayInfo) -> String {
     let mut labels: Vec<&str> = Vec::new();
     for track in &info.video_tracks {
-        let label = o11a1::bilibili::codec_label(track.codecid);
+        let label = bibiagent::bilibili::codec_label(track.codecid);
         if !labels.contains(&label) {
             labels.push(label);
         }
@@ -885,7 +885,7 @@ fn codec_name_label(name: &str) -> &'static str {
 /// durl-only response reports `codecid = 0`, so its real codec comes from the
 /// ffprobe pass (`probed_codec`) instead of the track list.
 fn decoder_for_track(
-    track: &o11a1::bilibili::VideoTrack,
+    track: &bibiagent::bilibili::VideoTrack,
     probed_codec: &str,
 ) -> Result<(&'static str, i64)> {
     if track.codecid == 0 {
@@ -914,7 +914,7 @@ fn decoder_for_track(
 }
 
 fn video_track_infos(
-    tracks: &[&o11a1::bilibili::VideoTrack],
+    tracks: &[&bibiagent::bilibili::VideoTrack],
     durl_codecid: i64,
 ) -> Vec<VideoTrackInfo> {
     tracks
@@ -933,15 +933,15 @@ fn video_track_infos(
                 frame_rate: track.frame_rate,
                 label: format!(
                     "{} · {}",
-                    o11a1::bilibili::qn_label(track.id),
-                    o11a1::bilibili::codec_label(codecid)
+                    bibiagent::bilibili::qn_label(track.id),
+                    bibiagent::bilibili::codec_label(codecid)
                 ),
             }
         })
         .collect()
 }
 
-fn audio_track_infos(info: &o11a1::bilibili::PlayInfo) -> Vec<AudioTrackInfo> {
+fn audio_track_infos(info: &bibiagent::bilibili::PlayInfo) -> Vec<AudioTrackInfo> {
     info.audio_tracks
         .iter()
         .map(|track| AudioTrackInfo {
@@ -952,7 +952,7 @@ fn audio_track_infos(info: &o11a1::bilibili::PlayInfo) -> Vec<AudioTrackInfo> {
 }
 
 fn quality_tier_infos(bvid: &str, cid: u64) -> Vec<QualityTierInfo> {
-    o11a1::bilibili::quality_tiers_for(bvid, cid)
+    bibiagent::bilibili::quality_tiers_for(bvid, cid)
         .unwrap_or_default()
         .into_iter()
         .map(|tier| {
@@ -1003,7 +1003,7 @@ impl TrackRequest {
 /// keeps the currently playing quality (the 音轨 path), and a strict codec
 /// match is required so a 大会员-only row cannot silently fall back to 1080P.
 pub fn resolve_track_switch(
-    session: &o11a1::bilibili::Session,
+    session: &bibiagent::bilibili::Session,
     bvid: &str,
     cid: u64,
     title: &str,
@@ -1013,7 +1013,7 @@ pub fn resolve_track_switch(
     fallback_duration_ms: u64,
 ) -> Result<MediaSource> {
     let runtime =
-        o11a1::bilibili::shared_runtime().ok_or_else(|| anyhow!("network runtime unavailable"))?;
+        bibiagent::bilibili::shared_runtime().ok_or_else(|| anyhow!("network runtime unavailable"))?;
     let info = runtime
         .block_on(session.playurl(bvid, cid))
         .with_context(|| format!("playurl {bvid} cid={cid}"))?;
@@ -1053,8 +1053,8 @@ pub fn resolve_track_switch(
     .ok_or_else(|| {
         anyhow!(
             "该画质不可用或没有 GPU 硬解（{} · {}）",
-            o11a1::bilibili::qn_label(wanted_qn),
-            o11a1::bilibili::codec_label(wanted_codecid)
+            bibiagent::bilibili::qn_label(wanted_qn),
+            bibiagent::bilibili::codec_label(wanted_codecid)
         )
     })?;
     let audio_index = match request.audio_index {
@@ -1110,11 +1110,11 @@ pub fn resolve_track_switch(
         qn: track.id,
         codecid: resolved_codecid,
         audio_index,
-        qn_label: o11a1::bilibili::qn_label(track.id).to_string(),
+        qn_label: bibiagent::bilibili::qn_label(track.id).to_string(),
         audio_label: audio
             .map(|track| audio_menu_label(track.id, track.bandwidth, track.vip))
             .unwrap_or_else(|| "无音轨".to_string()),
-        codec: o11a1::bilibili::codec_label(resolved_codecid).to_string(),
+        codec: bibiagent::bilibili::codec_label(resolved_codecid).to_string(),
         hw_decoder: hw_decoder.to_string(),
         video_tracks: video_track_infos(&tracks, resolved_codecid),
         audio_tracks: audio_track_infos(&info),
@@ -1237,7 +1237,7 @@ fn short_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use o11a1::bilibili::{AudioTrack, PlayInfo};
+    use bibiagent::bilibili::{AudioTrack, PlayInfo};
 
     fn audio(id: i64, bandwidth: u64, vip: bool, hi_res: bool) -> AudioTrack {
         AudioTrack {

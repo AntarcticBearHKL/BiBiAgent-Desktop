@@ -21,12 +21,12 @@ function applyTheme(settings: Settings) {
 function WindowControls({ closeAction }: { closeAction: number }) {
   return (
     <div className="login-window-controls no-drag">
-      <button className="icon-btn" title="最小化" onClick={() => window.o11a1.window.minimize()}><IconMin /></button>
-      <button className="icon-btn" title="最大化" onClick={() => window.o11a1.window.maximize()}><IconMax /></button>
+      <button className="icon-btn" title="最小化" onClick={() => window.bibiagent.window.minimize()}><IconMin /></button>
+      <button className="icon-btn" title="最大化" onClick={() => window.bibiagent.window.maximize()}><IconMax /></button>
       <button
         className="icon-btn close"
         title={closeAction === 2 ? '退出程序' : '关闭到托盘'}
-        onClick={() => { if (closeAction === 2) window.o11a1.window.quit(); else window.o11a1.window.close(); }}
+        onClick={() => { if (closeAction === 2) window.bibiagent.window.quit(); else window.bibiagent.window.close(); }}
       ><IconClose /></button>
     </div>
   );
@@ -40,7 +40,7 @@ function useWindowMaximized() {
   useEffect(() => {
     let alive = true;
     const sync = () => {
-      window.o11a1.window
+      window.bibiagent.window
         ?.isMaximized?.()
         .then((value: boolean) => {
           if (alive) setMaximized(!!value);
@@ -71,7 +71,7 @@ function LoginScreen({ closeAction, children }: { closeAction: number; children:
           if (target?.closest(
             'button, a, input, textarea, select, option, label, [role="button"], [role="tab"], .login-surface, .login-window-controls, .no-drag',
           )) return;
-          window.o11a1.window.startDrag?.().catch?.(() => {});
+          window.bibiagent.window.startDrag?.().catch?.(() => {});
         }}
       >
         <div className="login-drag" aria-hidden="true" />

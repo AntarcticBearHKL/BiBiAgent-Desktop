@@ -5,7 +5,7 @@ import type { Account } from '../types';
 /// The last account that signed in on this machine. It is kept in local
 /// storage (not the cookie store) so the sign-in screen can greet a returning
 /// user with their own avatar even after `login.logout` cleared the session.
-export const LAST_ACCOUNT_KEY = 'o11a1:last-account';
+export const LAST_ACCOUNT_KEY = 'bibiagent:last-account';
 
 /// QR palette for the current login surface. In the light theme the quiet
 /// zone is the surface colour itself, so the code sits directly on the paper

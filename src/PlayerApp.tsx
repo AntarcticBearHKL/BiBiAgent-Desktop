@@ -184,7 +184,7 @@ export default function PlayerApp() {
     if (!element) return;
     const rect = element.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return;
-    window.o11a1.player.rect({ x: rect.left, y: rect.top, width: rect.width, height: rect.height }).catch(() => {});
+    window.bibiagent.player.rect({ x: rect.left, y: rect.top, width: rect.width, height: rect.height }).catch(() => {});
   }, []);
 
   const openPlayer = useCallback(async (nextOptions: any, replace = false) => {
@@ -205,7 +205,7 @@ export default function PlayerApp() {
     setOptions(merged);
     optionsRef.current = merged;
     try {
-      await window.o11a1.player.open(merged);
+      await window.bibiagent.player.open(merged);
       openRef.current = true;
       setOpenError('');
       setDuration(Number(merged.startMs || 0));
@@ -225,7 +225,7 @@ export default function PlayerApp() {
     let cancelled = false;
     (async () => {
       const [loadedOptions, loadedSettings] = await Promise.all([
-        window.o11a1.player.options(),
+        window.bibiagent.player.options(),
         call<Settings>('settings.get'),
       ]);
       if (cancelled) return;
@@ -243,13 +243,13 @@ export default function PlayerApp() {
   }, [openPlayer, sendRect, show]);
 
   useEffect(() => {
-    const off = window.o11a1.settingsChanged?.((value: Settings) => setSettings(value));
+    const off = window.bibiagent.settingsChanged?.((value: Settings) => setSettings(value));
     return () => off?.();
   }, []);
 
   const offState = useRef<(() => void) | null>(null);
   useEffect(() => {
-    offState.current = window.o11a1.player.onState((next: any) => {
+    offState.current = window.bibiagent.player.onState((next: any) => {
       setState(next);
       if (!scrubbing) {
         setPosition(Number(next.position || 0));
@@ -263,14 +263,14 @@ export default function PlayerApp() {
         setMuted(Boolean(next.muted));
       }
     });
-    const offOpened = window.o11a1.player.onOpened((data: any) => {
+    const offOpened = window.bibiagent.player.onOpened((data: any) => {
       if (Number(data?.duration || 0) > 0) setDuration(Number(data.duration));
     });
-    const offRequest = window.o11a1.player.onRequestOpen?.((next: any) => {
+    const offRequest = window.bibiagent.player.onRequestOpen?.((next: any) => {
       hydrated.current = false;
       openPlayer(next, true);
     });
-    const offNativeClick = window.o11a1.player.onClick?.(() => {
+    const offNativeClick = window.bibiagent.player.onClick?.(() => {
       setDmMenu(null);
       if (clickTimer.current) return;
       clickTimer.current = setTimeout(() => {
@@ -278,21 +278,21 @@ export default function PlayerApp() {
         togglePlayRef.current();
       }, 240);
     });
-    const offNativeDouble = window.o11a1.player.onDoubleClick?.(() => {
+    const offNativeDouble = window.bibiagent.player.onDoubleClick?.(() => {
       clearTimeout(clickTimer.current);
       clickTimer.current = null;
       if (miniRef.current) exitMiniRef.current();
       else toggleFullscreenRef.current();
     });
-    const offNativeMove = window.o11a1.player.onMouseMove?.(() => showFullscreenChrome());
-    const offNativeDanmaku = window.o11a1.player.onDanmaku?.((hit: any) => {
+    const offNativeMove = window.bibiagent.player.onMouseMove?.(() => showFullscreenChrome());
+    const offNativeDanmaku = window.bibiagent.player.onDanmaku?.((hit: any) => {
       const slot = videoRef.current?.getBoundingClientRect();
       const scale = window.devicePixelRatio || 1;
       const left = Math.min((slot?.left || 0) + hit.x / scale, window.innerWidth - 185);
       const top = Math.min((slot?.top || 0) + hit.y / scale, window.innerHeight - 190);
       setDmMenu({ ...hit, left: Math.max(6, left), top: Math.max(48, top) });
     });
-    const offNativeLongPress = window.o11a1.player.onLongPress?.((hit: any) => {
+    const offNativeLongPress = window.bibiagent.player.onLongPress?.((hit: any) => {
       if (!hit.midHash) return;
       const previous = Array.isArray(settings?.blocked_senders) ? settings!.blocked_senders.slice() : [];
       if (previous.includes(hit.midHash)) return;
@@ -310,7 +310,7 @@ export default function PlayerApp() {
     if (videoRef.current) observer.observe(videoRef.current);
     const onResize = () => sendRect();
     window.addEventListener('resize', onResize);
-    const onViewport = window.o11a1.player.onViewport?.(() => sendRect());
+    const onViewport = window.bibiagent.player.onViewport?.(() => sendRect());
     // eslint-disable-next-line no-undef
     const timer = setInterval(sendRect, 2000);
     return () => {
@@ -485,7 +485,7 @@ export default function PlayerApp() {
 
   const command = useCallback(async (cmd: string, value?: any) => {
     try {
-      const next = await window.o11a1.player.command(cmd, value);
+      const next = await window.bibiagent.player.command(cmd, value);
       if (next) setState(next);
       return next;
     } catch (error: any) {
@@ -597,7 +597,7 @@ export default function PlayerApp() {
     setFullscreenChrome(next);
     clearTimeout(chromeTimer.current);
     if (next) chromeTimer.current = setTimeout(() => setFullscreenChrome(false), 2600);
-    await window.o11a1.window.fullscreen(next);
+    await window.bibiagent.window.fullscreen(next);
     setTimeout(sendRect, 80);
     setTimeout(sendRect, 320);
   };
@@ -612,14 +612,14 @@ export default function PlayerApp() {
     const next = !mini;
     setMini(next);
     setShowSettings(false);
-    await window.o11a1.window.mini(next);
+    await window.bibiagent.window.mini(next);
     setTimeout(sendRect, 100);
   };
 
   const exitMini = async () => {
     if (!mini) return;
     setMini(false);
-    await window.o11a1.window.mini(false);
+    await window.bibiagent.window.mini(false);
     setTimeout(sendRect, 100);
   };
 
@@ -787,7 +787,7 @@ export default function PlayerApp() {
     if (Math.hypot(event.screenX - drag.x, event.screenY - drag.y) < 5) return;
     drag.moved = true;
     try { event.currentTarget.releasePointerCapture(drag.pointerId); } catch { /* ignore */ }
-    window.o11a1.window.startDrag?.().catch(() => {});
+    window.bibiagent.window.startDrag?.().catch(() => {});
   };
 
   const onStagePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -951,7 +951,7 @@ export default function PlayerApp() {
   const openOwner = () => {
     if (!detail || detail.owner_mid <= 0) return;
     // navigateMain shows the shell through the normal Windows activation path.
-    window.o11a1.app?.navigateMain?.(`user/${detail.owner_mid}`);
+    window.bibiagent.app?.navigateMain?.(`user/${detail.owner_mid}`);
   };
 
   const copyBvid = async () => {
@@ -1059,7 +1059,7 @@ export default function PlayerApp() {
     finally { setCommentSending(false); }
   };
 
-  const title = options?.title || detail?.title || 'O11A1';
+  const title = options?.title || detail?.title || '哔哔姬';
   const percent = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
   const playlist = settings?.playlist || [];
 
@@ -1070,9 +1070,9 @@ export default function PlayerApp() {
   return (
     <div className={`player-shell ${fullscreen ? 'fullscreen' : ''} ${fullscreen && fullscreenChrome ? 'chrome' : ''} ${mini ? 'mini' : ''}`} onMouseMove={() => showFullscreenChrome()}>
       <div className="player-window-controls no-drag">
-        <button className="win-btn" title="最小化" onClick={() => window.o11a1.window.minimize()}><IconMin /></button>
-        <button className="win-btn" title="最大化" onClick={() => window.o11a1.window.maximize()}><IconMax /></button>
-        <button className="win-btn close" title="关闭" onClick={() => window.o11a1.player.close()}><IconClose /></button>
+        <button className="win-btn" title="最小化" onClick={() => window.bibiagent.window.minimize()}><IconMin /></button>
+        <button className="win-btn" title="最大化" onClick={() => window.bibiagent.window.maximize()}><IconMax /></button>
+        <button className="win-btn close" title="关闭" onClick={() => window.bibiagent.player.close()}><IconClose /></button>
       </div>
 
       <div

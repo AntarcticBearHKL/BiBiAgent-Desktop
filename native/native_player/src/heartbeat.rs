@@ -37,7 +37,7 @@ pub struct Heartbeat {
 }
 
 impl Heartbeat {
-    pub fn spawn(session: Arc<o11a1::bilibili::Session>, bvid: String, cid: u64) -> Self {
+    pub fn spawn(session: Arc<bibiagent::bilibili::Session>, bvid: String, cid: u64) -> Self {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("player-heartbeat".into())
@@ -76,12 +76,12 @@ fn unix_now() -> u64 {
 }
 
 fn run(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     bvid: String,
     cid: u64,
     messages: Receiver<Message>,
 ) {
-    let Some(runtime) = o11a1::bilibili::shared_runtime() else {
+    let Some(runtime) = bibiagent::bilibili::shared_runtime() else {
         log::line("heartbeat worker stopped reason=no-runtime");
         return;
     };

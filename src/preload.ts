@@ -80,7 +80,7 @@ export async function refreshFeedAfterLogin(
   report({ value: 0.06, step: '正在加载登录后的首页推荐…' });
   const feed = await callRaw<FeedVideo[]>('feed.home', { fresh: 0, count: STARTUP_FEED_COUNT });
   if (feed[0]?.pic) {
-    localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
+    localStorage.setItem('bibiagent:vinyl-cover', feed[0].pic);
   }
   if (feed.length) {
     cachedFeed = feed;
@@ -519,7 +519,7 @@ export async function preloadAll(
   cachedFeedFiltered = feedFiltered;
 
   if (feed[0]?.pic) {
-    localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
+    localStorage.setItem('bibiagent:vinyl-cover', feed[0].pic);
   }
   if (feed.length) {
     report({ value: 0.54, step: '正在加载首页预览…' });

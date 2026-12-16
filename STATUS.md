@@ -1,16 +1,16 @@
-﻿# O11A1 实现状态
+﻿# 哔哔姬（BiBiAgent）实现状态
 
-更新：2026-12-16
+更新：2026-12-17
 
-> 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.207\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 项目已更名为 **哔哔姬**（英文名 **BiBiAgent**）；旧版本 release 产物和旧 GitHub Releases 已全部删除，当前版本重新以 **0.1** 发布。
+> 桌面 `哔哔姬.lnk` 指向 `release-0.1\win-unpacked\BiBiAgent.exe`；独立 Agent 小窗口已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
 ### 应用外壳
 
 - **启动分流**：已保存账号先校验 `account.nav`；仍登录才显示极简加载并自动进入主页。返回 -101（会话已失效）时保留 last-account 记录、清除失效账号，直接进入扫码页并显示「登录已失效，请扫码重新登录」，不再带着死会话进入主界面。没有账号直接扫码。
-- **无账号登录页 5.5（单一最小表面 / 三种对象）**：整页铺首页同款暖纸 + 三组低饱和径向光晕 + 3px 点阵；居中一块 392px 暖纸小卡（24px 圆角、1px 发丝边、大投影）。扫码页卡内只允许三种对象：① 216px 二维码（没有独立白卡、边框、投影或 hover 抬起；浅色主题的二维码静区直接取登录表面色，和纸面融为一体；深色主题保留白色静区保证可扫；二维码生成中在同一个二维码位置显示模糊的二维码幽灵，不再有独立的小进度条）；② 一条 6px 加载条（扫码/等待态为不确定动画，启动/进入态为进度或不确定）；③ 一行 11.5px 进度说明文字，行高 1.75。**扫码页没有用户头像**，只有加载 / 登录成功态才在上方显示 104px 圆形头像（优先上次登录账号的真实 face，缓存在 `localStorage` 的 `o11a1:last-account`）。对象之间统一 22px 行距。没有品牌行、标题、副标题、上次登录胶囊、特性胶囊、SIGN IN、官方接口说明或任何按钮。启动无账号页、启动加载/进入页、应用内「账户 / 会员」退出后的扫码页全部复用同一个 `LoginSurface`，不再出现两套设计。 登录/退出时清空进程内画质档位缓存；正常 UGC 只要 `account.nav` 有效，playurl（`qn=80`、`fnval=4048`、`fourk=1`、`high_quality=1`）就会返回 720P/1080P 的 `dash.video`，非大会员只有 4K / 1080P+ 等高码率档被锁。
+- **无账号登录页 5.5（单一最小表面 / 三种对象）**：整页铺首页同款暖纸 + 三组低饱和径向光晕 + 3px 点阵；居中一块 392px 暖纸小卡（24px 圆角、1px 发丝边、大投影）。扫码页卡内只允许三种对象：① 216px 二维码（没有独立白卡、边框、投影或 hover 抬起；浅色主题的二维码静区直接取登录表面色，和纸面融为一体；深色主题保留白色静区保证可扫；二维码生成中在同一个二维码位置显示模糊的二维码幽灵，不再有独立的小进度条）；② 一条 6px 加载条（扫码/等待态为不确定动画，启动/进入态为进度或不确定）；③ 一行 11.5px 进度说明文字，行高 1.75。**扫码页没有用户头像**，只有加载 / 登录成功态才在上方显示 104px 圆形头像（优先上次登录账号的真实 face，缓存在 `localStorage` 的 `bibiagent:last-account`）。对象之间统一 22px 行距。没有品牌行、标题、副标题、上次登录胶囊、特性胶囊、SIGN IN、官方接口说明或任何按钮。启动无账号页、启动加载/进入页、应用内「账户 / 会员」退出后的扫码页全部复用同一个 `LoginSurface`，不再出现两套设计。 登录/退出时清空进程内画质档位缓存；正常 UGC 只要 `account.nav` 有效，playurl（`qn=80`、`fnval=4048`、`fourk=1`、`high_quality=1`）就会返回 720P/1080P 的 `dash.video`，非大会员只有 4K / 1080P+ 等高码率档被锁。
 - 登录页扫码使用 `login.qr` / `login.poll`，显示等待扫码、已扫码待确认、过期自动换码、登录成功；登录成功后重新拉取一次登录态推荐流，并在后台补载登录后才可用的页面数据，再自动进入。
 - **页面预载**：启动/登录期间把每个页面的默认首屏请求暖好——收藏、历史、下载、分区、番剧、直播、动态、消息、账户、养鱼，加上搜索热词/历史与首页推荐。结果进入一次性内存缓存，`call()` 首次命中直接返回；主页面优先，最多等 2.5 秒就先进入主页，剩余慢请求继续在后台完成。退出登录时清空缓存。
 - 二维码未扫码时保持「打开哔哩哔哩扫一扫」，86090 才显示「已扫码，请在手机上确认」；86038 自动换码。
@@ -55,12 +55,12 @@
 
 ### 播放器窗口（原生 Rust 覆盖层）
 
-- 播放统一打开 `native_player` 独立窗口（`O11A1NativePlayer`），视频按源比例铺在窗口里，比例不一致时只在一个方向补底色。
+- 播放统一打开 `native_player` 独立窗口（`BiBiAgentNativePlayer`），视频按源比例铺在窗口里，比例不一致时只在一个方向补底色。
 - **点击即出窗口**：窗口先以隐藏状态创建，加载层与工具条绘制完成后一次性 `ShowWindow`，不会先出现空白框；`video_view` / `playurl` 在后台线程解析，不再固定等待 2 秒。关闭时点击关闭格立即 `SW_HIDE`，随后才停止解码器 / 音频并保存状态，关闭手感不再卡顿。
 - 加载层复用原生覆盖层：首帧未到前整个舞台先铺满完整一块不透明首页暖纸 + 光晕 + 点阵，视频首帧到达后再贴在它上面，窗口不会透出桌面；居中在视频画面区（不是整窗）的首页暖纸提示卡——顶部旋转圆环 spinner，13px「正在加载视频 / 正在缓冲」标题，11px 状态说明；卡片与侧栏、工具条共用暖纸 + 光晕 + 点阵背景，完全不透明。加载期间 UI 以 60fps 重绘，圆环平滑旋转；已暂停不再显示居中卡：整个窗口四周是一圈 4px 蓝色描边，内侧 1px 发丝线，不再有内侧淡蓝光晕带；描边外缘与窗口 16px 圆角同心重合（同一圆心，四角没有缝隙），柔和边缘只由窗口阴影提供，全屏 / 最大化使用方角，工具条自动隐藏后描边仍保留。播放结束按暂停处理：同样只画整窗蓝色描边，不再显示暖纸状态卡或「空格」键帽。
 - 解析失败时窗口保持打开，显示错误卡片，点「重试」重新解析。
 - **关闭即释放额度**：原生窗口关闭后由引擎自动从播放器表移除，连续关闭 3 个后仍可继续打开新视频。
-- **顶部不再有固定信息条**：视频右上角只有**一枚暖纸关闭按钮**（36×36、10px 圆角，和侧栏同一套纸面 + 发丝边；悬停变珊瑚红、图标转白），不再有最小化 / 最大化，也不再使用深色玻璃胶囊。即使侧栏车道打开，按钮仍锚定视频右上角。按钮下方是同样暖纸的五行 Debug FPS 读屏（`画面 FPS x · y ms` + `弹幕 FPS x` + 网络 / 视频码率 + 缓冲秒数 + `UI FPS x`，与面板同一 Alibaba PuHuiTi 3.0 字体），**默认关闭**，由侧栏性能 tab 的「右上角性能显示」开关控制，窗口化和全屏都保持同一位置；弹幕帧率是独立图层的实测值，UI 帧率是整个覆盖层（工具栏、侧栏、HUD、动画）的实测 Present 值。播放窗口和任务栏按钮使用 `assets/o11a1.ico`：运行时给窗口设置 32 / 16px 两枚 HICON，`native_player.exe` 与 `o11a1-engine.exe` 也各自内嵌同一图标资源，任务栏、Alt-Tab 和 Explorer 都不再显示默认程序图标。
+- **顶部不再有固定信息条**：视频右上角只有**一枚暖纸关闭按钮**（36×36、10px 圆角，和侧栏同一套纸面 + 发丝边；悬停变珊瑚红、图标转白），不再有最小化 / 最大化，也不再使用深色玻璃胶囊。即使侧栏车道打开，按钮仍锚定视频右上角。按钮下方是同样暖纸的五行 Debug FPS 读屏（`画面 FPS x · y ms` + `弹幕 FPS x` + 网络 / 视频码率 + 缓冲秒数 + `UI FPS x`，与面板同一 Alibaba PuHuiTi 3.0 字体），**默认关闭**，由侧栏性能 tab 的「右上角性能显示」开关控制，窗口化和全屏都保持同一位置；弹幕帧率是独立图层的实测值，UI 帧率是整个覆盖层（工具栏、侧栏、HUD、动画）的实测 Present 值。播放窗口和任务栏按钮使用 `assets/bibiagent.ico`：运行时给窗口设置 32 / 16px 两枚 HICON，`native_player.exe` 与 `bibiagent-engine.exe` 也各自内嵌同一图标资源，任务栏、Alt-Tab 和 Explorer 都不再显示默认程序图标。
 - **播放器工具条**：改为和侧栏一致的**首页背景面板**——暖纸底 + 三组低饱和径向光晕 + 3px 细点阵，按 12px 圆角裁剪，1px 发丝边；完全不透明，视频不再透出，也不依赖磨砂模糊。弹窗仍使用 88% / 80% 半透明面板；加载提示卡使用同样的首页背景设计。深色 / 浅色各一套。
 - **移动端式模糊补边**：`Layout.stage` 始终是整个窗口，侧栏只覆盖右侧、不挤压画面。主视频按源比例 fit 并居中，绝不裁切；比例不符时，补边由同一帧的 1/8 分辨率、9×9 高斯模糊副本按 cover 铺满，不再使用纯色板或首页壁纸。弹幕范围使用整个 `layout.stage`，上下 / 左右补边区域同样参与滚动。
 - `stage_video_bounds()` 同时给视频变换和覆盖层使用；右上角玻璃钮、底部工具条和圆角遮罩都浮在画面与补边上。
@@ -103,7 +103,7 @@
   - 进阶进度条精修：面板改为 760×112，内边距收窄到左右 14 / 上下 12；时间标尺改为绝对时间刻度，播放时以 12px/s 连续滚动；5 秒长齿保持原高度并移除顶部横线，1 秒中线占 2/3，半秒短线占 1/3；时长范围之外的刻度统一改为全高灰色长线；拖动滚轮时指针离开控件立即按松开处理并提交 seek；工具栏 morph 延长到 440ms，使用 smootherstep 和更长的内容交叉淡入淡出。
   - 消息页加载态与空状态互斥：首次进入只显示「正在加载消息 / 正在加载私信」，不再同时显示「今天没有新消息」或「没有私信会话」；加载结束后才显示空状态。
   - 消息页空状态居中：列表为空时「今天没有新消息」在 tab 下方的内容区上下左右居中；有消息时列表仍从顶部开始。
-  - 私信同步与聊天 UI：消息页顶部 tabs 从「回复我的 / @我的 / 收到的赞 / 私信」合并为「私信 / 通知」两个：私信是默认主视图，通知把回复、@、赞三路数据并行拉取后按时间合并，用类型徽标区分，按天分组。通知页改为整窗全宽：顶部 tabs 与私信页共用同一条 43px 操作栏和同一基线，不再出现切换时高度跳动；列表去掉 920px 居中限制，通知卡片横向铺满内容区，改为 12px 圆角卡片 + 发丝边，日期分组保留。进入消息页时后台加载 `messages.dm.sessions`，私信 tab 显示会话未读总数；会话列表每 45 秒静默刷新；`MsgUnread` 增加 `chat` 并计入 total。已读私信状态持久化到 localStorage 的 `o11a1:dm-read:<mid>`：打开会话或用该会话发送消息时记录已读时间，`applySessions` 只在会话最新消息时间 <= 已读时间时把 unread 归零；切换 tab、刷新、重启后已读会话不会重新出现未读，新消息仍会正常计入。`DmSession` 增加从 `session_ts` / `ack_ts` 解析会话时间，修复会话列表时间空白。首次进入或切换 tab 数据未就绪时，页面只显示居中的「正在加载消息 / 正在加载通知」，tabs、列表和会话到齐后才显示。私信页改为全宽全高、无内嵌卡片 / 圆角 / 阴影的扁平双栏聊天布局：页面顶部间距收紧到 88px，聊天区一直延伸到窗口底；顶部是扁平下划线 tabs，右侧只留刷新按钮；左右两侧的小标题头都删除，左侧直接从会话列表开始，右侧直接从消息流开始。会话栏包含 38px 头像、名称、预览、时间、未读徽标和当前会话高亮，底部留 130px 滚动空间；消息流按日期分隔成气泡（自己右侧蓝色、对方左侧浅色），支持图片和加载更早；输入框悬浮在全局 dock 上方，避免聊天区占满高度后被 dock 挡住。发送接上 `messages.dm.send`：走 `web_im/v1/web_im/send_msg`，带 `csrf` / `csrf_token`、稳定 dev_id 和 WBI 签名，发送中乐观显示，失败回滚并显示 B 站 code；图片 / 表情消息暂不支持。B 站数组型系统提示（`msg_type=18`，如「对方主动回复或关注你前，最多发送1条消息」）由 `content_text` 解析并作为居中系统条显示，不再出现原始 JSON 或蓝色气泡。
+  - 私信同步与聊天 UI：消息页顶部 tabs 从「回复我的 / @我的 / 收到的赞 / 私信」合并为「私信 / 通知」两个：私信是默认主视图，通知把回复、@、赞三路数据并行拉取后按时间合并，用类型徽标区分，按天分组。通知页改为整窗全宽：顶部 tabs 与私信页共用同一条 43px 操作栏和同一基线，不再出现切换时高度跳动；列表去掉 920px 居中限制，通知卡片横向铺满内容区，改为 12px 圆角卡片 + 发丝边，日期分组保留。进入消息页时后台加载 `messages.dm.sessions`，私信 tab 显示会话未读总数；会话列表每 45 秒静默刷新；`MsgUnread` 增加 `chat` 并计入 total。已读私信状态持久化到 localStorage 的 `bibiagent:dm-read:<mid>`：打开会话或用该会话发送消息时记录已读时间，`applySessions` 只在会话最新消息时间 <= 已读时间时把 unread 归零；切换 tab、刷新、重启后已读会话不会重新出现未读，新消息仍会正常计入。`DmSession` 增加从 `session_ts` / `ack_ts` 解析会话时间，修复会话列表时间空白。首次进入或切换 tab 数据未就绪时，页面只显示居中的「正在加载消息 / 正在加载通知」，tabs、列表和会话到齐后才显示。私信页改为全宽全高、无内嵌卡片 / 圆角 / 阴影的扁平双栏聊天布局：页面顶部间距收紧到 88px，聊天区一直延伸到窗口底；顶部是扁平下划线 tabs，右侧只留刷新按钮；左右两侧的小标题头都删除，左侧直接从会话列表开始，右侧直接从消息流开始。会话栏包含 38px 头像、名称、预览、时间、未读徽标和当前会话高亮，底部留 130px 滚动空间；消息流按日期分隔成气泡（自己右侧蓝色、对方左侧浅色），支持图片和加载更早；输入框悬浮在全局 dock 上方，避免聊天区占满高度后被 dock 挡住。发送接上 `messages.dm.send`：走 `web_im/v1/web_im/send_msg`，带 `csrf` / `csrf_token`、稳定 dev_id 和 WBI 签名，发送中乐观显示，失败回滚并显示 B 站 code；图片 / 表情消息暂不支持。B 站数组型系统提示（`msg_type=18`，如「对方主动回复或关注你前，最多发送1条消息」）由 `content_text` 解析并作为居中系统条显示，不再出现原始 JSON 或蓝色气泡。
   - 私信错误提示修复：错误 toast 改用独立的 `toast-error` 修饰类，不再被全局 `.empty, .error` 的 64px 内边距 / 居中布局污染；长错误（如未关注时连续发私信的 code=21047）显示为紧凑红色胶囊和浅色文字，不再撑成巨大色块。错误 toast 统一在窗口正中弹出，停留 2.6 秒后自动消失；成功 toast 仍保持在底部。
   - 外部侧栏窗口与播放器使用同一套 16px GDI 圆角；拖动缩放期间保持方形轮廓跟随，松手后恢复圆角。
   - 评论侧栏：头部右侧改为「回复图标 + 条数」紧挨赞数；默认折叠时不再显示底部「查看全部 N 条回复」，点击评论头部 / 正文任意位置展开或收起，展开后底部保留「收起回复」和「加载更多回复」。独立侧栏窗口的滚动最大值、布局就绪和命中测试改读侧栏自己的 overlay，修复评论滚轮不滚动；18 条首屏实测滚轮目标 88 → 176 → …，到底后自动加载下一页。
@@ -120,11 +120,11 @@
   - 一起看视频内打点卡：`comment` / `ask` / `highlight` 是左下角暖纸（深色主题为深色玻璃）便签，带类型色条、时间、正文、关闭 X 和自动消失进度线，9–11 秒后自动收起；`skip_offer` 是更醒目的橙色描边卡片，头部显示 `开始 – 结束` 时间范围，正文下方只有「跳过 · 目标时间」主按钮和「保留」次按钮，点击卡片空白不会误跳。卡片按队列显示，跳过卡会优先于吐槽卡；多条同时到达时右上角显示 `+N`，当前卡收起后自动接上下一条，过期超过 25 秒的旧吐槽会被丢弃。卡片固定在工具条上方、字幕带左侧，不随控制条自动隐藏而跳动。
   - 限速工具：新增 `wait`，参数 `seconds` 默认 2、范围 1–5 秒，实际 `std::thread::sleep`，返回 `waited_s`；工具描述和系统提示要求连续调用 B 站接口过密时先等待，单次最多 5 秒，需要更久就重复调用。实测 `seconds=5` 工具行耗时 5001ms。
   - 网页搜索：新增 `web_search`，参数 `query` 和 `limit`（1–10，默认 6）。走 Bing 的免费 RSS 搜索接口（`format=rss`，不需要 API Key），返回标题、链接和摘要；Bing 无结果时回退 DuckDuckGo HTML / Lite。搜索使用独立 HTTP 客户端和浏览器 UA，不携带 B 站 Cookie；标题截断 160 字、摘要截断 500 字。系统提示要求站外资料用 `web_search`、引用时给链接，不编造搜索结果。实测 Agent 工具链搜索「Rust reqwest 教程」返回 3 条结果并正常转述。
-  - **Agent 双模式**：标题栏「主动 / 对话」切换，选择写入 `o11a1:agent-mode`。主动模式在后台独立线程持续巡逻：首页候选 → 跳过已看过 / 已判断 → 读取视频信息、官方字幕、热门评论和全片弹幕密度 → 模型按信息增量 / 论证链 / 操作价值 / 反常识 / 冲突 / 高价值片段 / 风险 / 个人相关性提炼 3–5 个重点 → 写入发现收件箱。低于 4 分或「不值得」不进入收件箱。巡逻低频持续（最短 60 秒一条），只读，直到用户停止；状态、当前视频、发现 / 跳过数通过 `fish.state` 实时回传。
+  - **Agent 双模式**：标题栏「主动 / 对话」切换，选择写入 `bibiagent:agent-mode`。主动模式在后台独立线程持续巡逻：首页候选 → 跳过已看过 / 已判断 → 读取视频信息、官方字幕、热门评论和全片弹幕密度 → 模型按信息增量 / 论证链 / 操作价值 / 反常识 / 冲突 / 高价值片段 / 风险 / 个人相关性提炼 3–5 个重点 → 写入发现收件箱。低于 4 分或「不值得」不进入收件箱。巡逻低频持续（最短 60 秒一条），只读，直到用户停止；状态、当前视频、发现 / 跳过数通过 `fish.state` 实时回传。
   - 主动过程：标题栏新增「本轮过程」按钮，按对话转录显示当前视频的完整系统提示词、起始消息和每一步工具：推荐视频（候选列表与耗时）→ 视频信息 → 字幕 → 评论 → 弹幕高能片段 → 模型判断（模型名、输入 / 输出 / 缓存 token、耗时）→ 收件箱写入 → 最终判断回复。顶部固定显示本轮累计输入、输出、缓存、总 token 和人民币费用；控制条也显示「发现 / 跳过 / token / 费用」。`fish.state` 新增 `active_agent`、`active_tokens_in`、`active_tokens_out`、`active_tokens_cached`、`active_cost_cny`；主动运行中页面按 1 秒轮询，过程实时刷新。
   - 主动缓存清理：「今日发现」标题右侧新增「清空缓存」，两次点击确认（3 秒内再点一次），巡逻运行中按钮禁用并提示先停止。`fish.agent.active.clear` 清空 `active_seen`、`active_findings`、本轮过程、发现 / 跳过计数和本轮 token / 费用；保留真实观看历史、口味记忆和旧 verdicts，因此清空后同一批视频可以重新被巡逻评估。
   - 检查面板：发现收件箱、口味记忆、本轮过程从独立窗口改为 Agent 页内浮层（sheet），不再创建 `agent.html` 窗口，也不写 `agent-*-window.json`；浮层铺在 Agent 列上方，点背景或右上角 × 关闭。收件箱「让 Agent 深挖」切到对话并预填问题，用户仍可修改后发送。
-  - 独立 Agent 合并：删除 `agent.html`、`src/agent/main.tsx`、`--agent` 启动参数、`O11A1 Agent.lnk`、独立工具 / 检查窗口及其 preload IPC；Agent 作为主程序「Agent」页（`#/fish`）直接渲染原独立窗口的单列对话 UI，保留 主动 / 对话 / 一起看、对话记录、用量、工具图标、空会话和输入框。旧 Fish 页的标题、Agent / 试验台 / 设置 tabs、旧 `AgentPanel` 和试验台组件全部删除；API Key / 模型设置移入「工具与设置」浮层。主壳顶部栏、底部 dock 保留，Agent 页内部滚动，输入框停在 dock 上方。
+  - 独立 Agent 合并：删除 `agent.html`、`src/agent/main.tsx`、`--agent` 启动参数、`BiBiAgent Agent.lnk`、独立工具 / 检查窗口及其 preload IPC；Agent 作为主程序「Agent」页（`#/fish`）直接渲染原独立窗口的单列对话 UI，保留 主动 / 对话 / 一起看、对话记录、用量、工具图标、空会话和输入框。旧 Fish 页的标题、Agent / 试验台 / 设置 tabs、旧 `AgentPanel` 和试验台组件全部删除；API Key / 模型设置移入「工具与设置」浮层。主壳顶部栏、底部 dock 保留，Agent 页内部滚动，输入框停在 dock 上方。
   - 被动模式：对话页保留只读 `favorites_audit` 审计，并新增写工具：`favorites_manage` 新建 / 改名 / 删除空夹，`favorite` 单视频添加 / 移除 / 覆盖，`favorites_assign` 按 bvid → 收藏夹数组的字典批量覆盖（只改字典列出的视频，空数组 = 取消全部收藏，一次最多 30 个）。删除空夹由工具内部调用收藏夹资源列表 API 实际校验：数量为 0 且第一页没有任何视频才执行删除；非空夹直接拒绝；默认收藏夹受保护不可删。B 站删除接口参数是 `media_ids`（复数），旧代码用的 `media_id` 会返回 -400，已修复。
   - 收藏夹分页：`favorites` 改成切片读取，支持 `page` / `page_size`（B 站收藏夹接口每页最多 20，传 30/50 会返回 -400，工具已限制到 20），返回 `total`、`total_pages`、`has_more`、`next_page`。读取默认收藏夹 111 条时按 6 页读完，不再只能看到前 20 条。`favorites_audit` 仍每夹抽样一页，用于概览。
   - **收藏夹默认夹修复**：`favorites` 和 `favorites_audit` 改用 `fav_folders_all(0)` 的完整列表。此前它们复用了「收藏夹推荐」的 `fav_folders()`，会把标题为「默认收藏夹」的夹子过滤掉，导致工具只看到 2 个夹、3 条视频；实际账号是 3 个夹、134 条视频。现在分类列表返回默认夹的真实 `folder_id`（实测 153937615）和 131 条计数，并带 `is_default: true`；传入该 id 可读取默认夹视频；审计也包含默认夹，空夹建议明确不会建议删除默认夹。
@@ -150,14 +150,19 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.1.0 项目更名为哔哔姬（BiBiAgent），版本重置为 0.1 并清理全部旧发布**：
+  - 项目、仓库与可执行文件统一改名：npm 包名 `bibiagent`、appId `com.bibiagent.app`、Windows 可执行文件 `BiBiAgent.exe`、Rust 引擎 `bibiagent-engine.exe`、Rust crate `bibiagent-core` / `bibiagent-engine`、图标 `assets/bibiagent.ico`、自定义协议 `bibiagent-media`、预加载 API `window.bibiagent`、环境变量 `BIBIAGENT_*`、注册表 `HKCU\Software\BiBiAgent`、默认工作区 `Documents\BiBiAgent Workspace`、原生窗口类 `BiBiAgentNativePlayer` / `BiBiAgentPlayerSidebar` 等；本地仓库目录改为 `D:\Dev\BiBiAgent`，GitHub 仓库改为 `AntarcticBearHKL/BiBiAgent`。
+  - 用户可见名称改为「哔哔姬」：窗口标题、登录/启动品牌字、设置页版本行、托盘提示与菜单、下载完成气泡、播放器窗口标题、AI 系统提示词等全部使用新中文名；英文技术名统一为 BiBiAgent。
+  - 旧发布清理：删除本地全部 `release/` 与 `release-0.9.*` 构建目录（约 68 GB）；删除全部旧 GitHub Releases 与旧 git tag；版本号从 0.9.207 重置为 `0.1.0`，新建 tag `v0.1` 并发布 0.1。
+  - 开发/打包与界面验证：Electron 隔离 profile + mock 模型 + 真实 B 站视频实测新名字下的启动、原生播放器、WebView2 AI 侧栏（标题/速览/推荐加载正常，mock 分析 1 次，原生侧栏窗口 owner=播放器窗口，`electronAiWindows=0`）；打包版 `BiBiAgent Setup 0.1.0.exe` 实测同样通过。
 - **0.9.207 AI 陪看侧栏不再使用 Electron 窗口，改为原生播放器的 owned 侧栏窗口 + WebView2**：
   - 彻底移除 Electron 中的 AI BrowserWindow / `syncAiWindow` / `attachAiOverlay` / `prewarmAiSidebar` / `regenerateAiSidebar` / `ai:context` / `ai:close` / `ai:open-video` 一整套浮层逻辑；运行时不再存在任何 Electron AI 窗口。
   - AI 页签现在直接复用普通侧边栏的原生窗口：同一个 `window::create_sidebar(owner)` 创建的 owned `WS_POPUP` 侧栏窗口（`WS_EX_TOOLWINDOW`，owner=播放器窗口），由 `window::position_sidebar` 在 `WM_MOVE` / `WM_SIZE` 同帧定位、`window::show_sidebar` 显隐，随播放器一起激活、最小化、恢复、全屏和落入其他窗口后面；层级不再依赖任何 `SetWindowLongPtr(owner)` / 手动 z-order 补丁。全屏时该 owned 侧栏窗口同样贴在播放器右侧 360px 车道上。
-  - AI 页面的既有 React 界面原样运行在 WebView2 中（`native/native_player/src/ai_webview.rs`），WebView2 子窗口挂在这个原生侧栏窗口里；通过 WebView2 virtual host `https://o11a1.ai/ai.html` 映射到开发版 `dist/` 或打包后的 `resources/runtime/ai/`，不依赖 file:// 模块加载。WebView2 Loader 静态链接，无需额外 DLL；WebView2 用户数据在 `data/webview2`。
-  - 页面桥接：启动注入脚本把原有 `window.o11a1.call` / `ai.context` / `ai.close` / `ai.openVideo` / `ai.onContext` / `ai.openPoster` / `app.navigateMain` / `settingsChanged` 映射到 `chrome.webview.postMessage`；原生播放器线程直接处理本地 `player.status`、`player.command seek`、`__ai.context`、`__ai.close`、`__ai.openVideo`（同窗口 `begin_source_replace`）、`__ai.openPoster` / `__ai.navigateMain`（经 `main.action` 事件交 Electron 主窗口），其余 `ai.sidebar.*` / `fish.*` / `poster.*` / `settings.get` 经 `SharedState` 队列交引擎 sidecar 并发 `dispatch` 后回传。进入 AI 页签 / 重新打开 / 切换视频仍先 `ai.sidebar.forget` 再提升 `revision` 推送 `aiContext`，页面重新请求分析，保持不落盘、每次进入重新生成。
+  - AI 页面的既有 React 界面原样运行在 WebView2 中（`native/native_player/src/ai_webview.rs`），WebView2 子窗口挂在这个原生侧栏窗口里；通过 WebView2 virtual host `https://bibiagent.ai/ai.html` 映射到开发版 `dist/` 或打包后的 `resources/runtime/ai/`，不依赖 file:// 模块加载。WebView2 Loader 静态链接，无需额外 DLL；WebView2 用户数据在 `data/webview2`。
+  - 页面桥接：启动注入脚本把原有 `window.bibiagent.call` / `ai.context` / `ai.close` / `ai.openVideo` / `ai.onContext` / `ai.openPoster` / `app.navigateMain` / `settingsChanged` 映射到 `chrome.webview.postMessage`；原生播放器线程直接处理本地 `player.status`、`player.command seek`、`__ai.context`、`__ai.close`、`__ai.openVideo`（同窗口 `begin_source_replace`）、`__ai.openPoster` / `__ai.navigateMain`（经 `main.action` 事件交 Electron 主窗口），其余 `ai.sidebar.*` / `fish.*` / `poster.*` / `settings.get` 经 `SharedState` 队列交引擎 sidecar 并发 `dispatch` 后回传。进入 AI 页签 / 重新打开 / 切换视频仍先 `ai.sidebar.forget` 再提升 `revision` 推送 `aiContext`，页面重新请求分析，保持不落盘、每次进入重新生成。
   - 窗口合成：AI 页签激活时原生侧栏窗口暂时释放 DirectComposition root visual，让 WebView2 子窗口直接显示；切回信息 / 评论 / 设置等原生页签时自动重建 composition target 并恢复原生绘制（已实测切回「信息」页正常显示）。AI 页签会临时去掉侧栏窗口的 `WS_EX_NOACTIVATE` 并在 `WM_MOUSEACTIVATE` 返回 `MA_ACTIVATE` 让输入框能获得键盘焦点，其他页签仍保持原本不激活播放器的行为；切离 AI 页签会恢复 `WS_EX_NOACTIVATE`。
   - 打包：`scripts/package.ps1` 在 renderer 构建后把 `dist/ai.html`、`ai-*` / `api-*` 资源和字体复制到 `runtime/ai/`，随 `extraResources` 进入 `resources/runtime/ai/`。
-  - 验证：`native_player` 单测与 doc-test 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：AI 侧栏显示在 `O11A1PlayerSidebar` 原生 owned 窗口中，`GetWindowLongPtr(owner)==player hwnd`，`electronAiWindows=0`；WebView2 DOM 加载完整速览（标题 / UP / 速览 / 高能点 / 推荐），初始后台分析 1 次，切到信息页再切回 AI 后分析请求递增（重新生成）；点击高能点通过本地桥接 seek 到 10.7s；点击输入框后 `activeElement=INPUT`、前景为侧栏窗口，键盘输入写入输入框，提交后出现用户气泡与 AI 回答、mock 请求从 1 变 2；信息页切回后原生 DirectComposition 重建并正常显示信息侧栏，再切回 AI 显示 WebView2 内容；全屏时侧栏窗口矩形贴合播放器右侧 360px 车道（`innerH=1080`）且层级在播放器上方，退出全屏恢复窗口车道；最小化自动隐藏侧栏、恢复后显示；主界面激活时 `主界面 > 侧栏 > 播放器`，播放器激活时 `侧栏 > 播放器 > 主界面`；`openVideo` 桥接返回 `{ok:true}`；关闭播放器后侧栏窗口随 owner 销毁、引擎保持正常。
+  - 验证：`native_player` 单测与 doc-test 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：AI 侧栏显示在 `BiBiAgentPlayerSidebar` 原生 owned 窗口中，`GetWindowLongPtr(owner)==player hwnd`，`electronAiWindows=0`；WebView2 DOM 加载完整速览（标题 / UP / 速览 / 高能点 / 推荐），初始后台分析 1 次，切到信息页再切回 AI 后分析请求递增（重新生成）；点击高能点通过本地桥接 seek 到 10.7s；点击输入框后 `activeElement=INPUT`、前景为侧栏窗口，键盘输入写入输入框，提交后出现用户气泡与 AI 回答、mock 请求从 1 变 2；信息页切回后原生 DirectComposition 重建并正常显示信息侧栏，再切回 AI 显示 WebView2 内容；全屏时侧栏窗口矩形贴合播放器右侧 360px 车道（`innerH=1080`）且层级在播放器上方，退出全屏恢复窗口车道；最小化自动隐藏侧栏、恢复后显示；主界面激活时 `主界面 > 侧栏 > 播放器`，播放器激活时 `侧栏 > 播放器 > 主界面`；`openVideo` 桥接返回 `{ok:true}`；关闭播放器后侧栏窗口随 owner 销毁、引擎保持正常。
 - **0.9.206 修复 AI 侧栏绑定 owner 后层级未抬到播放器上方，导致 AI 落在主界面 / 视频后面**：
   - 根因：`SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner)` 只写入 owner 字段，不会移动窗口的 z-order。Electron AI 浮层是在播放器窗口已 `show_player` / `raise_new_window` 之后才异步绑定 owner 的，因此浮层仍停在播放器下方；点击播放器前，视频窗口在前、主界面和 AI 浮层在后；再点主界面后变成「主界面 > 视频 > AI」——AI 被夹在主界面和视频后面，正是用户看到的现象。Windows 只在下次 owner 被 activate 时才顺手把 owned 窗口抬上去。
   - 修复：`window::stack_ai_overlay_above_owner` 在绑定 owner 时把浮层用 `SetWindowPos` 插到 owner 正上方（锚点是当前位于 owner 之上的窗口，owner 在顶层时用 `HWND_TOP`，并先对齐 topmost band），之后 Windows 原生保持「AI 紧贴播放器上方」的 owned 组；`WM_ACTIVATE`（WA_ACTIVE / WA_CLICKACTIVE）再次兜底校正，避免恢复 / 重激活时掉队。Electron `attachAiOverlay` 的 `player.ai.attach` 失败（例如播放器尚未注册）时清空已绑定标记，下个 `player.state` 自动重试；引擎 `player.ai.attach` 找不到播放器时返回明确错误而不是静默成功。
@@ -245,7 +250,7 @@
   - 工具调用拆成「工具调用」与「工具调用结果」两个独立折叠块：调用块显示参数，结果块显示输出 / 图片 / 错误；工具执行期间结果块先建立并显示等待光标；旧历史中的合并工具行在渲染时自动拆分兼容。
   - 所有对话块（用户消息、思考、工具调用、工具调用结果、回复、错误）都显示调用时间（本地 `HH:MM:SS`，跨天带日期）与耗时；`AgentStepView.at` 记录 Unix 毫秒创建时间，更新时保留原始调用时间。
   - 对话模型请求改为 SSE 流式（`stream: true` + `stream_options.include_usage`）：每轮先建立「思考」块再发请求，推理与回复增量实时写入块中；运行中的思考 / 回复 / 结果块默认展开并带闪烁光标，回复块在首个正文增量到达时自动建立并流式填充。
-  - 对话进行中前端轮询加快到 100ms，流式增量后端约 60ms 合并刷新一次；非流式 JSON 响应仍可回退解析；新增内部 QA 覆盖 `O11A1_MODEL_ENDPOINT`。
+  - 对话进行中前端轮询加快到 100ms，流式增量后端约 60ms 合并刷新一次；非流式 JSON 响应仍可回退解析；新增内部 QA 覆盖 `BIBIAGENT_MODEL_ENDPOINT`。
 - **0.9.185 Agent 顶栏精简、历史记录与工具改为独立标签页**：
   - 顶栏右上角移除与「统计」标签重复的统计按钮，以及对话记录、工具两个图标入口；对话标签下只保留「新对话」+。
   - 新增「历史记录」标签页：展示全部已保存对话（条数、更新时间、用时 / token / 费用）、单个删除、新对话，并提供两段确认的「清空」按钮；新增 engine RPC `fish.agent.chat.clear` 清空全部对话记录及工作目录并开启新对话。
@@ -267,7 +272,7 @@
   - `rec_record` 写入新组时只保留最新 50 个 `home*` 批次（按 `created_at DESC, id DESC` 删除超出部分并级联删除 `rec_items`），同时清掉旧的 `chat` 组。
   - `analyze_taste` 改为“初步观察 + 可测试方向”：输出 `observations / tentative_likes / tentative_avoids / next_test`；prompt 禁止绝对化词语，未点开 / 短观看不等同于不喜欢；后端按样本强制 `confidence`（少于 5 批或点开少于 3 个一律 `low`，最高 `medium`）并生成 `sample_note`。注入对话的分析块改为「首页视频流点击观察（初步，样本有限）」，明确要求不得对用户说绝对偏好。
 - **0.9.180 汇总应用全部变更并重新打包**：
-  - 合并共享仓库中 0.9.179 之后播放器端的全部改动，统一构建 renderer / sidecar engine / native player，解决测试期间免安装目录 `runtime\o11a1-engine.exe` 被单独构建的 `native_player.exe` 覆盖导致的引擎通信冲突（主界面停留在启动引擎、播放器自动打开默认视频）。
+  - 合并共享仓库中 0.9.179 之后播放器端的全部改动，统一构建 renderer / sidecar engine / native player，解决测试期间免安装目录 `runtime\bibiagent-engine.exe` 被单独构建的 `native_player.exe` 覆盖导致的引擎通信冲突（主界面停留在启动引擎、播放器自动打开默认视频）。
   - 播放器侧新增：评论回复每次加载 5 条；性能页移入设置并移除工具栏按钮；单 P 视频隐藏分 P 标签与工具栏按钮；倍速滚轮并入精准定位面板底行；赛博松树按钮移到设置旁边；工具栏新增 AI 区域与独立侧栏占位。
   - 保留 0.9.179 的预取 / 左键替换表示统一、悬停热通道、普通预取并发 2、视口预热 6 张卡和 180 秒解析缓存。
 - **0.9.179 修复预取与左键替换画质不一致，预热真正命中**：
@@ -323,7 +328,7 @@
   - 新增 `Layout::comments_area`：从车道左缘到右缘、从 tab 下方到窗口底部；头部、排序 dock、行宽、图片流、分隔线和「加载更多回复」按钮全部改用这个区域，左右各只保留 14px 文字内边距。
   - 滚动裁切、命中测试和最大滚动值同步改用 `comments_area`，底部不再留 16px 空白。
   - 实测深色 / 浅色 1920×1080 全屏：评论直接铺满 360px 车道宽度直到窗口底部，浅色下无独立白底，头像、图片、时间与最新 / 最热排序均正常。
-- **0.9.168 评论区按 O11A1 移动端重新搬运**：
+- **0.9.168 评论区按 BiBiAgent 移动端重新搬运**：
   - 旧评论 UI 代码整体删除：BiliPai 排序头 + 数量、蓝色昵称行、等级 / UP / 官方 / 粉丝牌标识、回复 / 点赞 / 点踩操作行、灰底楼中楼盒子、固定输入条、图片 / 发送按钮、更多菜单和评论预览浮层全部移除。
   - 头部改为移动端 `CommentsPanelViewController`：56px 高「评论」16px 粗体，右侧 105×36 dock 内两枚 46×30 文字按钮「最新 / 最热」，选中项白色加粗、未选中灰色；底部 18px 内缩 0.5px 发丝线。
   - 顶层行按移动端重排：38px 圆头像、14px 半粗名称、位置 / 点赞 / 回复 / 时间四段指标，16.5px / 26px 正文、0.9 前景色，图片 136px 高度按原始比例横向流式换行，圆角 9px、间距 6px；非首行 31px 处画 0.75px 分隔线，标题再下移 15.5px。
@@ -438,7 +443,7 @@
 - **0.9.146 视频每 10 秒关键词 JSON**：
   - 新增引擎 API `video.keywords`：参数 `{ bvid, interval_s = 10, include_text = false }`，返回 `{ bvid, cid, title, interval_s, source, segments: [{ start_s, end_s, keywords, text? }] }`。
   - 按官方字幕切固定窗口（默认 10 秒），模型为每个窗口提取尽可能多的关键词；没有官方字幕时返回 `source: "none"`，不报错。
-  - 新增 Agent 工具 `video_keywords`，聊天里可以直接要每 10 秒关键词 JSON；RPC 也可以从 `window.o11a1.call('video.keywords', ...)` 调用。
+  - 新增 Agent 工具 `video_keywords`，聊天里可以直接要每 10 秒关键词 JSON；RPC 也可以从 `window.bibiagent.call('video.keywords', ...)` 调用。
   - 实测 `BV1fjyqzwECg`（2:20）：14 段、82 个关键词，单次调用约 6.7 秒。
 - **0.9.145 画报改成极简看图报告**：
   - 生成提示改成：一句不超过 20 字的总评 + 1–3 个关键片段/图；不再生成 takeaways、actionables、appreciation、tags、value_note、take、next_question，也不再生成 text 块。
@@ -487,10 +492,10 @@
   - 导出优化：不再继承播放器的 Anime4K / 120fps 插帧；默认 30fps、插帧关闭、画质增强关闭；GIF 默认 15fps 并只提供 12/15/24/30；缩放按压缩程度使用 lanczos / bicubic / bilinear；NVENC / x264 / x265 / SVT-AV1 / aom / VP9 的 preset 随「高画质 / 平衡 / 小体积」加速；GIF「小体积」上限降到 480 宽。
   - 实测：15 秒 480P 30fps MP4（无弹幕、无插帧/增强）3.66 秒完成；15 秒 GIF（默认关闭 Anime4K）4.31 秒完成；关闭再打开剪辑窗口，第二次仍正常显示预览。
 - **0.9.136 Agent 独立工作区**：
-  - 安装器新增「Agent 工作区」页：可选择或新建一个文件夹，默认 `文档\O11A1 Workspace`；安装时创建该文件夹并把路径写入 `HKCU\Software\O11A1\Workspace`，卸载不删除工作区文件。
+  - 安装器新增「Agent 工作区」页：可选择或新建一个文件夹，默认 `文档\BiBiAgent Workspace`；安装时创建该文件夹并把路径写入 `HKCU\Software\BiBiAgent\Workspace`，卸载不删除工作区文件。
   - 首次启动读取安装器路径并写入 `settings.json` 的 `workspace_dir`；设置 → 系统新增「Agent 工作区」，可打开或更换，换完立即生效。
   - Agent 新增 `workspace_list` / `workspace_read` / `workspace_write` / `workspace_mkdir` 四个工具，可递归列目录、读文本或 base64、写/追加文本或 base64、递归建文件夹。
-  - 工作区限制在 Rust 层强制执行：只接受工作区内相对路径，拒绝 `..`、绝对路径、盘符、UNC、数据流标记、符号链接与 junction 逃逸；每层已存在目录都 canonicalize 后比较根目录。工作区本身不能是 O11A1 数据目录、它的父目录或子目录，避免 Agent 碰到设置、账号、token 和 fish.db。读取默认 64 KB（最大 256 KB），写入上限 8 MB，列目录最多 500 项。
+  - 工作区限制在 Rust 层强制执行：只接受工作区内相对路径，拒绝 `..`、绝对路径、盘符、UNC、数据流标记、符号链接与 junction 逃逸；每层已存在目录都 canonicalize 后比较根目录。工作区本身不能是 BiBiAgent 数据目录、它的父目录或子目录，避免 Agent 碰到设置、账号、token 和 fish.db。读取默认 64 KB（最大 256 KB），写入上限 8 MB，列目录最多 500 项。
   - 实测：路径逃逸单测通过；工作区读写 / 递归列表 / 建目录单测通过；Agent schema 工具数 38 → 42。
 - **0.9.134 赛博松树改为单预览 + 画面裁剪**：
   - 剪辑窗口改成一块大预览：时间轴点哪里，预览就截取哪一帧；拖选区或两端圆点仍用来定开始 / 结束，也可以先点时间轴，再点「设为起点 / 设为终点」用两次位置定范围。
@@ -561,7 +566,7 @@
 - **0.9.122 赛博松树独立剪辑窗口**：
   - 赛博松树不再占用播放器侧栏或设置：原生工具栏的松树按钮现在请求 Electron 单独打开一块 960×880 剪辑窗口。视频窗口留在原位并自动暂停，不再把播放窗口嵌进剪辑页；关闭剪辑窗口后视频窗口保持原来的位置和可见状态。
   - 剪辑窗口顶部并排显示「开始 / 结束」两张真实首尾帧，不在窗口内播放视频。拖动时间轴、拖框选区或直接改起止时间都会重新截取；旧图先留着，新帧到达后替换，并显示「更新中…」。
-  - 首尾帧由原生播放器按当前视频源和请求头直接调用 FFmpeg 抽一张 960px JPEG。请求带序号，只有最新一次能写入；晚到的旧任务会丢掉自己的文件。图片写在 `data/cache/clip_frames`，通过 `o11a1-media://` 只读协议加载，最多保留每条边两张。
+  - 首尾帧由原生播放器按当前视频源和请求头直接调用 FFmpeg 抽一张 960px JPEG。请求带序号，只有最新一次能写入；晚到的旧任务会丢掉自己的文件。图片写在 `data/cache/clip_frames`，通过 `bibiagent-media://` 只读协议加载，最多保留每条边两张。
   - 时间轴保留拖框选区、两端圆点、滚轮寻址、Ctrl+滚轮缩放、Shift / Alt 微调起止。导出仍由原生播放器完成：分辨率、插帧、帧率、弹幕开关、弹幕范围、弹幕百分比、画质增强、MP4 / WebM / GIF、压缩算法和压缩程度全部沿用。
   - 设置页的赛博松树行已移除，功能只从原生播放器工具栏进入。
   - 实测：9:11 视频打开后首尾帧立即出现；拖框把范围从 01:00.371–01:15.371 改为 02:01.220–02:56.320 后，两张图在 1 秒内同步更新；剪辑窗口关闭后原视频窗口仍在 80,60 且可见。
@@ -574,7 +579,7 @@
   - 湖泊改为画报库：每份画报是一篇独立长页，卡片封面 + 标题 + 总结，点击进入单独页面阅读。
   - 画报内容由有序块组成：不重要的过程用文字总结；关键段落插入 1–20 秒短片，点击就在文字中间用内嵌播放器播放；只需一个关键画面的用单张图。
   - Agent 新工具 `make_poster`：接收标题、总览、标签和 text / clip / image 块，后台从 B 站源切割短片、抽帧、写 `poster.json`，完成后自动出现在湖泊。
-  - 画报页包含封面、标题、作者、日期、摘要、标签和正文；视频通过 `o11a1-media://` 只读协议加载，限制在 `cyber_lake/posters` 内，路径支持 C: / D: 盘和中文目录。
+  - 画报页包含封面、标题、作者、日期、摘要、标签和正文；视频通过 `bibiagent-media://` 只读协议加载，限制在 `cyber_lake/posters` 内，路径支持 C: / D: 盘和中文目录。
   - 湖泊页 3 秒刷新，生成时显示进度和取消，完成后弹出提示；保留删除画报。
   - 实测：Agent 生成 4 块画报（2 段视频 + 1 张图 + 文字），4 秒 720p 短片约 3–5MB；湖泊卡片、单独页面、内嵌视频播放、C 盘媒体路径和进度横幅均通过。
 - **0.9.119 赛博湖泊只读**：
@@ -981,9 +986,9 @@
   - 历史页新增 `page-history` 作用域，统一 `padding-top: 90px`（72px 顶栏 + 18px 间距），桌面和 1260px / 720px 响应式断点下都生效。
   - 工具栏上方和下方现在都是 18px；实测 1440×900：顶栏底部 72，工具栏 90–120，第一张卡 138。
 - **0.9.19 播放窗口并入主窗口任务栏分组**：
-  - 原生播放窗口由 `o11a1-engine.exe` 创建。Windows 任务栏按 AppUserModelID 分组，引擎之前没有设置，所以播放窗口单独占一个 `o11a1-engine.exe` 图标。
-  - 引擎启动时和创建播放窗口前设置 `com.o11a1.electron`，与 Electron 主窗口的 `app.setAppUserModelId` 以及安装包 appId 一致；任务栏把主窗口和所有播放窗口折叠成同一个 O11A1 按钮。
-  - 实测 UI Automation：打开播放窗口后任务栏按钮从 `O11A1 - 1 running window` 变成 `O11A1 - 2 running windows`，Appid 仍为 `com.o11a1.electron`；关闭后回到 1，不再出现 `o11a1-engine.exe` 分组。
+  - 原生播放窗口由 `bibiagent-engine.exe` 创建。Windows 任务栏按 AppUserModelID 分组，引擎之前没有设置，所以播放窗口单独占一个 `bibiagent-engine.exe` 图标。
+  - 引擎启动时和创建播放窗口前设置 `com.bibiagent.electron`，与 Electron 主窗口的 `app.setAppUserModelId` 以及安装包 appId 一致；任务栏把主窗口和所有播放窗口折叠成同一个 BiBiAgent 按钮。
+  - 实测 UI Automation：打开播放窗口后任务栏按钮从 `BiBiAgent - 1 running window` 变成 `BiBiAgent - 2 running windows`，Appid 仍为 `com.bibiagent.electron`；关闭后回到 1，不再出现 `bibiagent-engine.exe` 分组。
   - 多播放窗口、迷你模式、置顶和现有播放 / 缓存逻辑不变。
 - **0.9.18 右键长按刷新不再打开视频**：
   - 新增 `rightClickGuard` 手势仲裁：右键按下时记录手势；短按仍然打开新窗口，长按触发 400ms 刷新环后，挂起的卡片打开动作会被取消。
@@ -1053,7 +1058,7 @@
   - **坏包不再杀死解码器**：进程内零拷贝解码器设置 `fflags=+discardcorrupt`、`err_recognition=AV_EF_IGNORE_ERR`。`avcodec_send_packet` / `avcodec_receive_frame` 的 `Invalid data` 只丢当前包并等待下一个关键帧，连续错误 900 个包才判定解码器真死。外部 ffmpeg 早就带 `-fflags +discardcorrupt`，现在进程内路径行为一致。
   - **音视频一起停、一起走**：视频队列降到 2 帧且 400 ms 没有新画面时，立即暂停音频设备并冻结时钟；等队列回到 8 帧、缓存前方连续有 2.5 秒数据后再从同一位置一起恢复。网络卡顿不再让音频先跑 1 秒、再靠 `av catch-up` seek 追画面。0.9.3 的看门狗已删除。
   - 验证：4K HEVC 60 → 120 Hz 插帧稳定 queue=12；人为在 30 MB 处写坏 4 KB，日志出现 `zerocopy skipped packet error`，画面继续解码到文件尾；把 4K AVC 限速到码率一半，音频/视频同步暂停和恢复，`av_gap` 保持在 230 ms 内，没有一次 catch-up seek；87 个 Rust 测试通过。
-- **0.9.3 播放日志与临时看门狗（0.9.4 已移除）**：完整日志写入 `O11A1_HOME/logs/player.log`（8 MB 两代）。当时加入的“5 秒无新帧自动 seek”只是临时兜底，会把一次网络等待变成跳内容，0.9.4 已删除，改为音视频同停同起。
+- **0.9.3 播放日志与临时看门狗（0.9.4 已移除）**：完整日志写入 `BIBIAGENT_HOME/logs/player.log`（8 MB 两代）。当时加入的“5 秒无新帧自动 seek”只是临时兜底，会把一次网络等待变成跳内容，0.9.4 已删除，改为音视频同停同起。
 - **0.9.2 关闭视频恢复主界面**：关闭视频窗口后统一调用 `restoreMainWindow`：主窗口若被最小化则 restore，若关闭到托盘则 show，然后 focus。覆盖玩家点视频窗口 X / Alt+F4、播放结束自动关闭、Electron 播放器关闭、以及 `player.state open=false` 所有关闭路径；不再出现关掉视频后主界面也一起消失。
 - **A/V 同步**：音频设备时钟是唯一主时钟（有音频时 `position_now` 始终读设备位置，不再依赖 `audio_master` 开关）；视频按音频位置取帧，晚到帧直接丢弃。
   视频解码跟不上实时（4K / 硬解降速）时，画面时间戳会持续落后音频，旧实现会把每个解码出来的帧依次播放，形成“视频慢放、声音正常”的永久漂移；
@@ -1076,7 +1081,7 @@
   - 点赞 / 投币 / 收藏 / 分享四个等宽单元。图标与颜色按 iOS pastel：点赞为粉色描边，已赞为实心并带 0.7→1 弹簧和放大环；投币为灰币（0）/ 金币（1）/ 两枚错位金币（2），0→1 从底部翻转、1→2 弹出，第三次投币抖动并提示「最多投 2 枚硬币」；分享第四格显示「分享」/「已复制」。
   - 收藏改为侧栏内抽屉：实时拉取收藏夹，行内立即加入 / 移除，单项计数与「已选 N 个」即时更新，支持滚轮滚动；底部「新建收藏夹」打开居中弹窗，可输入名称、取消 / 创建，Esc 关闭。侧栏窗口补上键盘消息转发，外部侧栏获得焦点时也能输入。
   - 分享优先调用 `x/share/click` 的官方 `data.content`，失败回退 `《标题》 https://www.bilibili.com/video/{bvid}`；复制成功后 1.2 秒显示「已复制」。
-  - 实测 1046×588 播放器、360×588 外部侧栏：标题 / UP 间距收紧，四格操作正常；默认收藏夹 5→6→5 行内切换，「已选」0→1→0；新建收藏夹弹窗输入 `test`，取消不改账号；分享写入官方短链文案；点赞 1262→1263→1262 且实心图标正确。`cargo test -p native_player` 105 通过，`o11a1-core` 304 通过。
+  - 实测 1046×588 播放器、360×588 外部侧栏：标题 / UP 间距收紧，四格操作正常；默认收藏夹 5→6→5 行内切换，「已选」0→1→0；新建收藏夹弹窗输入 `test`，取消不改账号；分享写入官方短链文案；点赞 1262→1263→1262 且实心图标正确。`cargo test -p native_player` 105 通过，`bibiagent-core` 304 通过。
 - **0.9.70 视频卡统一为移动端 Bilibili 模式**：
   - 首页、搜索、收藏、历史、UP 页和分区页的 `VideoGrid` 统一成移动端 Bilibili 网格卡：封面左下是作者、右下是时长；封面下标题最多两行；再下一行左侧播放量、右侧相对发布时间。
   - 卡片统一表面、发丝边和 24px 圆角；标题使用 74% 墨色；播放量按 1万 / 10万 / 100万 / 1000万 分五档取色，发布时间沿用 1天 / 7天 / 30天 / 90天 / 1年 色阶；播放量不再用 `k`，改回移动端的 万 / 亿 格式。
@@ -1144,105 +1149,105 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.207.exe`（248,762,569 字节，SHA-256 `EA13433A0589D402C8EF34A87AB6210E072808C6C8251786301E178D870E1CB2`；含 FFmpeg、WebView2 静态 Loader 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.207/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.207 验证：`native_player` 122 项单测与 1 项 doc-test 通过，`node --check electron/main.cjs`、`npm run typecheck`、`scripts/package.ps1` 通过；开发版隔离 profile 实测：AI 侧栏由 `O11A1PlayerSidebar` 原生 owned 窗口承载、`electronAiWindows=0`，WebView2 加载完整速览与推荐（mock 分析 1 次），切信息页再回 AI 后 mock 分析递增（重新生成），输入框真实鼠标点击后 `activeElement=INPUT` 且前景为侧栏窗口，键入 `hello` 进入输入框，提交后出现用户气泡与 AI 回答且 mock 请求 1→2，高能点点击 seek 到 10.7s，信息页切回时重建 DirectComposition 并正常显示，全屏侧栏窗口矩形贴右侧 360px 车道且 `innerH=1080`，最小化隐藏/恢复显示，主界面激活 `主界面>侧栏>播放器`、播放器激活 `侧栏>播放器>主界面`，`openVideo` 桥接返回 `{ok:true}`，关闭播放器后侧栏窗口销毁且引擎存活；打包版 `release-0.9.207/win-unpacked/O11A1.exe` 隔离 profile 实测：从 `resources/runtime/ai` 加载 WebView2 页面（`ai webview created folder=...runtime\\ai`），`O11A1PlayerSidebar` own=播放器 hwnd、`electronAiWindows=0`，初始分析 1 次→切信息页（composition 重建）→切回 AI 后分析 2 次，关闭播放器正常；截图确认打包版 AI 侧栏与信息侧栏均正常绘制；`app.asar` 版本 0.9.207 且 Electron 主进程已无 `aiWindow` / `createAiWindow`，两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.206.exe`（228,499,976 字节，SHA-256 `F33B8091861D35207B49F80587E2F9168FE5C0B7D7B2FAFFCB2757149A55E90F`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.206/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.206 验证：`node --check electron/main.cjs`、`npm run typecheck`、`native_player` 122 项单测与 1 项 doc-test、`scripts/build-engine.ps1`、`scripts/package.ps1` 通过；开发版 Electron 隔离 profile 实测层级（z 越小越前）：打开视频 `zAi=35, zPlayer=36, zMain=46`；激活主界面 `zMain=27, zAi=31, zPlayer=32`；激活播放器 `zAi=28, zPlayer=29, zMain=32`；工具栏 AI 关闭 / 打开后 owner 保持且模型重新请求（mock 请求 1→3）；主界面在前时开关 AI 仍为 `zMain=27, zAi=31, zPlayer=32`；最小化自动隐藏浮层、恢复后 `zAi=28, zPlayer=29` 且可见；全屏 `zAi=27, zPlayer=28` 且矩形 `[1560,0,1920,1080]`，退出全屏恢复 `[1080,60,1440,660]`；拖动后矩形 `[1260,140,1620,740]` 跟随。打包版 `release-0.9.206/win-unpacked/O11A1.exe` 隔离 profile 实测同样通过：打开视频 `zAi=32, zPlayer=33, zMain=40`，激活主界面 `zMain=27, zAi=35, zPlayer=36`，激活播放器 `zAi=28, zPlayer=29, zMain=32`；`app.asar` 版本 0.9.206 且包含 `dist/ai.html` 与 attach 重试逻辑，两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.205.exe`（228,500,774 字节，SHA-256 `8D65BA0381934E8801E808119FA7F22F4EBB0374F19B81CD4FBE7C904E650F16`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.205/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.205 验证：`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 5 秒延迟慢速 mock 模型 + 真实 B 站视频实测：视频打开 260ms 返回、`aiOpen=true` 314ms 可见（不等模型）；分析请求在途期间点击工具栏 AI 关闭 300ms 内 `aiOpen=false`，再点开 300ms 内 `aiOpen=true` 且浮层可见（mock 日志确认模型仍延迟中）；5 秒后模型返回状态保持 `aiOpen=true`、浮层持续可见无暴走；两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致，`app.asar` 版本 0.9.205 且包含 `dist/ai.html`。
-- 产物：`release/O11A1 Setup 0.9.204.exe`（228,473,595 字节，SHA-256 `C912856F00CF9F1CE5AE6058469C493DCB51BE8AA38E080E7F40BEBE7CF60950`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.204/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.204 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：打开视频自动 `aiOpen=true`，浮层 `GetWindowLongPtr(GWLP_HWNDPARENT) == player hwnd` 且 visible；工具栏点击关闭 `aiOpen=false` 浮层隐藏且 owner 保持；再点开 `aiOpen=true` 浮层可见并触发新的 mock 模型调用（1→2 次）；关闭播放器后浮层未销毁（隐藏、owner=0），重新打开视频后自动打开并绑定新播放器 owner；`dist/ai.html`、`ai-5xkOZLx3.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.204），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.203.exe`（228,481,063 字节，SHA-256 `09AC2949DEB21555BC62FCBC10795478594279FC3701C32D05C313C9F3CDD81C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.203/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.203 验证：`sidebar` 4 项与 `chat` 6 项单测通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：启动清除旧缓存 / 历史，打开视频后台请求 1 次且历史 0 条 / 不建 `ai_sidebar`，首次开侧栏复用该次（仍 1 次），关闭重开变 2 次并刷新，侧栏开启切换视频变 3 次，再关闭重开变 4 次，历史与 `fish.agent.chats` 始终为空；`dist/ai.html`、`ai-5xkOZLx3.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.203），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.202.exe`（228,460,669 字节，SHA-256 `013F986AAFFB61C1CF4DD82900ABDEE3D6523E82E14587897AD487EA0A5B1CA4`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.202/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.202 验证：`sidebar` 6 项单测通过（含新增 `sidebar_fresh_process_records_tool_calls_and_thinking`）；`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频后台生成历史，点开后历史转写显示 3 个工具调用、3 个工具调用结果（原始 JSON 全部自动展开：视频信息 + 30 条字幕、弹幕高能 3 段、相关推荐 6 条）、1 个思考行与 Agent 速览回答，共 7 个过程块全部展开；`dist/ai.html`、`dist/assets/ai-*.js/css`、`dist/assets/main-*.js/css` 已打入 `app.asar`（版本 0.9.202），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.201.exe`（228,450,563 字节，SHA-256 `DCEE3AF3AC72D9B0C39EF3CCE5C3A065EE51525CFFC9D1CD228FC34AF0F14388`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.201/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.201 验证：`sidebar` 5 项测试与 `native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频不自动弹侧栏但后台自动分析并生成历史，工具栏 AI 按钮可开可关且复用缓存不重复调用模型，关闭状态切换视频保持关闭并生成新历史，再点工具栏 AI 正常打开新视频侧栏；`dist/ai.html`、`dist/assets/ai-*.js/css`、`dist/assets/main-*.js/css` 已打入 `app.asar`（版本 0.9.201），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.200.exe`（228,444,882 字节，SHA-256 `1A743F107801F2AF51967A30BE4F28FC313BE1B59E249B08CFDD88CBEC886CAC`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.200/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.200 验证：`sidebar` 相关 5 项单测通过（含新增 `sidebar_overview_creates_generated_video_history_chat`）；`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：只打开视频不提问，历史记录页自动出现 `生成-你好！同志！`（2 条 · 180 tok），点开显示速览结论 / 摘要 / 要点 / 高能片段 / 标签，刷新按钮正常；复制 0.9.199 缓存 `BV1tF1pzrEc1` 后打开无需模型调用即出现 `生成-烟花易冷 玫瑰易谢` 并显示缓存速览；`dist/ai.html`、`ai-BS66hMjv.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.200），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.199.exe`（228,426,841 字节，SHA-256 `3C68E99EC68077F66AAFF87926A098A1504D36E45C1D6D796F85E61495CFC0B2`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.199/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.199 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测自动开启 AI 侧栏 / 自动分析、后台同层跟随与点回置前、侧栏提问写入历史并自动出现 / 刷新按钮 / 点开查看完整对话；`dist/ai.html`、`ai-BS66hMjv.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.199），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.198.exe`（228,431,770 字节，SHA-256 `67337EF0CA3FC566D12EA7486C22A2A0B34E056B4CCA7C35F42239720D74F5EA`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.198/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.198 验证：`native/core` 新增单元测试 `sidebar_turns_accumulate_in_generated_video_history_chat` 及 `chat` / `sidebar` 相关测试通过；`npm run typecheck` 通过；`scripts/package.ps1` 发布打包通过；真实模型 + 真实 B 站视频端到端 RPC 实测 3 轮问答写入 `sidebar-BV14LUKzTErU`（标题 `生成-《流浪地球3》首曝片段，信息量爆炸！MOSS竟成神明一样的存在！？【科幻Fans 布玛】`，消息数 7，累计输入 2,586 / 输出 308 token，模型用时 20.95s）；Electron 隔离 profile 实测「历史记录」列表显示该条目、点开后显示 3 组问答与依据、切到新对话再点回仍保留 3 轮；`dist/ai.html` 与 `ai-*.js/css` 已打入 `app.asar`（版本 0.9.198），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.197.exe`（228,424,956 字节，SHA-256 `DF3B43AA96E6F71ADA8D46668A2C5E10FA8F9247BFD26FC9DF727D4971C5CA18`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.197/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.197 验证：`npm run typecheck` 通过；`scripts/build-engine.ps1` 发布构建通过；Electron 隔离 profile + 本地 mock 模型实测扁平线字浅色 / 深色界面与单线分割，一键动作为透明背景 / 0 圆角 / Alibaba PuHuiTi 3.0 10.5px / 500 字重的三列文字 + 竖线 + 同色线条图标；原生播放器与 AI 浮层置顶层级实测：置顶时两者均 `topmost=True` 且浮层在播放器上方，切回普通时两者均 `topmost=False` 且浮层仍在播放器上方，再置顶时两者回到 `topmost=True` 且浮层在播放器上方；`ai-BS66hMjv.js` / `ai-DDM3QaTy.css` 已打入 `app.asar`，两份 `o11a1-engine.exe` SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.196.exe`（228,425,451 字节，SHA-256 `8DDF62C4C759F8E7DA3D369AF2AF20D9FF9D646919F77714EB07551EC3135E47`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.196/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.196 验证：`native_player` 122 项测试通过；`npm run typecheck` 通过；`scripts/build-engine.ps1` 发布构建通过；Electron 隔离 profile + 本地 mock 模型实测浅色主题背景 `#f3efe7` / 主色 `#2f5bea` 与主界面一致、`settings.patch(theme:2)` 后实时切到深色主题 `#0f1013` / `#8aa7ff` 并切回，字体为 Alibaba PuHuiTi 3.0；播放器窗口从 `126,106` 移到 `240,100` 时 AI 浮层同步从 `1126,106` 移到 `1240,100`（同帧跟随），缩放 / 状态轮询后尺寸对齐；`ai-CwiMJzwZ.css` / `ai-Dle2p6sB.js` 已打入 `app.asar`，两份 `o11a1-engine.exe` SHA-256 一致。
-- 产物：`release/O11A1 Setup 0.9.195.exe`（228,421,587 字节，SHA-256 `987531DD70D06D1414B8CEE579D47080330FD189A72989FDD048979965BFFA10`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.195/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.195 验证：`o11a1-core` 321 项测试通过（新增画报侧栏速览解析、弹幕/字幕高能回退、缓存落盘与口味评价测试）；`native_player` 122 项测试通过；`npm run typecheck` 通过；`cargo check --manifest-path engine/Cargo.toml` 通过；Electron 隔离 profile + 本地 mock 模型实测原生播放器点开 AI 后右侧 360×600 浮层对齐播放器右缘，速览缓存、高能片段点击 seek（20.6s → 10.8s）、给视频打标任务、当前片段问答与来源、后台画报启动/进度/取消、片尾评价写入本地口味、口味标签调整移除、关闭 AI 均正常；两份 `o11a1-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs` 与 `ai.html` / `ai-*.js` / `ai-*.css`。
-- 产物：`release/O11A1 Setup 0.9.194.exe`（228,331,228 字节，SHA-256 `08E57F51CC40D430FA9ECDED3282366AE194B633FF6AE654FA74AE4D70830247`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.194/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.194 验证：`o11a1-core` 318 项测试通过（新增知识库按 scope 分离、旧 `knowledge.json` 迁移、profile / video 提取与工具目录断言）；`npm run typecheck` 通过；`cargo check --manifest-path engine/Cargo.toml` 通过；Electron 隔离 profile 实测知识库两个子标签（用户 Profile 1 条 / 视频知识 3 条）和旧文件自动迁移，工具页显示 6 个分离的知识工具，工具目录 43 项、对话 schema 44 项；本地 SSE mock 对话调用 `profile_knowledge_add` 与 `video_knowledge_add`，分别只写入 `profile-knowledge.json` 和 `video-knowledge.json`；两份 `o11a1-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs`。
-- 产物：`release/O11A1 Setup 0.9.193.exe`（228,356,050 字节，SHA-256 `369A847F9F9A2DD66AE40A39717B1AC3D559CD9B7226DEABEFA693A1CE8FE0E9`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.193/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.193 验证：`o11a1-core` 311 项测试通过（新增 `make_poster` schema 保留 text 与正文字段断言；更新 `ensure_poster_visuals` 保留 text 块断言）；`npm run typecheck` 通过；Electron 隔离 profile 打开测试画报，确认类型 / 作者日期、value_note、summary、take 引用、tags、关键收获、直接可用、正文段落、图片标题与图注、下一条推荐及评价 / 旁敲侧击卡片均正常显示；两份 `o11a1-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs`。
-- 产物：`release/O11A1 Setup 0.9.192.exe`（228,371,502 字节，SHA-256 `BAD6753511C2736AB09B512732D5298158E8FE513FCC97AD13DA68B632E093D1`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.192/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/BiBiAgent Setup 0.9.207.exe`（248,762,569 字节，SHA-256 `EA13433A0589D402C8EF34A87AB6210E072808C6C8251786301E178D870E1CB2`；含 FFmpeg、WebView2 静态 Loader 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.207/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.207 验证：`native_player` 122 项单测与 1 项 doc-test 通过，`node --check electron/main.cjs`、`npm run typecheck`、`scripts/package.ps1` 通过；开发版隔离 profile 实测：AI 侧栏由 `BiBiAgentPlayerSidebar` 原生 owned 窗口承载、`electronAiWindows=0`，WebView2 加载完整速览与推荐（mock 分析 1 次），切信息页再回 AI 后 mock 分析递增（重新生成），输入框真实鼠标点击后 `activeElement=INPUT` 且前景为侧栏窗口，键入 `hello` 进入输入框，提交后出现用户气泡与 AI 回答且 mock 请求 1→2，高能点点击 seek 到 10.7s，信息页切回时重建 DirectComposition 并正常显示，全屏侧栏窗口矩形贴右侧 360px 车道且 `innerH=1080`，最小化隐藏/恢复显示，主界面激活 `主界面>侧栏>播放器`、播放器激活 `侧栏>播放器>主界面`，`openVideo` 桥接返回 `{ok:true}`，关闭播放器后侧栏窗口销毁且引擎存活；打包版 `release-0.9.207/win-unpacked/BiBiAgent.exe` 隔离 profile 实测：从 `resources/runtime/ai` 加载 WebView2 页面（`ai webview created folder=...runtime\\ai`），`BiBiAgentPlayerSidebar` own=播放器 hwnd、`electronAiWindows=0`，初始分析 1 次→切信息页（composition 重建）→切回 AI 后分析 2 次，关闭播放器正常；截图确认打包版 AI 侧栏与信息侧栏均正常绘制；`app.asar` 版本 0.9.207 且 Electron 主进程已无 `aiWindow` / `createAiWindow`，两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.206.exe`（228,499,976 字节，SHA-256 `F33B8091861D35207B49F80587E2F9168FE5C0B7D7B2FAFFCB2757149A55E90F`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.206/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.206 验证：`node --check electron/main.cjs`、`npm run typecheck`、`native_player` 122 项单测与 1 项 doc-test、`scripts/build-engine.ps1`、`scripts/package.ps1` 通过；开发版 Electron 隔离 profile 实测层级（z 越小越前）：打开视频 `zAi=35, zPlayer=36, zMain=46`；激活主界面 `zMain=27, zAi=31, zPlayer=32`；激活播放器 `zAi=28, zPlayer=29, zMain=32`；工具栏 AI 关闭 / 打开后 owner 保持且模型重新请求（mock 请求 1→3）；主界面在前时开关 AI 仍为 `zMain=27, zAi=31, zPlayer=32`；最小化自动隐藏浮层、恢复后 `zAi=28, zPlayer=29` 且可见；全屏 `zAi=27, zPlayer=28` 且矩形 `[1560,0,1920,1080]`，退出全屏恢复 `[1080,60,1440,660]`；拖动后矩形 `[1260,140,1620,740]` 跟随。打包版 `release-0.9.206/win-unpacked/BiBiAgent.exe` 隔离 profile 实测同样通过：打开视频 `zAi=32, zPlayer=33, zMain=40`，激活主界面 `zMain=27, zAi=35, zPlayer=36`，激活播放器 `zAi=28, zPlayer=29, zMain=32`；`app.asar` 版本 0.9.206 且包含 `dist/ai.html` 与 attach 重试逻辑，两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.205.exe`（228,500,774 字节，SHA-256 `8D65BA0381934E8801E808119FA7F22F4EBB0374F19B81CD4FBE7C904E650F16`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.205/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.205 验证：`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 5 秒延迟慢速 mock 模型 + 真实 B 站视频实测：视频打开 260ms 返回、`aiOpen=true` 314ms 可见（不等模型）；分析请求在途期间点击工具栏 AI 关闭 300ms 内 `aiOpen=false`，再点开 300ms 内 `aiOpen=true` 且浮层可见（mock 日志确认模型仍延迟中）；5 秒后模型返回状态保持 `aiOpen=true`、浮层持续可见无暴走；两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致，`app.asar` 版本 0.9.205 且包含 `dist/ai.html`。
+- 产物：`release/BiBiAgent Setup 0.9.204.exe`（228,473,595 字节，SHA-256 `C912856F00CF9F1CE5AE6058469C493DCB51BE8AA38E080E7F40BEBE7CF60950`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.204/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.204 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + mock 模型 + 真实 B 站视频实测：打开视频自动 `aiOpen=true`，浮层 `GetWindowLongPtr(GWLP_HWNDPARENT) == player hwnd` 且 visible；工具栏点击关闭 `aiOpen=false` 浮层隐藏且 owner 保持；再点开 `aiOpen=true` 浮层可见并触发新的 mock 模型调用（1→2 次）；关闭播放器后浮层未销毁（隐藏、owner=0），重新打开视频后自动打开并绑定新播放器 owner；`dist/ai.html`、`ai-5xkOZLx3.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.204），两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.203.exe`（228,481,063 字节，SHA-256 `09AC2949DEB21555BC62FCBC10795478594279FC3701C32D05C313C9F3CDD81C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.203/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.203 验证：`sidebar` 4 项与 `chat` 6 项单测通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：启动清除旧缓存 / 历史，打开视频后台请求 1 次且历史 0 条 / 不建 `ai_sidebar`，首次开侧栏复用该次（仍 1 次），关闭重开变 2 次并刷新，侧栏开启切换视频变 3 次，再关闭重开变 4 次，历史与 `fish.agent.chats` 始终为空；`dist/ai.html`、`ai-5xkOZLx3.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.203），两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.202.exe`（228,460,669 字节，SHA-256 `013F986AAFFB61C1CF4DD82900ABDEE3D6523E82E14587897AD487EA0A5B1CA4`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.202/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.202 验证：`sidebar` 6 项单测通过（含新增 `sidebar_fresh_process_records_tool_calls_and_thinking`）；`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频后台生成历史，点开后历史转写显示 3 个工具调用、3 个工具调用结果（原始 JSON 全部自动展开：视频信息 + 30 条字幕、弹幕高能 3 段、相关推荐 6 条）、1 个思考行与 Agent 速览回答，共 7 个过程块全部展开；`dist/ai.html`、`dist/assets/ai-*.js/css`、`dist/assets/main-*.js/css` 已打入 `app.asar`（版本 0.9.202），两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.201.exe`（228,450,563 字节，SHA-256 `DCEE3AF3AC72D9B0C39EF3CCE5C3A065EE51525CFFC9D1CD228FC34AF0F14388`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.201/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.201 验证：`sidebar` 5 项测试与 `native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频不自动弹侧栏但后台自动分析并生成历史，工具栏 AI 按钮可开可关且复用缓存不重复调用模型，关闭状态切换视频保持关闭并生成新历史，再点工具栏 AI 正常打开新视频侧栏；`dist/ai.html`、`dist/assets/ai-*.js/css`、`dist/assets/main-*.js/css` 已打入 `app.asar`（版本 0.9.201），两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.200.exe`（228,444,882 字节，SHA-256 `1A743F107801F2AF51967A30BE4F28FC313BE1B59E249B08CFDD88CBEC886CAC`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.200/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.200 验证：`sidebar` 相关 5 项单测通过（含新增 `sidebar_overview_creates_generated_video_history_chat`）；`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：只打开视频不提问，历史记录页自动出现 `生成-你好！同志！`（2 条 · 180 tok），点开显示速览结论 / 摘要 / 要点 / 高能片段 / 标签，刷新按钮正常；复制 0.9.199 缓存 `BV1tF1pzrEc1` 后打开无需模型调用即出现 `生成-烟花易冷 玫瑰易谢` 并显示缓存速览；`dist/ai.html`、`ai-BS66hMjv.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.200），两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.199.exe`（228,426,841 字节，SHA-256 `3C68E99EC68077F66AAFF87926A098A1504D36E45C1D6D796F85E61495CFC0B2`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.199/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.199 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测自动开启 AI 侧栏 / 自动分析、后台同层跟随与点回置前、侧栏提问写入历史并自动出现 / 刷新按钮 / 点开查看完整对话；`dist/ai.html`、`ai-BS66hMjv.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.199），两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.198.exe`（228,431,770 字节，SHA-256 `67337EF0CA3FC566D12EA7486C22A2A0B34E056B4CCA7C35F42239720D74F5EA`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.198/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.198 验证：`native/core` 新增单元测试 `sidebar_turns_accumulate_in_generated_video_history_chat` 及 `chat` / `sidebar` 相关测试通过；`npm run typecheck` 通过；`scripts/package.ps1` 发布打包通过；真实模型 + 真实 B 站视频端到端 RPC 实测 3 轮问答写入 `sidebar-BV14LUKzTErU`（标题 `生成-《流浪地球3》首曝片段，信息量爆炸！MOSS竟成神明一样的存在！？【科幻Fans 布玛】`，消息数 7，累计输入 2,586 / 输出 308 token，模型用时 20.95s）；Electron 隔离 profile 实测「历史记录」列表显示该条目、点开后显示 3 组问答与依据、切到新对话再点回仍保留 3 轮；`dist/ai.html` 与 `ai-*.js/css` 已打入 `app.asar`（版本 0.9.198），两份 `bibiagent-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.197.exe`（228,424,956 字节，SHA-256 `DF3B43AA96E6F71ADA8D46668A2C5E10FA8F9247BFD26FC9DF727D4971C5CA18`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.197/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.197 验证：`npm run typecheck` 通过；`scripts/build-engine.ps1` 发布构建通过；Electron 隔离 profile + 本地 mock 模型实测扁平线字浅色 / 深色界面与单线分割，一键动作为透明背景 / 0 圆角 / Alibaba PuHuiTi 3.0 10.5px / 500 字重的三列文字 + 竖线 + 同色线条图标；原生播放器与 AI 浮层置顶层级实测：置顶时两者均 `topmost=True` 且浮层在播放器上方，切回普通时两者均 `topmost=False` 且浮层仍在播放器上方，再置顶时两者回到 `topmost=True` 且浮层在播放器上方；`ai-BS66hMjv.js` / `ai-DDM3QaTy.css` 已打入 `app.asar`，两份 `bibiagent-engine.exe` SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.196.exe`（228,425,451 字节，SHA-256 `8DDF62C4C759F8E7DA3D369AF2AF20D9FF9D646919F77714EB07551EC3135E47`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.196/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.196 验证：`native_player` 122 项测试通过；`npm run typecheck` 通过；`scripts/build-engine.ps1` 发布构建通过；Electron 隔离 profile + 本地 mock 模型实测浅色主题背景 `#f3efe7` / 主色 `#2f5bea` 与主界面一致、`settings.patch(theme:2)` 后实时切到深色主题 `#0f1013` / `#8aa7ff` 并切回，字体为 Alibaba PuHuiTi 3.0；播放器窗口从 `126,106` 移到 `240,100` 时 AI 浮层同步从 `1126,106` 移到 `1240,100`（同帧跟随），缩放 / 状态轮询后尺寸对齐；`ai-CwiMJzwZ.css` / `ai-Dle2p6sB.js` 已打入 `app.asar`，两份 `bibiagent-engine.exe` SHA-256 一致。
+- 产物：`release/BiBiAgent Setup 0.9.195.exe`（228,421,587 字节，SHA-256 `987531DD70D06D1414B8CEE579D47080330FD189A72989FDD048979965BFFA10`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.195/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.195 验证：`bibiagent-core` 321 项测试通过（新增画报侧栏速览解析、弹幕/字幕高能回退、缓存落盘与口味评价测试）；`native_player` 122 项测试通过；`npm run typecheck` 通过；`cargo check --manifest-path engine/Cargo.toml` 通过；Electron 隔离 profile + 本地 mock 模型实测原生播放器点开 AI 后右侧 360×600 浮层对齐播放器右缘，速览缓存、高能片段点击 seek（20.6s → 10.8s）、给视频打标任务、当前片段问答与来源、后台画报启动/进度/取消、片尾评价写入本地口味、口味标签调整移除、关闭 AI 均正常；两份 `bibiagent-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs` 与 `ai.html` / `ai-*.js` / `ai-*.css`。
+- 产物：`release/BiBiAgent Setup 0.9.194.exe`（228,331,228 字节，SHA-256 `08E57F51CC40D430FA9ECDED3282366AE194B633FF6AE654FA74AE4D70830247`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.194/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.194 验证：`bibiagent-core` 318 项测试通过（新增知识库按 scope 分离、旧 `knowledge.json` 迁移、profile / video 提取与工具目录断言）；`npm run typecheck` 通过；`cargo check --manifest-path engine/Cargo.toml` 通过；Electron 隔离 profile 实测知识库两个子标签（用户 Profile 1 条 / 视频知识 3 条）和旧文件自动迁移，工具页显示 6 个分离的知识工具，工具目录 43 项、对话 schema 44 项；本地 SSE mock 对话调用 `profile_knowledge_add` 与 `video_knowledge_add`，分别只写入 `profile-knowledge.json` 和 `video-knowledge.json`；两份 `bibiagent-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs`。
+- 产物：`release/BiBiAgent Setup 0.9.193.exe`（228,356,050 字节，SHA-256 `369A847F9F9A2DD66AE40A39717B1AC3D559CD9B7226DEABEFA693A1CE8FE0E9`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.193/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.193 验证：`bibiagent-core` 311 项测试通过（新增 `make_poster` schema 保留 text 与正文字段断言；更新 `ensure_poster_visuals` 保留 text 块断言）；`npm run typecheck` 通过；Electron 隔离 profile 打开测试画报，确认类型 / 作者日期、value_note、summary、take 引用、tags、关键收获、直接可用、正文段落、图片标题与图注、下一条推荐及评价 / 旁敲侧击卡片均正常显示；两份 `bibiagent-engine.exe` SHA-256 一致，`app.asar` 含 `dijkstrajs`。
+- 产物：`release/BiBiAgent Setup 0.9.192.exe`（228,371,502 字节，SHA-256 `BAD6753511C2736AB09B512732D5298158E8FE513FCC97AD13DA68B632E093D1`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.192/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.192 验证：`npm run typecheck` 通过；移除 `formatCallTime` 与 `.agent-call-time` / `.agent-msg-time`，界面仅显示耗时。
-- 产物：`release/O11A1 Setup 0.9.191.exe`（228,372,671 字节，SHA-256 `2FD1CE4FFE2ED10522223EC2D271D3B80C76AD0F2B72908CCCE6DFCF2FBF6A39`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.191/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/BiBiAgent Setup 0.9.191.exe`（228,372,671 字节，SHA-256 `2FD1CE4FFE2ED10522223EC2D271D3B80C76AD0F2B72908CCCE6DFCF2FBF6A39`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.191/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.191 验证：`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测对话完成后全部 8 个思考 / 工具调用 / 工具结果块与 2 个 Agent 回复均为 `open`，截图为全展开状态。
-- 产物：`release/O11A1 Setup 0.9.190.exe`（228,372,645 字节，SHA-256 `368408AD7361311D2DF7112CCEF50BC6EA4676001553C75ED579F66D5C4ACE2A`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.190/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.190 验证：`o11a1-core` 310 项测试通过（新增全部 50 批、>12,000 字符输入不截断与已打开汇总标记测试；保留 50 批裁剪断言）；`npm run typecheck` 通过。
-- 产物：`release/O11A1 Setup 0.9.189.exe`（228,368,068 字节，SHA-256 `020EABBC1BA24DC41B3FF5C59DA4367271E4999AA4AF2C64C3FE27A4C756FE68`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.189/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.189 验证：`o11a1-core` 309 项测试通过（新增 4×1s wait 工具并行约 1s 完成、150 个 SSE 工具调用索引无截断、并发分配 id 不重复）；`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测 3 个等待工具（3/1/2 秒）同时显示运行中，分别 1.0s / 2.0s / 3.0s 完成，整批约 3.1s。
-- 产物：`release/O11A1 Setup 0.9.188.exe`（228,342,776 字节，SHA-256 `740A464E7499EF4D2065D17563B914D890A2F88B3BCAF6F504FF0C6411A72FFF`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.188/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/BiBiAgent Setup 0.9.190.exe`（228,372,645 字节，SHA-256 `368408AD7361311D2DF7112CCEF50BC6EA4676001553C75ED579F66D5C4ACE2A`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.190/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.190 验证：`bibiagent-core` 310 项测试通过（新增全部 50 批、>12,000 字符输入不截断与已打开汇总标记测试；保留 50 批裁剪断言）；`npm run typecheck` 通过。
+- 产物：`release/BiBiAgent Setup 0.9.189.exe`（228,368,068 字节，SHA-256 `020EABBC1BA24DC41B3FF5C59DA4367271E4999AA4AF2C64C3FE27A4C756FE68`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.189/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.189 验证：`bibiagent-core` 309 项测试通过（新增 4×1s wait 工具并行约 1s 完成、150 个 SSE 工具调用索引无截断、并发分配 id 不重复）；`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测 3 个等待工具（3/1/2 秒）同时显示运行中，分别 1.0s / 2.0s / 3.0s 完成，整批约 3.1s。
+- 产物：`release/BiBiAgent Setup 0.9.188.exe`（228,342,776 字节，SHA-256 `740A464E7499EF4D2065D17563B914D890A2F88B3BCAF6F504FF0C6411A72FFF`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.188/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.188 验证：`npm run typecheck` 通过；Electron 隔离 profile 实测：点击「工具」标签的同一帧即渲染 40 个工具行，无标题 / 设置 / 分组头 / 「读取中…」占位，页面只显示工具列表卡片。
-- 产物：`release/O11A1 Setup 0.9.187.exe`（228,343,439 字节，SHA-256 `6338811997860F2D09754E3D6CE9A76358BD5D7BE9B042216BF3155845837B94`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.187/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/BiBiAgent Setup 0.9.187.exe`（228,343,439 字节，SHA-256 `6338811997860F2D09754E3D6CE9A76358BD5D7BE9B042216BF3155845837B94`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.187/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.187 验证：`native_player` 122 项测试通过；原生播放器 `-Qa 'stall'` 实拍（`BV1XACDzsETv`）确认「正在加载视频 / 阶段 连接视频服务器」与所需码率 / 下载速度 / 加载线程三行被不透明圆角卡片包围，缓存阶段「正在缓冲 / 阶段 读取本地缓存」卡片同样有背景。
-- 产物：`release/O11A1 Setup 0.9.186.exe`（228,350,693 字节，SHA-256 `132D3A7B459D48C61C631BE150A15D8654A7D840BDC07D5EE26825B4D1728B3E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.186/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.186 验证：`o11a1-core` 306 项测试通过（新增 SSE 流式解析 / 回调、流式请求返回 JSON 回退、块调用时间与删除测试）；`native_player` 122 项测试通过；`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测思考 / 回复流式、闪烁光标、工具调用与结果拆分、全部块调用时间、完成后历史重载恢复。
-- 产物：`release/O11A1 Setup 0.9.185.exe`（228,330,149 字节，SHA-256 `006111A2448132C0318980D9CA625F534A7D76F61EE0BC62201FC28184AA735C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.185/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.185 验证：`o11a1-core` 303 项测试通过（新增 `clear_chats_removes_every_saved_chat`）；`native_player` 122 项测试通过；`npm run typecheck` 通过；Electron 隔离 profile 实测历史记录列表、两段确认清空（数据库清零并回到空聊天）、工具页及顶栏仅剩「新对话」按钮。
-- 产物：`release/O11A1 Setup 0.9.184.exe`（228,325,038 字节，SHA-256 `5ED36723A439158C5EBDA28A9EADE65F7DAA42B6B7DCC015A6F33DD4A7EF1445`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.184/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/BiBiAgent Setup 0.9.186.exe`（228,350,693 字节，SHA-256 `132D3A7B459D48C61C631BE150A15D8654A7D840BDC07D5EE26825B4D1728B3E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.186/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.186 验证：`bibiagent-core` 306 项测试通过（新增 SSE 流式解析 / 回调、流式请求返回 JSON 回退、块调用时间与删除测试）；`native_player` 122 项测试通过；`npm run typecheck` 通过；Electron 隔离 profile + 本地 SSE mock 实测思考 / 回复流式、闪烁光标、工具调用与结果拆分、全部块调用时间、完成后历史重载恢复。
+- 产物：`release/BiBiAgent Setup 0.9.185.exe`（228,330,149 字节，SHA-256 `006111A2448132C0318980D9CA625F534A7D76F61EE0BC62201FC28184AA735C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.185/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.185 验证：`bibiagent-core` 303 项测试通过（新增 `clear_chats_removes_every_saved_chat`）；`native_player` 122 项测试通过；`npm run typecheck` 通过；Electron 隔离 profile 实测历史记录列表、两段确认清空（数据库清零并回到空聊天）、工具页及顶栏仅剩「新对话」按钮。
+- 产物：`release/BiBiAgent Setup 0.9.184.exe`（228,325,038 字节，SHA-256 `5ED36723A439158C5EBDA28A9EADE65F7DAA42B6B7DCC015A6F33DD4A7EF1445`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.184/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.184 验证：`native_player` 122 项测试通过（新增 `owner_nav_buttons_match_card_height` 断言左右按钮与 UP 卡片同高、宽度 ≥40、卡片居中）。
-- 产物：`release/O11A1 Setup 0.9.183.exe`（228,324,288 字节，SHA-256 `A573A2BB23489EB4E5FF6801E040753507E64D9DE41EAB7FC5B8E5A0FA4D1716`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.183/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/BiBiAgent Setup 0.9.183.exe`（228,324,288 字节，SHA-256 `A573A2BB23489EB4E5FF6801E040753507E64D9DE41EAB7FC5B8E5A0FA4D1716`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.183/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.183 验证：`native_player` 122 项测试通过；1920×1080 全屏评论区（`BV1VBs76qE16`）实拍确认评论 / 回复行距收紧、正文多行行距一致（图片间距由布局常量 `strip_gap=0` 与正文行盒衔接）。
-- 产物：`release/O11A1 Setup 0.9.182.exe`（228,299,665 字节，SHA-256 `2E7698BCFB291B440B2F7F3F0092A1F4F088F139C37EB3B02E4E60D134794A4C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.182/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 产物：`release/BiBiAgent Setup 0.9.182.exe`（228,299,665 字节，SHA-256 `2E7698BCFB291B440B2F7F3F0092A1F4F088F139C37EB3B02E4E60D134794A4C`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.182/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.182 验证：`native_player` 122 项测试通过（工具栏宽度 / 单元格顺序 / 移除速度与赛博松树按钮 / 仅 AI 两侧分割线断言，窗口宽 1600 居中位置更新为 541），TypeScript typecheck 通过；打包后的 `release/win-unpacked` 与安装包引擎二进制一致。
-- 产物：`release/O11A1 Setup 0.9.181.exe`（228,300,971 字节，SHA-256 `876C52C4F0A31E1E0E5B43F940EDAED900691A9A6A60C45A04D18F20E53A7F3E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.181/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.181 验证：`o11a1-core` 302 项测试通过（新增最近 50 批保留 / 级联删除测试、`watch_stats` 工具断言、口味分析低样本强制 low 与 `sample_note` 断言），TypeScript typecheck 通过；统计页仅保留四个数值和两个对话工具入口，聊天工具表 41 项（新增 `watch_stats`）；打包后的引擎 RPC 冒烟通过 `fish.feed.record` → `fish.rec.open` → `fish.rec.stats`（1 组 / 2 个 / 已点开 1 / 点开率 0.5，且无 `watched_ms` 字段）。
-- 产物：`release/O11A1 Setup 0.9.180.exe`（228,289,775 字节，SHA-256 `DD1FC9FFD9B37920C130FD9D5E0D12F9DDFF3B9D8EA4F32245792D56AE396581`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.180/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步；`resources/runtime/o11a1-engine.exe` 为 26,253,824 字节 sidecar（SHA-256 `12BB1BA01614A6C365B8D41BAA36661644E1260B36ACCA67C1EE24CCE3BFD31A`），已恢复为可响应 `O11A1-ENGINE READY` / `player.open` RPC 的引擎。
-- 0.9.180 验证：`native_player` 122 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过；打包后的免安装版隔离 profile 冒烟返回 `version=0.9.180`、`engineStatus.ready=true`；安装包与 `release/win-unpacked` 引擎二进制一致。
-- 产物：`release/O11A1 Setup 0.9.179.exe`（228,095,506 字节，SHA-256 `08E02F0C06D4959A0622FE48E7890348376CD5EF106AA3F4919109F8B8559155`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.179/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.179 验证：隔离 `O11A1_HOME` 冷缓存实测 4K HEVC 预取完成后 `player.replace` 起播 121ms；未预热冷打开剩余耗时拆解：解析 0–500ms、CDN 探测+首块 ~0.8–1.4s、会话/解码/音频 ~50–200ms、新窗口创建 ~200–230ms；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
-- 产物：`release/O11A1 Setup 0.9.178.exe`（228,293,739 字节，SHA-256 `1442B1B27F790A2CD7D500E7B7367F95A0CDB15D6D1DE4F1A9D7700979CB47CA`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
-- `release-0.9.178/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
-- 0.9.178 验证：`o11a1-core` 301 项测试通过（推荐组测试改为 `home_initial` 批次并验证旧 `chat` 组不计入首页统计），TypeScript typecheck 通过；打包后的 `o11a1-engine.exe` 经 RPC 冒烟：`fish.feed.record` 记 2 个视频、`fish.rec.open` 点开 1 个、`fish.rec.list` 返回 1 组 / 2 个 / 已点开 1 个。
-- 0.9.177 验证：隔离 `O11A1_HOME` 冷缓存实测首页前缀预热完成后点击到起播 0.44–0.45s，预热进行中提前点击 1.03s，无 cid 视频预热同样可复用；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
-- 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `o11a1-engine.exe` 对 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
-- 0.9.176 验证：`o11a1-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调用 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
-- 0.9.175 验证：`o11a1-core` 301 项测试通过（新增推荐组 / 点开 / 观看时长同步与口味存储测试），TypeScript typecheck 通过；聊天工具表 41 项（新增 `recommend_videos` / `analyze_taste`），对话推荐卡、推荐统计面板与口味分析按钮已接入；打包后的 `o11a1-engine.exe` 经 `fish.rec.list` RPC 冒烟返回空记录结构 `{groups:[], summary:{...}, taste:null}`。
-- 0.9.174 验证：隔离 `O11A1_HOME` 冷缓存实测 1080p 新窗 1.65–1.72s、无 cid 悬停预热后解析 0ms / 点击到起播 1.25–1.46s、4K HEVC 冷缓存续播 2.99–3.59s、连接池预热后的替换打开 1.06s；音频在首帧前就绪；`native_player` 121 项、`o11a1-core` 301 项测试通过，TypeScript typecheck 通过。
-- 0.9.173 验证：`o11a1-core` 300 项测试通过（覆盖对话 `model_ms` 持久化与恢复）；标题栏本对话用量显示用时 / token / 费用，对话列表每项显示用时并在顶部汇总合计；TypeScript typecheck 通过。
+- 产物：`release/BiBiAgent Setup 0.9.181.exe`（228,300,971 字节，SHA-256 `876C52C4F0A31E1E0E5B43F940EDAED900691A9A6A60C45A04D18F20E53A7F3E`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.181/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.181 验证：`bibiagent-core` 302 项测试通过（新增最近 50 批保留 / 级联删除测试、`watch_stats` 工具断言、口味分析低样本强制 low 与 `sample_note` 断言），TypeScript typecheck 通过；统计页仅保留四个数值和两个对话工具入口，聊天工具表 41 项（新增 `watch_stats`）；打包后的引擎 RPC 冒烟通过 `fish.feed.record` → `fish.rec.open` → `fish.rec.stats`（1 组 / 2 个 / 已点开 1 / 点开率 0.5，且无 `watched_ms` 字段）。
+- 产物：`release/BiBiAgent Setup 0.9.180.exe`（228,289,775 字节，SHA-256 `DD1FC9FFD9B37920C130FD9D5E0D12F9DDFF3B9D8EA4F32245792D56AE396581`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.180/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步；`resources/runtime/bibiagent-engine.exe` 为 26,253,824 字节 sidecar（SHA-256 `12BB1BA01614A6C365B8D41BAA36661644E1260B36ACCA67C1EE24CCE3BFD31A`），已恢复为可响应 `BIBIAGENT-ENGINE READY` / `player.open` RPC 的引擎。
+- 0.9.180 验证：`native_player` 122 项、`bibiagent-core` 301 项测试通过，TypeScript typecheck 通过；打包后的免安装版隔离 profile 冒烟返回 `version=0.9.180`、`engineStatus.ready=true`；安装包与 `release/win-unpacked` 引擎二进制一致。
+- 产物：`release/BiBiAgent Setup 0.9.179.exe`（228,095,506 字节，SHA-256 `08E02F0C06D4959A0622FE48E7890348376CD5EF106AA3F4919109F8B8559155`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.179/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.179 验证：隔离 `BIBIAGENT_HOME` 冷缓存实测 4K HEVC 预取完成后 `player.replace` 起播 121ms；未预热冷打开剩余耗时拆解：解析 0–500ms、CDN 探测+首块 ~0.8–1.4s、会话/解码/音频 ~50–200ms、新窗口创建 ~200–230ms；`native_player` 121 项、`bibiagent-core` 301 项测试通过，TypeScript typecheck 通过。
+- 产物：`release/BiBiAgent Setup 0.9.178.exe`（228,293,739 字节，SHA-256 `1442B1B27F790A2CD7D500E7B7367F95A0CDB15D6D1DE4F1A9D7700979CB47CA`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.178/win-unpacked/BiBiAgent.exe`：本次免安装版；桌面 `BiBiAgent.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.178 验证：`bibiagent-core` 301 项测试通过（推荐组测试改为 `home_initial` 批次并验证旧 `chat` 组不计入首页统计），TypeScript typecheck 通过；打包后的 `bibiagent-engine.exe` 经 RPC 冒烟：`fish.feed.record` 记 2 个视频、`fish.rec.open` 点开 1 个、`fish.rec.list` 返回 1 组 / 2 个 / 已点开 1 个。
+- 0.9.177 验证：隔离 `BIBIAGENT_HOME` 冷缓存实测首页前缀预热完成后点击到起播 0.44–0.45s，预热进行中提前点击 1.03s，无 cid 视频预热同样可复用；`native_player` 121 项、`bibiagent-core` 301 项测试通过，TypeScript typecheck 通过。
+- 0.9.176 验证：`bibiagent-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `bibiagent-engine.exe` 对 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
+- 0.9.176 验证：`bibiagent-core` 301 项测试通过（新增 `rec_taste_run` 存取断言），TypeScript typecheck 通过；养鱼新增「统计」页，逐条列出推荐记录 + 统计说明 + 可直接调用 `analyze_taste` 并查看 AI 输入与原始回答；打包后的 `bibiagent-engine.exe` 经 `fish.rec.list` RPC 冒烟返回 `{groups:[], summary:{...}, taste:null, run:null}`。
+- 0.9.175 验证：`bibiagent-core` 301 项测试通过（新增推荐组 / 点开 / 观看时长同步与口味存储测试），TypeScript typecheck 通过；聊天工具表 41 项（新增 `recommend_videos` / `analyze_taste`），对话推荐卡、推荐统计面板与口味分析按钮已接入；打包后的 `bibiagent-engine.exe` 经 `fish.rec.list` RPC 冒烟返回空记录结构 `{groups:[], summary:{...}, taste:null}`。
+- 0.9.174 验证：隔离 `BIBIAGENT_HOME` 冷缓存实测 1080p 新窗 1.65–1.72s、无 cid 悬停预热后解析 0ms / 点击到起播 1.25–1.46s、4K HEVC 冷缓存续播 2.99–3.59s、连接池预热后的替换打开 1.06s；音频在首帧前就绪；`native_player` 121 项、`bibiagent-core` 301 项测试通过，TypeScript typecheck 通过。
+- 0.9.173 验证：`bibiagent-core` 300 项测试通过（覆盖对话 `model_ms` 持久化与恢复）；标题栏本对话用量显示用时 / token / 费用，对话列表每项显示用时并在顶部汇总合计；TypeScript typecheck 通过。
 - 0.9.172 验证（native QA，评论 3 条，侧栏）：修复前 `ui_draw_us≈40,000`，修复后 `ui_draw_us≈1,800`，60/120Hz 视频、弹幕和面板恢复正常；`native_player` 120 项测试、TypeScript 检查通过。
 - 0.9.171 验证：源码版 1920×1080 实测新播放器成为前台并压在主壳上；用 PowerShell 将主壳 / 播放器分别激活时按 Windows 前后顺序切换；所有窗口 `WS_EX_TOPMOST=false`，图片查看器和剪辑窗口不再强制置顶。
-- 0.9.170 验证：Agent 对话不再注入一起看上下文；聊天工具表移除 `player_now` / `watch_bootstrap` / `cue_plan` / `cue_clear`；`watch_clip` schema 必填 `bvid`，实现不再要求或比对当前打开的视频，独立目标用 `fish_meta` 解析 cid / 时长，整片缓存按 BVID 隔离；`o11a1-core` 300 项测试、TypeScript typecheck 和 renderer 构建通过。
+- 0.9.170 验证：Agent 对话不再注入一起看上下文；聊天工具表移除 `player_now` / `watch_bootstrap` / `cue_plan` / `cue_clear`；`watch_clip` schema 必填 `bvid`，实现不再要求或比对当前打开的视频，独立目标用 `fish_meta` 解析 cid / 时长，整片缓存按 BVID 隔离；`bibiagent-core` 300 项测试、TypeScript typecheck 和 renderer 构建通过。
 - 0.9.169 实测（native QA，1920×1080 全屏 360px 侧栏，深色 / 浅色）：评论背景与侧栏车道完全一致，浅色下没有独立白色面板；头部与列表从车道左缘铺到右缘，列表一直延伸到窗口底部；头像、136px 图片、位置 / 点赞 / 回复 / 时间、最新 / 最热排序均正常。
 - 0.9.168 实测（native QA，1920×1080 全屏 360px 侧栏）：头部「评论」+ 最新 / 最热，最热选中加粗；首条 38px 圆头像、名称、IP / 27 赞 / 6 回复 / 1m 时间、16.5px 正文；点击展开 1 条内联回复并出现「加载更多回复」，点击后请求第 1 页拉回 6 条、全部展开且按钮消失；点头像行展开 / 收起、切换最新排序重载列表均正常；无输入条、点赞/踩、更多菜单。
 - 0.9.167 实测（native QA，窗口 1180×720 + 右侧 360px 评论区）：头部为「热门评论 25 + 排序图标/热门」；行内 12dp 内边距、36px 头像、蓝色昵称、等级/UP 标识、时间 IP、14px 正文、「回复」左侧、「赞 27 / 踩」右侧、楼中楼灰盒在操作行下方；头像与表情在加载完成后正常显示，加载前显示 token 文本。
@@ -1252,7 +1257,7 @@
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。
-- 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
+- 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `BiBiAgentPlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
 - 0.9.68 一起看开局礼包实测：`watch_bootstrap` 44.4s 返回视频信息、字幕、160 条弹幕与 30 帧拼图，首个回复直接 `cue_plan` 8 条打点，随后自动继续 `watch_clip`。媒体 CDN 的 567 通过给 `open_media_stream` 补会话 Cookie、强制 HTTP/1.1、按播放器缓存镜像选择修复；字幕 / 弹幕 / 画面任一渠道失败时礼包仍返回其余材料，并把错误写进 `errors`，不再整包失败。
 - 0.9.68 主壳 Agent 实测：`#/fish` 直接显示原独立窗口的单列 UI；顶部 主动 / 对话 / 一起看、用量、工具 / 历史 / 新对话按钮正常，对话转录和输入框位于主壳内，输入框在底部 dock 上方；工具与设置、收件箱、口味记忆、本轮过程均为页内浮层，关闭 / 滚动正常；旧 `agent.html` 与 `--agent` 快捷方式已删除。
 - 已实测：首页、账号、播放器、视频 + 弹幕、下载、养鱼 tiny 模型下载；养鱼页只有「下一步」与逐轮思考/工具记录。
@@ -1282,13 +1287,13 @@
 | Renderer | `npm run build:renderer` 通过 |
 | Rust | `cargo build --release`（vendored）通过 |
 | Rust 测试 | `native_player` 82 个测试通过（0.8.1 全量回归）（含 GPU 帧池 NV12→BGRA / 混合 / 真实 4K dump 转换、到期帧顺序、缓存分块边界、A/V 追赶判定、窗口缩放命中） |
-| Rust 测试 | `o11a1-core` 251 个测试（7 ignored）通过 |
+| Rust 测试 | `bibiagent-core` 251 个测试（7 ignored）通过 |
 | GPU 硬解 | 探测：本机 RTX 4060 Ti 对 `h264_cuvid` / `hevc_cuvid` / `av1_cuvid` 全部 supported=1；B 站 4K 流 `decoder=h264_cuvid`，直播 FLV `codec=h264 decoder=h264_cuvid` |
 | 4K 播放 | 真实 B 站 4K60 冷缓存首播 45 秒：`dropped=0`、帧队列 15、`pos_ms == audio_ms`；4K60 10-bit HEVC 本地源 60fps；8MB/s 限速 + 180ms 抖动源 `dropped=0`；插帧 + Anime4K 93–121fps |
 | 首页 CPU | 修复封面预热无限 `onerror` 循环：renderer 100% → 0.1%，整机不再被一个核心拖住 |
 | 4K60 CPU | 本地 4K60、无插帧/增强：60fps、`dropped=0`；播放器约 66% 单核 + ffmpeg 约 115% 单核，整机约 1.8 核 |
 | 播放器 UI | chrome 隐藏 10Hz、交互/菜单 60–120Hz；空闲 UI 绘制占用从每 8.3ms 一次降到每 100ms 一次 |
-| A/V 追赶 | `O11A1_QA_DECODE_DELAY_MS=50` 把 30fps 源限制到 20fps：`pos_ms == audio_ms`，`av_gap` 峰值约 0.5–0.6s，每约 2s 一次视频单独 seek，落地后画面与音频差 10–40ms；正常 1080P30（插帧开 / 关）`av_gap` 0–52ms、无追赶；900ms/帧时先暂停音频，帧回来后 1.5s 内跳帧追上 |
+| A/V 追赶 | `BiBiAgent_QA_DECODE_DELAY_MS=50` 把 30fps 源限制到 20fps：`pos_ms == audio_ms`，`av_gap` 峰值约 0.5–0.6s，每约 2s 一次视频单独 seek，落地后画面与音频差 10–40ms；正常 1080P30（插帧开 / 关）`av_gap` 0–52ms、无追赶；900ms/帧时先暂停音频，帧回来后 1.5s 内跳帧追上 |
 | 窗口缩放 | 主窗口 CDP 实测：右下角 grip 36×36、`cursor=nwse-resize`，按住拖动 +90/+64 后窗口从 1280×800 变为 1370×864；原生播放器 `WM_NCHITTEST` 在右下角 5 / 10 / 16 / 22px 均返回 `HTBOTTOMRIGHT(17)`，28px 为 `HTCLIENT` |
 | 窗口交互 | 原生播放器右侧拖动 1000×700 → 1300×700；拖动期间 `pos_ms` 持续推进，弹幕 band 每 8–20ms 从 1190 重排到 1300，`dm_fps=118.8–123.0`、`ui_fps=76.9–118.0`（进入稳定后 119.9），松手无跳变；移动窗口 `interaction begin` / `settle` 正常，阴影不重传 |
 | 自动下一分P | `BV1NDsS6UE8D` P1→P2→P3 实测：尾部自动切换一次、P3（未缓存）解码后首帧到达并 60fps 播放；拖到结尾之后立即进入切换；无重复切换日志 |
@@ -1307,7 +1312,7 @@
 | 工具条图标 | 循环 / 精准定位 / 播放速度改为 repeat 双箭头、准星、开口仪表盘线性图标；16px path + 1.5px 笔画，1× 与 8× 截图检查 |
 | 速度面板 | 顶部「速度」+ 16px 当前值；刻度槽内 21 个档位各一根刻度，整数档蓝色加高并带刻度帽，正中 2px 红色瞄准线贯穿全高；标签随拖动滚动，松手吸附回红线 |
 | 弹幕设置同步 | 用真实 `settings.json`（透明度 50 / 字号 110 / 速度 53 / 区域 100）启动引擎，播放器弹窗显示 50% / 110% / 53% / 100%；打开播放器、窗口重新聚焦、打开弹幕浮层都会重新读盘并应用。0.6.191 起 `refresh_danmaku_geometry` 在 resize / 全屏 / 还原时同步把模型字号推给 D2D 层：实测 1211×681 时模型与层都是 14.98 / 18.39 / 21.79，切 1920×1080 后两者一起变成 23.76 / 29.16 / 34.56，不再停留在启动字号等滑块触发 |
-| 主进程 EPIPE | 引擎 stderr 只在 dev 或 `O11A1_ENGINE_LOG=1` 时回显，其余情况只排空管道；stdout/stderr 都挂 error 监听，断开的管道不再弹主进程 JavaScript 错误框 |
+| 主进程 EPIPE | 引擎 stderr 只在 dev 或 `BIBIAGENT_ENGINE_LOG=1` 时回显，其余情况只排空管道；stdout/stderr 都挂 error 监听，断开的管道不再弹主进程 JavaScript 错误框 |
 | 选集切换 | 点击 P2 后先同步重绘选中态并显示「正在加载第 2 P…」，再停止旧解码/音频；解析约 2.2s 后新分P首帧上屏，不会出现点完没反应的等待窗口 |
 | 卡片左键 / 右键 | 左键 `player.replace`：同一 HWND（如 7473580）标题从 A 变 C，窗口矩形不变，新视频 120fps 播放；右键走 `player.open` 新窗口。连续点 B、C：B 的解析结果先到后立即被 C 替换，最终播放 C |
 | 缓冲提示 | 只有居中圆环 + `正在缓冲`，不再显示「网络恢复后会自动继续播放」；加载 / 定位仍保留第二行说明 |
@@ -1327,7 +1332,7 @@
 | 0.9.117 对话混剪 | 打包版停留在赛博湖泊，Agent 对话触发 `make_montage` 后湖泊计数 2 → 3 自动刷新；对话底部出现最近混剪卡片（标题 / 时长 / 去赛博湖泊） |
 | 0.9.118 混剪转场 | 2 段 5.4 秒输出 1920×1080 / 120fps / 26.9Mbps / 18.2MB；2.35–2.95 秒四帧检查为黑场淡出淡入，无叠影；转场字幕出现在源字幕上方；单段 3 秒与 Agent 调用均为 120fps |
 | 0.9.119 湖泊只读 | CDP 检查 `.agent-lake-builder` 为 false；已生成的 1 条混剪正常显示标题 / BVID / 时长 / 6 段理由，播放与定位文件可用；空状态提示去对话生成 |
-| 0.9.120 赛博画报 | Agent `make_poster` 生成 4 块画报（文字 + 2 段视频 + 1 张图），湖泊显示封面卡片与进度；单独页面渲染封面 / 标题 / 摘要 / 标签 / 正文；点击短片后 `<video>` readyState=4、1280×720、4 秒并可播放；C 盘 `o11a1-media://local/C:/...` 同样加载；旧混剪入口为 0 |
+| 0.9.120 赛博画报 | Agent `make_poster` 生成 4 块画报（文字 + 2 段视频 + 1 张图），湖泊显示封面卡片与进度；单独页面渲染封面 / 标题 / 摘要 / 标签 / 正文；点击短片后 `<video>` readyState=4、1280×720、4 秒并可播放；C 盘 `bibiagent-media://local/C:/...` 同样加载；旧混剪入口为 0 |
 | 0.9.121 提示词折叠 | 新对话首屏 `.agent-prompt-fold .agent-fold-head` 的 `aria-expanded=false`，系统提示词正文不渲染；点击后 `aria-expanded=true` 并显示完整 1232 字；初始消息同样默认折叠 |
 | 预加载 | 启动等待期间首页 7 行卡片（1280 宽为 35 张）+ 48 张封面就绪；收藏 / 历史 / 分区 / 番剧 / 直播 / 动态 / 消息 / 账户 / 养鱼默认首屏均已暖好，首次进入各页 140ms 内 `.skeleton-card` = 0 |
 | 搜索 | 查询「黄仁勋」「海绵宝宝」 |

@@ -312,7 +312,7 @@ pub enum DetailEvent {
 }
 
 fn runtime() -> Option<&'static tokio::runtime::Runtime> {
-    o11a1::bilibili::shared_runtime()
+    bibiagent::bilibili::shared_runtime()
 }
 
 fn image(id: u64, (rgba, width, height): (Vec<u8>, u32, u32)) -> ImageData {
@@ -349,7 +349,7 @@ fn related_thumb_url(url: &str) -> String {
 /// Spawn the worker. The returned request channel and event receiver are wired
 /// into the engine; dropping the sender ends the thread.
 pub fn spawn(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     bvid: String,
     cid: u64,
 ) -> (Sender<DetailRequest>, Receiver<DetailEvent>) {
@@ -362,7 +362,7 @@ pub fn spawn(
 }
 
 fn run(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     bvid: String,
     cid: u64,
     requests: Receiver<DetailRequest>,
@@ -895,7 +895,7 @@ fn share_fallback(title: &str, bvid: &str, aid: Option<i64>) -> String {
     }
 }
 
-fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result<InfoData> {
+fn load_info(session: &bibiagent::bilibili::Session, bvid: &str, cid: u64) -> Result<InfoData> {
     let runtime = runtime().ok_or_else(|| anyhow!("no runtime"))?;
     let detail = runtime
         .block_on(session.video_view(bvid))
@@ -1015,7 +1015,7 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
 }
 
 fn load_related(
-    session: &o11a1::bilibili::Session,
+    session: &bibiagent::bilibili::Session,
     bvid: &str,
 ) -> Result<(Vec<RelatedVideoUi>, Vec<(String, String)>)> {
     let runtime = runtime().ok_or_else(|| anyhow!("no runtime"))?;
@@ -1052,7 +1052,7 @@ fn load_related(
 }
 
 fn load_related_covers(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     jobs: Vec<(String, String)>,
     events: Sender<DetailEvent>,
 ) {
@@ -1088,7 +1088,7 @@ fn load_related_covers(
 }
 
 fn load_comments(
-    session: &o11a1::bilibili::Session,
+    session: &bibiagent::bilibili::Session,
     aid: i64,
     hot: bool,
     cursor: &str,
@@ -1132,7 +1132,7 @@ fn load_comments(
 }
 
 fn load_comment_replies(
-    session: &o11a1::bilibili::Session,
+    session: &bibiagent::bilibili::Session,
     aid: i64,
     root_rpid: i64,
     page: i64,
@@ -1157,7 +1157,7 @@ fn load_comment_replies(
     Ok((replies, page_data.total, page_data.page, page_data.has_more))
 }
 
-fn comment_from(comment: o11a1::bilibili::Comment, pinned: bool, up_mid: i64) -> CommentData {
+fn comment_from(comment: bibiagent::bilibili::Comment, pinned: bool, up_mid: i64) -> CommentData {
     let avatar = https_media_url(&comment.user.avatar);
     let emotes: Vec<(String, String)> = comment
         .emote
@@ -1277,7 +1277,7 @@ fn https_media_url(url: &str) -> String {
 /// process-wide avatar cache. The old sequential loop paid one CDN round-trip
 /// per image: 35 avatars took ~17 s before the final gray circles filled in.
 fn spawn_avatars(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     urls: Vec<String>,
     events: Sender<DetailEvent>,
 ) {
@@ -1307,7 +1307,7 @@ fn spawn_avatars(
 }
 
 fn load_avatars(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     urls: Vec<String>,
     events: Sender<DetailEvent>,
 ) {
@@ -1325,7 +1325,7 @@ fn load_avatars(
 /// Fetch avatar/emote images concurrently and populate `AVATAR_CACHE`.
 /// `events` is `None` for prefetch threads, which only warm the cache.
 fn fetch_avatar_pool(
-    session: &Arc<o11a1::bilibili::Session>,
+    session: &Arc<bibiagent::bilibili::Session>,
     urls: Vec<String>,
     events: Option<&Sender<DetailEvent>>,
 ) -> (usize, usize) {
@@ -1398,7 +1398,7 @@ fn fetch_avatar_pool(
 
 /// Warm the default hot comments page and its visible avatars right after a
 /// video opens. Opening the comment tab later then returns from memory.
-fn prefetch_comments(session: Arc<o11a1::bilibili::Session>, aid: i64, owner_mid: i64) {
+fn prefetch_comments(session: Arc<bibiagent::bilibili::Session>, aid: i64, owner_mid: i64) {
     let key = (aid, true, String::new());
     if comments_cache_get(&key).is_some() {
         return;
@@ -1440,7 +1440,7 @@ fn prefetch_comments(session: Arc<o11a1::bilibili::Session>, aid: i64, owner_mid
 /// Comment pictures are downloaded and decoded (including GIF frames) on a
 /// separate thread so animated images never hold up the comment list.
 fn spawn_pictures(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     urls: Vec<String>,
     events: Sender<DetailEvent>,
 ) {
@@ -1453,7 +1453,7 @@ fn spawn_pictures(
 }
 
 fn load_pictures(
-    session: Arc<o11a1::bilibili::Session>,
+    session: Arc<bibiagent::bilibili::Session>,
     urls: Vec<String>,
     events: &Sender<DetailEvent>,
 ) {

@@ -1339,7 +1339,7 @@ fn extra_chat_tools() -> serde_json::Value {
 /// The conversational Agent prompt. Short on purpose: the owner speaks to the
 /// model directly, so the prompt carries the identity and truthfulness rules;
 /// the callable tool schemas travel separately in the API `tools` field.
-pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用户直接聊天。\n\n\
+pub const CHAT_SYSTEM_PROMPT: &str = "你是哔哔姬（BiBiAgent）的 Bilibili Agent，和用户直接聊天。\n\n\
 用户让你看什么、查什么、做什么，就完成；用户没让你做的不要主动做。常见任务：找片、问视频、做对比、整理收藏夹、排计划、动手执行。\n\n\
 规则：\n\
 - 只依据实际获取到的材料回答，不编造数据、剧情或评论。\n\
@@ -1365,7 +1365,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
 /// so the transcript can show exactly what was sent.
-pub const SYSTEM_PROMPT: &str = "你是 O11A1「养鱼」栏目里的看片 agent。鱼主人让你替他刷视频，最后只回答一件事：这个视频值不值得花时间看。\n\n\
+pub const SYSTEM_PROMPT: &str = "你是哔哔姬「养鱼」栏目里的看片 agent。鱼主人让你替他刷视频，最后只回答一件事：这个视频值不值得花时间看。\n\n\
 你可以连续工作。每看完一个视频，必须给出评分卡结论；系统会自动给你下一批候选，你不需要问鱼主人。\n\n\
 工作流程：\n\
 1. 先获取推荐视频，从首页推荐里按标题、UP 主、时长和播放量挑一个最有意思的。不要随机挑，说明你为什么选它。\n\

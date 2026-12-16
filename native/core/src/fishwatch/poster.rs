@@ -1,6 +1,6 @@
 //! 画报: turn one video into a readable article.
 //!
-//! A poster is a small folder under `O11A1_HOME/cyber_lake/posters/<id>`:
+//! A poster is a small folder under `BIBIAGENT_HOME/cyber_lake/posters/<id>`:
 //! `poster.json` carries ordered text / clip / image blocks, while clips and
 //! frames live beside it. Text blocks summarise the slow parts; clip blocks
 //! are short, playable moments; image blocks are single striking frames.

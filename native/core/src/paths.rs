@@ -8,7 +8,7 @@
 //!
 //! The rule is therefore: if the running executable sits under a `target`
 //! directory (cargo build/test/run), use the manifest directory; otherwise the
-//! executable's own folder is the home. `O11A1_HOME` overrides both, which is
+//! executable's own folder is the home. `BIBIAGENT_HOME` overrides both, which is
 //! what the QA scripts use to keep test runs out of the real settings.
 
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ pub fn root() -> PathBuf {
 }
 
 fn resolve_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("O11A1_HOME") {
+    if let Ok(dir) = std::env::var("BIBIAGENT_HOME") {
         let dir = dir.trim();
         if !dir.is_empty() {
             return PathBuf::from(dir);
@@ -34,7 +34,7 @@ fn resolve_root() -> PathBuf {
         Err(_) => return manifest,
     };
 
-    // `target\release\o11a1.exe`, `target\debug\deps\...` - a dev build.
+    // `target\release\bibiagent.exe`, `target\debug\deps\...` - a dev build.
     let under_target = exe.components().any(|part| {
         part.as_os_str()
             .to_string_lossy()

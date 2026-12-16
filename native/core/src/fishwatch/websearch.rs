@@ -471,7 +471,7 @@ mod tests {
     }
 
     /// Live search check. Run with network:
-    /// `cargo test -p o11a1-core search_live -- --ignored`.
+    /// `cargo test -p bibiagent-core search_live -- --ignored`.
     #[test]
     #[ignore]
     fn search_live() {

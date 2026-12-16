@@ -16,12 +16,12 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 
-/// Injected before any page script. Mirrors the small `window.o11a1` surface
+/// Injected before any page script. Mirrors the small `window.bibiagent` surface
 /// the AI sidebar uses and transports engine calls over WebView2's web message
 /// channel; the native player thread answers them.
 const BRIDGE_SCRIPT: &str = r#"
 (function () {
-  if (window.o11a1 && window.o11a1.__nativeBridge) return;
+  if (window.bibiagent && window.bibiagent.__nativeBridge) return;
   var pending = new Map();
   var listeners = {};
   var nextId = 1;
@@ -60,7 +60,7 @@ const BRIDGE_SCRIPT: &str = r#"
       listeners[name] = (listeners[name] || []).filter(function (item) { return item !== callback; });
     };
   }
-  window.o11a1 = {
+  window.bibiagent = {
     __nativeBridge: true,
     call: function (method, params) { return rpc(method, params || {}); },
     on: on,
@@ -93,7 +93,7 @@ pub struct AiWebView {
 impl AiWebView {
     /// Create the WebView2 controller as a child of `parent` (the native
     /// sidebar lane window), inject the bridge script and navigate to the
-    /// built AI sidebar page served from `https://o11a1.ai/ai.html` via a
+    /// built AI sidebar page served from `https://bibiagent.ai/ai.html` via a
     /// WebView2 virtual-host mapping of `folder`. Messages from the page and
     /// navigation status are sent through `tx` to the player thread.
     pub fn create(parent: HWND, folder: &str, tx: Sender<Value>) -> Result<Self> {
@@ -103,7 +103,7 @@ impl AiWebView {
             let width = (client.right - client.left).max(1);
             let height = (client.bottom - client.top).max(1);
 
-            let data_folder = o11a1::paths::root().join("webview2");
+            let data_folder = bibiagent::paths::root().join("webview2");
             let _ = std::fs::create_dir_all(&data_folder);
             let folder_wide = HSTRING::from(data_folder.to_string_lossy().as_ref());
 
@@ -243,7 +243,7 @@ impl AiWebView {
             let webview3 = webview
                 .cast::<ICoreWebView2_3>()
                 .map_err(|error| anyhow!("WebView2 ICoreWebView2_3: {error}"))?;
-            let host = HSTRING::from("o11a1.ai");
+            let host = HSTRING::from("bibiagent.ai");
             let folder = HSTRING::from(folder);
             webview3
                 .SetVirtualHostNameToFolderMapping(
@@ -252,7 +252,7 @@ impl AiWebView {
                     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
                 )
                 .map_err(|error| anyhow!("WebView2 virtual host: {error}"))?;
-            let uri = HSTRING::from("https://o11a1.ai/ai.html");
+            let uri = HSTRING::from("https://bibiagent.ai/ai.html");
             webview
                 .Navigate(PCWSTR(uri.as_ptr()))
                 .map_err(|error| anyhow!("WebView2 Navigate: {error}"))?;
@@ -317,7 +317,7 @@ impl Drop for AiWebView {
 /// lane. Development builds use `<repo>/dist`; packaged builds stage the small
 /// AI bundle to `resources/runtime/ai` next to the engine executable.
 pub fn resolve_ai_folder() -> Option<String> {
-    if let Ok(explicit) = std::env::var("O11A1_AI_FOLDER") {
+    if let Ok(explicit) = std::env::var("BIBIAGENT_AI_FOLDER") {
         let path = std::path::PathBuf::from(explicit);
         if path.join("ai.html").is_file() {
             return Some(path.to_string_lossy().to_string());

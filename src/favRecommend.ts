@@ -10,7 +10,7 @@ import type { FavFolder, FeedVideo } from './types';
 /// localStorage map of how often each bvid was already recommended, so a
 /// refresh keeps showing *new* videos instead of the same first row.
 
-const SEEN_KEY = 'o11a1:fav-seen:v1';
+const SEEN_KEY = 'bibiagent:fav-seen:v1';
 const PAGE_SIZE = 20;
 /// A bvid shown twice within this window is skipped while the feed is filled.
 const SEEN_TTL_MS = 30 * 60 * 1000;

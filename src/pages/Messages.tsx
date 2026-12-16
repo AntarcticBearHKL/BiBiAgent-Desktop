@@ -12,7 +12,7 @@ type MsgCursor = MsgPage['cursor'];
 type ReadMap = Record<string, number>;
 
 function readMapKey(mid: number): string {
-  return `o11a1:dm-read:${mid}`;
+  return `bibiagent:dm-read:${mid}`;
 }
 
 function loadReadMap(mid: number): ReadMap {
@@ -397,8 +397,8 @@ export default function Messages() {
         void load(1);
       }
     };
-    window.addEventListener('o11a1:refresh', onRefresh);
-    return () => window.removeEventListener('o11a1:refresh', onRefresh);
+    window.addEventListener('bibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
     // openThread is intentionally omitted: it is recreated on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, loadUnread, tab, thread]);

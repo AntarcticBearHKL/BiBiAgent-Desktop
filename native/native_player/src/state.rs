@@ -2,7 +2,7 @@
 //!
 //! Everything here is *window* state (volume, mute, speed, aspect, brightness,
 //! audio-only, topmost, 弹幕 visibility, and the last chosen stream). It lives
-//! in its own `player_state.json` under [`o11a1::paths::root`] so a player
+//! in its own `player_state.json` under [`bibiagent::paths::root`] so a player
 //! restart does not have to rewrite `settings.json` and so the 单曲循环 flag
 //! stays in core settings where the shell owns it.
 //!
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// File name inside `o11a1::paths::root()`.
+/// File name inside `bibiagent::paths::root()`.
 pub const FILE_NAME: &str = "player_state.json";
 
 /// Default debounce window for [`SaveDebouncer`].
@@ -146,7 +146,7 @@ impl PlayerState {
 
 /// `player_state.json` beside `settings.json`.
 pub fn state_path() -> PathBuf {
-    let mut path = o11a1::paths::root();
+    let mut path = bibiagent::paths::root();
     path.push(FILE_NAME);
     path
 }
@@ -210,7 +210,7 @@ mod tests {
         let id = TEMP_ID.fetch_add(1, Ordering::SeqCst);
         std::env::temp_dir()
             .join(format!(
-                "o11a1-player-state-{}-{name}-{id}",
+                "bibiagent-player-state-{}-{name}-{id}",
                 std::process::id()
             ))
             .join(FILE_NAME)
@@ -330,7 +330,7 @@ mod tests {
     fn state_path_is_under_the_app_root() {
         let path = state_path();
         assert_eq!(path.file_name().unwrap(), FILE_NAME);
-        assert_eq!(path.parent().unwrap(), o11a1::paths::root());
+        assert_eq!(path.parent().unwrap(), bibiagent::paths::root());
     }
 
     #[test]

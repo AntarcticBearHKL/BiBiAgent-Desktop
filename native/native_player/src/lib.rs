@@ -1,4 +1,4 @@
-//! O11A1 native player — a Slint-free video window and the library API the
+//! BiBiAgent native player — a Slint-free video window and the library API the
 //! future main UI embeds.
 //!
 //! ```no_run
@@ -249,7 +249,7 @@ impl AiBridge {
 /// source, the login session and the right-strip worker's channels.
 pub(crate) struct DeferredOpen {
     pub source: source::MediaSource,
-    pub session: Option<Arc<o11a1::bilibili::Session>>,
+    pub session: Option<Arc<bibiagent::bilibili::Session>>,
     pub detail: Option<(Sender<detail::DetailRequest>, Receiver<detail::DetailEvent>)>,
 }
 
@@ -345,7 +345,7 @@ impl Player {
             .store(config.start_ms, std::sync::atomic::Ordering::SeqCst);
         shared
             .loop_mode
-            .store(o11a1::settings::LOOP_NEXT, std::sync::atomic::Ordering::SeqCst);
+            .store(bibiagent::settings::LOOP_NEXT, std::sync::atomic::Ordering::SeqCst);
         let placeholder_title = if config.title.trim().is_empty() {
             "正在打开视频…".to_string()
         } else {
@@ -596,7 +596,7 @@ impl Player {
     }
 
     /// Capture the current composited window to
-    /// `<o11a1 paths root>/screenshots/O11A1_<timestamp>.png` (`S`).
+    /// `<bibiagent paths root>/screenshots/哔哔姬_<timestamp>.png` (`S`).
     pub fn screenshot(&self) {
         self.send(Command::Screenshot);
     }

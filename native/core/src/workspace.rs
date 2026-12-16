@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::settings::Settings;
 
-pub const DEFAULT_FOLDER: &str = "O11A1 Workspace";
+pub const DEFAULT_FOLDER: &str = "BiBiAgent Workspace";
 const MAX_REL_CHARS: usize = 512;
 const MAX_LIST_ENTRIES: usize = 500;
 const MAX_READ_BYTES: usize = 256 * 1024;
@@ -41,7 +41,7 @@ impl Workspace {
         if let Ok(app_home) = crate::paths::root().canonicalize() {
             if root == app_home || root.starts_with(&app_home) || app_home.starts_with(&root) {
                 bail!(
-                    "工作区不能是 O11A1 数据目录、它的子目录或父目录：{}",
+                    "工作区不能是哔哔姬数据目录、它的子目录或父目录：{}",
                     root.display()
                 );
             }
@@ -265,7 +265,7 @@ fn configured_root(settings: &Settings) -> PathBuf {
             return path;
         }
     }
-    if let Ok(value) = std::env::var("O11A1_WORKSPACE") {
+    if let Ok(value) = std::env::var("BIBIAGENT_WORKSPACE") {
         let path = PathBuf::from(value.trim());
         if path.is_absolute() {
             return path;
@@ -381,7 +381,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("o11a1-workspace-test-{stamp}"));
+        let root = std::env::temp_dir().join(format!("bibiagent-workspace-test-{stamp}"));
         fs::create_dir_all(&root).unwrap();
         let settings = Settings {
             workspace_dir: root.display().to_string(),

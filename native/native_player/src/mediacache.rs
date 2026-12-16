@@ -301,7 +301,7 @@ fn expired(now: SystemTime, last: SystemTime, ttl: Duration) -> bool {
 }
 
 /// True when another process still has the file open. Asking for zero sharing
-/// fails against any live reader/writer, including an older O11A1 process that
+/// fails against any live reader/writer, including an older BiBiAgent process that
 /// does not know about this process's in-memory pins.
 #[cfg(windows)]
 fn file_is_open_elsewhere(path: &std::path::Path) -> bool {
@@ -414,7 +414,7 @@ fn media_id(key: &str) -> String {
 }
 
 fn cache_dir() -> Result<PathBuf> {
-    let dir = o11a1::paths::root().join("cache").join("media");
+    let dir = bibiagent::paths::root().join("cache").join("media");
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create media cache dir {}", dir.display()))?;
     Ok(dir)
@@ -843,7 +843,7 @@ fn reuse_existing(
     media.ready.notify_all();
     if chunk_limit.is_none() {
         if !media.is_complete() && !media.full_pool.swap(true, Ordering::SeqCst) {
-            let configured = o11a1::settings::load()
+            let configured = bibiagent::settings::load()
                 .prefetch_connections
                 .clamp(1, MAX_WORKERS as u32) as usize;
             let workers = workers_override
@@ -1071,7 +1071,7 @@ fn prepare_workers(
         map.insert(id.clone(), media.clone());
     }
 
-    let configured = o11a1::settings::load()
+    let configured = bibiagent::settings::load()
         .prefetch_connections
         .clamp(1, MAX_WORKERS as u32) as usize;
     let workers = workers_override
@@ -2007,7 +2007,7 @@ mod tests {
     #[test]
     fn journal_has_a_header_and_resumes() {
         let dir = std::env::temp_dir().join(format!(
-            "o11a1-journal-test-{}",
+            "bibiagent-journal-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2047,7 +2047,7 @@ mod tests {
     #[test]
     fn ttl_sweep_removes_only_expired_free_entries() {
         let dir = std::env::temp_dir().join(format!(
-            "o11a1-sweep-test-{}",
+            "bibiagent-sweep-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2069,7 +2069,7 @@ mod tests {
     #[test]
     fn ttl_sweep_keeps_fresh_entries() {
         let dir = std::env::temp_dir().join(format!(
-            "o11a1-sweep-fresh-{}",
+            "bibiagent-sweep-fresh-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

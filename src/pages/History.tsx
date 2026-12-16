@@ -79,8 +79,8 @@ export default function History() {
       setApiMore(true);
       ensure(0, max, true);
     };
-    window.addEventListener('o11a1:refresh', onRefresh);
-    return () => window.removeEventListener('o11a1:refresh', onRefresh);
+    window.addEventListener('bibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
   }, [ensure, max]);
 
   const items = allItems.slice(page * max, page * max + max);

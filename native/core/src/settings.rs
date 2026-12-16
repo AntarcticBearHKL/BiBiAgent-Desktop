@@ -326,7 +326,7 @@ pub struct Settings {
     #[serde(default = "default_fish_model")]
     pub fish_model: String,
     /// Agent 唯一可读写的文件夹。安装器会写入安装时选择的路径；空串时由
-    /// Electron 在启动时按「文档 / O11A1 Workspace」补齐。
+    /// Electron 在启动时按「文档 / BiBiAgent Workspace」补齐。
     #[serde(default)]
     pub workspace_dir: String,
     /// 鱼主人的指令：拼在每条养鱼提示词的最后一段，告诉鲸鱼该怎么看视频。
@@ -1916,7 +1916,7 @@ mod tests {
     }
 
     fn temp_continue_path(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("o11a1-continue-{}-{tag}.json", std::process::id()))
+        std::env::temp_dir().join(format!("bibiagent-continue-{}-{tag}.json", std::process::id()))
     }
 
     #[test]

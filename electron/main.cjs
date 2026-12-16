@@ -16,18 +16,18 @@ const { spawn, execFileSync } = require('child_process');
 const https = require('https');
 const updater = require('./updater.cjs');
 
-const IS_DEV = !!process.env.O11A1_DEV_URL;
+const IS_DEV = !!process.env.BIBIAGENT_DEV_URL;
 const ROOT = path.join(__dirname, '..');
-const ICON = path.join(ROOT, 'assets', 'o11a1.ico');
+const ICON = path.join(ROOT, 'assets', 'bibiagent.ico');
 const RELEASE_API =
-  process.env.O11A1_UPDATE_API ||
-  'https://api.github.com/repos/AntarcticBearHKL/O11A1/releases';
+  process.env.BIBIAGENT_UPDATE_API ||
+  'https://api.github.com/repos/AntarcticBearHKL/BiBiAgent/releases';
 const APP_VERSION = require(path.join(ROOT, 'package.json')).version;
 
 // QA / portable-profile hook: keep an isolated userData (and therefore an
 // isolated single-instance lock and update cache).
-if (process.env.O11A1_USER_DATA) {
-  app.setPath('userData', path.resolve(process.env.O11A1_USER_DATA));
+if (process.env.BIBIAGENT_USER_DATA) {
+  app.setPath('userData', path.resolve(process.env.BIBIAGENT_USER_DATA));
 }
 
 // Local poster clips and stills are played inside the renderer. A file://
@@ -36,7 +36,7 @@ if (process.env.O11A1_USER_DATA) {
 // anything outside `cyber_lake/posters`.
 protocol.registerSchemesAsPrivileged([
   {
-    scheme: 'o11a1-media',
+    scheme: 'bibiagent-media',
     privileges: {
       standard: true,
       secure: true,
@@ -94,7 +94,7 @@ function installerWorkspace() {
   try {
     // Fast existence check first; most portable runs have no registry value and
     // should not pay for a PowerShell process on every start.
-    execFileSync('reg.exe', ['query', 'HKCU\\Software\\O11A1', '/v', 'Workspace'], {
+    execFileSync('reg.exe', ['query', 'HKCU\\Software\\BiBiAgent', '/v', 'Workspace'], {
       stdio: 'ignore',
       windowsHide: true,
       timeout: 1500,
@@ -107,7 +107,7 @@ function installerWorkspace() {
     // folder names. Ask PowerShell for UTF-8 bytes encoded as ASCII base64 so
     // Chinese / Japanese workspace paths survive the trip.
     const script =
-      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-ItemProperty -LiteralPath 'HKCU:\\Software\\O11A1' -Name 'Workspace' -ErrorAction Stop).Workspace))";
+      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-ItemProperty -LiteralPath 'HKCU:\\Software\\BiBiAgent' -Name 'Workspace' -ErrorAction Stop).Workspace))";
     const encoded = execFileSync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
@@ -137,7 +137,7 @@ function ensureWorkspace() {
   }
   const configured =
     typeof settings.workspace_dir === 'string' ? settings.workspace_dir.trim() : '';
-  const fallback = path.join(app.getPath('documents'), 'O11A1 Workspace');
+  const fallback = path.join(app.getPath('documents'), 'BiBiAgent Workspace');
   const appData = path.resolve(app.getPath('userData'));
   const unsafe = (candidate) => {
     const resolved = path.resolve(candidate);
@@ -168,7 +168,7 @@ function ensureWorkspace() {
 
 function migrateLegacyData(dir) {
   if (fs.existsSync(path.join(dir, 'settings.json'))) return;
-  const legacy = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'O11A1');
+  const legacy = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'BiBiAgent');
   if (!fs.existsSync(legacy)) return;
   const files = ['settings.json', 'accounts.json', 'continue.json', 'resume.json', 'search_history.json', 'player_state.json', 'fish.db'];
   for (const file of files) {
@@ -188,9 +188,9 @@ function copyRuntimeAssets() {
   if (app.isPackaged) return;
   const assets = path.join(ROOT, 'assets');
   fs.mkdirSync(assets, { recursive: true });
-  const ico = path.join(ROOT, 'assets', 'o11a1.ico');
+  const ico = path.join(ROOT, 'assets', 'bibiagent.ico');
   if (!fs.existsSync(ico)) {
-    const fallback = path.join(ROOT, '..', 'bilibili-slint', 'icon', 'o11a1-before-v4.ico');
+    const fallback = path.join(ROOT, '..', 'bilibili-slint', 'icon', 'bibiagent-before-v4.ico');
     if (fs.existsSync(fallback)) fs.copyFileSync(fallback, ico);
   }
   const fonts = path.join(assets, 'fonts');
@@ -202,10 +202,10 @@ function copyRuntimeAssets() {
 
 function findEngine() {
   const candidates = [
-    process.resourcesPath && path.join(process.resourcesPath, 'runtime', 'o11a1-engine.exe'),
-    path.join(ROOT, 'runtime', 'o11a1-engine.exe'),
-    path.join(ROOT, '..', 'bilibili-slint', 'target', 'release', 'o11a1-engine.exe'),
-    path.join(ROOT, 'engine', 'target', 'release', 'o11a1-engine.exe'),
+    process.resourcesPath && path.join(process.resourcesPath, 'runtime', 'bibiagent-engine.exe'),
+    path.join(ROOT, 'runtime', 'bibiagent-engine.exe'),
+    path.join(ROOT, '..', 'bilibili-slint', 'target', 'release', 'bibiagent-engine.exe'),
+    path.join(ROOT, 'engine', 'target', 'release', 'bibiagent-engine.exe'),
   ].filter(Boolean);
   return candidates.find((candidate) => fs.existsSync(candidate)) || null;
 }
@@ -223,7 +223,7 @@ function startEngine() {
   if (engineProcess || engineStarting) return;
   const exe = findEngine();
   if (!exe) {
-    console.error('o11a1-engine.exe not found; run scripts/build-engine.ps1');
+    console.error('bibiagent-engine.exe not found; run scripts/build-engine.ps1');
     return;
   }
   engineStarting = true;
@@ -231,13 +231,13 @@ function startEngine() {
   migrateLegacyData(home);
   const env = {
     ...process.env,
-    O11A1_HOME: home,
+    BIBIAGENT_HOME: home,
     BILI_FEED_PAGES: '1',
   };
   const ffmpeg = findFfmpegDir();
   if (ffmpeg) {
     env.BILI_FFMPEG_DIR = ffmpeg;
-    // libavcodec/libavformat are linked into o11a1-engine and load at process
+    // libavcodec/libavformat are linked into bibiagent-engine and load at process
     // start, before main.cjs can call SetDllDirectory. The Windows loader
     // searches PATH, so put the same folder that holds ffmpeg.exe first.
     env.PATH = `${ffmpeg};${env.PATH || ''}`;
@@ -251,7 +251,7 @@ function startEngine() {
   engineProcess.stdout.setEncoding('utf8');
   engineProcess.stdout.on('data', (chunk) => {
     for (const line of chunk.split(/\r?\n/)) {
-      const match = line.match(/^O11A1-ENGINE READY (\d+)/);
+      const match = line.match(/^BIBIAGENT-ENGINE READY (\d+)/);
       if (match) {
         connectEngine(Number(match[1]));
       }
@@ -262,7 +262,7 @@ function startEngine() {
     // Drain the pipe always, but only echo it in dev or when explicitly
     // asked. A packaged app launched without a console must not write engine
     // lines into a dead stdout/stderr pipe.
-    if (!IS_DEV && process.env.O11A1_ENGINE_LOG !== '1') return;
+    if (!IS_DEV && process.env.BIBIAGENT_ENGINE_LOG !== '1') return;
     console.error('[engine]', chunk.trim());
   });
   engineProcess.on('exit', (code) => {
@@ -680,7 +680,7 @@ async function openPosterInMain(id) {
   if (posterId) {
     await wc
       .executeJavaScript(
-        `try { localStorage.setItem('o11a1:open-poster', ${JSON.stringify(posterId)}); } catch {}`,
+        `try { localStorage.setItem('bibiagent:open-poster', ${JSON.stringify(posterId)}); } catch {}`,
       )
       .catch(() => {});
   }
@@ -931,7 +931,7 @@ function createWindow(showOnReady = true) {
         trayHintShown = true;
         if (tray) {
           tray.displayBalloon({
-            title: 'O11A1',
+            title: '哔哔姬',
             content: '已最小化到托盘，双击图标可以回来。',
             iconType: 'info',
           });
@@ -945,7 +945,7 @@ function createWindow(showOnReady = true) {
 
 function loadRenderer(win, hash) {
   if (IS_DEV) {
-    const url = process.env.O11A1_DEV_URL + (hash ? `#/${hash}` : '');
+    const url = process.env.BIBIAGENT_DEV_URL + (hash ? `#/${hash}` : '');
     win.loadURL(url);
   } else {
     win.loadFile(path.join(ROOT, 'dist', 'index.html'), hash ? { hash: `/${hash}` } : {});
@@ -957,7 +957,7 @@ function loadRenderer(win, hash) {
 function loadClipRenderer(win, playerId) {
   const hash = `/clip?playerId=${encodeURIComponent(playerId)}`;
   if (IS_DEV) {
-    win.loadURL(`${process.env.O11A1_DEV_URL}/clip.html#${hash}`);
+    win.loadURL(`${process.env.BIBIAGENT_DEV_URL}/clip.html#${hash}`);
   } else {
     win.loadFile(path.join(ROOT, 'dist', 'clip.html'), { hash });
   }
@@ -1097,12 +1097,12 @@ function createTray() {
   if (!fs.existsSync(ICON)) return;
   tray = new Tray(ICON);
   const menu = Menu.buildFromTemplate([
-    { label: '打开 O11A1', click: () => showMainWindow() },
+    { label: '打开哔哔姬', click: () => showMainWindow() },
     { label: '检查更新', click: () => checkUpdate().then((result) => broadcast('update:result', result)).catch((error) => broadcast('update:result', { error: error.message })) },
     { type: 'separator' },
     { label: '退出', click: () => { quitting = true; app.quit(); } },
   ]);
-  tray.setToolTip('O11A1');
+  tray.setToolTip('哔哔姬');
   tray.setContextMenu(menu);
   tray.on('double-click', () => showMainWindow());
 }
@@ -1261,7 +1261,7 @@ function launchInstallerAfterExit(installer, relaunch) {
 function checkUpdate() {
   return new Promise((resolve, reject) => {
     const client = new URL(RELEASE_API).protocol === 'http:' ? require('http') : https;
-    const request = client.get(RELEASE_API, { headers: { 'User-Agent': 'O11A1-Electron', Accept: 'application/vnd.github+json' } }, (response) => {
+    const request = client.get(RELEASE_API, { headers: { 'User-Agent': 'BiBiAgent-Electron', Accept: 'application/vnd.github+json' } }, (response) => {
       let body = '';
       response.on('data', (chunk) => { body += chunk; });
       response.on('end', () => {
@@ -1323,10 +1323,10 @@ app.on('web-contents-created', (_event, contents) => {
 app.on('before-quit', stopWindowDrag);
 
 app.whenReady().then(() => {
-  app.setAppUserModelId('com.o11a1.electron');
+  app.setAppUserModelId('com.bibiagent.app');
   cleanInstalledUpdates();
   copyRuntimeAssets();
-  protocol.registerFileProtocol('o11a1-media', (request, callback) => {
+  protocol.registerFileProtocol('bibiagent-media', (request, callback) => {
     try {
       const url = new URL(request.url);
       if (url.hostname && url.hostname !== 'local') {
@@ -1893,7 +1893,7 @@ ipcMain.handle('player:detach', (event) => {
 });
 
 ipcMain.handle('tray:balloon', (_event, title, content) => {
-  if (tray) tray.displayBalloon({ title: title || 'O11A1', content: content || '', iconType: 'info' });
+  if (tray) tray.displayBalloon({ title: title || '哔哔姬', content: content || '', iconType: 'info' });
 });
 ipcMain.handle('update:check', () => checkUpdate());
 ipcMain.handle('update:install', () => {

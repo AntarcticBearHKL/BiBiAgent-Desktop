@@ -5,8 +5,8 @@ from PIL import Image
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 user32.SetProcessDPIAware()
-title_part = sys.argv[1] if len(sys.argv) > 1 else 'O11A1'
-out = sys.argv[2] if len(sys.argv) > 2 else r'D:\Dev\bilibili-electron\shot.png'
+title_part = sys.argv[1] if len(sys.argv) > 1 else 'BiBiAgent'
+out = sys.argv[2] if len(sys.argv) > 2 else r'D:\Dev\BiBiAgent\shot.png'
 
 found = []
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)

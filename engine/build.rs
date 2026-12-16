@@ -1,4 +1,4 @@
-//! Embed the O11A1 icon in the Electron sidecar executable. It links the
+//! Embed the BiBiAgent icon in the Electron sidecar executable. It links the
 //! native player as a library, so the resource has to be added here as well as
 //! in the standalone `native_player` crate; the runtime window icon is set in
 //! `native_player::window`.
@@ -13,19 +13,19 @@ fn main() {
         return;
     }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
-    let icon = manifest.join("../assets/o11a1.ico");
+    let icon = manifest.join("../assets/bibiagent.ico");
     let out = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
     println!("cargo:rerun-if-changed={}", icon.display());
     if !icon.is_file() {
-        println!("cargo:warning=O11A1 icon missing at {}", icon.display());
+        println!("cargo:warning=BiBiAgent icon missing at {}", icon.display());
         return;
     }
 
-    let icon_copy = out.join("o11a1.ico");
+    let icon_copy = out.join("bibiagent.ico");
     fs::copy(&icon, &icon_copy).expect("copy app icon");
-    let rc_file = out.join("o11a1.rc");
-    fs::write(&rc_file, "1 ICON \"o11a1.ico\"\n").expect("write rc");
-    let res_file = out.join("o11a1.res");
+    let rc_file = out.join("bibiagent.rc");
+    fs::write(&rc_file, "1 ICON \"bibiagent.ico\"\n").expect("write rc");
+    let res_file = out.join("bibiagent.res");
 
     let Some(rc) = find_rc() else {
         println!("cargo:warning=rc.exe not found; executable icon stays default");
