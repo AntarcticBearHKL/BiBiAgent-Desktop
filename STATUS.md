@@ -1108,6 +1108,9 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
+- 产物：`release/O11A1 Setup 0.9.200.exe`（228,444,882 字节，SHA-256 `1A743F107801F2AF51967A30BE4F28FC313BE1B59E249B08CFDD88CBEC886CAC`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.200/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
+- 0.9.200 验证：`sidebar` 相关 5 项单测通过（含新增 `sidebar_overview_creates_generated_video_history_chat`）；`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：只打开视频不提问，历史记录页自动出现 `生成-你好！同志！`（2 条 · 180 tok），点开显示速览结论 / 摘要 / 要点 / 高能片段 / 标签，刷新按钮正常；复制 0.9.199 缓存 `BV1tF1pzrEc1` 后打开无需模型调用即出现 `生成-烟花易冷 玫瑰易谢` 并显示缓存速览；`dist/ai.html`、`ai-BS66hMjv.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.200），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
 - 产物：`release/O11A1 Setup 0.9.199.exe`（228,426,841 字节，SHA-256 `3C68E99EC68077F66AAFF87926A098A1504D36E45C1D6D796F85E61495CFC0B2`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.199/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，图标路径与目标同步。
 - 0.9.199 验证：`native_player` 122 项测试通过；`npm run typecheck`、`node --check electron/main.cjs`、`scripts/build-engine.ps1` 与 `scripts/package.ps1` 通过；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测自动开启 AI 侧栏 / 自动分析、后台同层跟随与点回置前、侧栏提问写入历史并自动出现 / 刷新按钮 / 点开查看完整对话；`dist/ai.html`、`ai-BS66hMjv.js`、`ai-DDM3QaTy.css`、`main-yYlsjfp9.js` 已打入 `app.asar`（版本 0.9.199），两份 `o11a1-engine.exe` 与 `engine-target` 发布产物 SHA-256 一致。
