@@ -777,6 +777,19 @@ async fn serve(stream: TcpStream, app: Arc<App>) -> Result<()> {
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
     let mut events = app.events.subscribe();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // One writer task serialises responses and broadcast events so a slow
+    // request can never block event delivery on this connection.
+    let writer_task = tokio::spawn(async move {
+        while let Some(out) = rx.recv().await {
+            if writer.write_all(out.as_bytes()).await.is_err() {
+                break;
+            }
+            if writer.flush().await.is_err() {
+                break;
+            }
+        }
+    });
     loop {
         tokio::select! {
             read = reader.read_line(&mut line) => {
@@ -788,7 +801,7 @@ async fn serve(stream: TcpStream, app: Arc<App>) -> Result<()> {
                     Ok(value) => value,
                     Err(error) => {
                         let message = json!({"id": Value::Null, "ok": false, "error": format!("bad json: {error}")});
-                        writer.write_all(format!("{message}\n").as_bytes()).await?;
+                        let _ = tx.send(format!("{message}\n"));
                         line.clear();
                         continue;
                     }
@@ -797,18 +810,24 @@ async fn serve(stream: TcpStream, app: Arc<App>) -> Result<()> {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
                 let method = request.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
                 let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-                let response = match dispatch(&app, &method, params).await {
-                    Ok(data) => json!({"id": id, "ok": true, "data": data}),
-                    Err(error) => json!({"id": id, "ok": false, "error": error}),
-                };
-                writer.write_all(format!("{response}\n").as_bytes()).await?;
-                writer.flush().await?;
+                let app = app.clone();
+                let tx = tx.clone();
+                // Run every request concurrently: a long model call on one
+                // request must not stall player.state events or later RPCs
+                // (such as sidebar forget/context or toolbar state) on the
+                // same connection.
+                tokio::spawn(async move {
+                    let response = match dispatch(&app, &method, params).await {
+                        Ok(data) => json!({"id": id, "ok": true, "data": data}),
+                        Err(error) => json!({"id": id, "ok": false, "error": error}),
+                    };
+                    let _ = tx.send(format!("{response}\n"));
+                });
             }
             event = events.recv() => {
                 match event {
                     Ok(value) => {
-                        writer.write_all(format!("{value}\n").as_bytes()).await?;
-                        writer.flush().await?;
+                        let _ = tx.send(format!("{value}\n"));
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -816,6 +835,8 @@ async fn serve(stream: TcpStream, app: Arc<App>) -> Result<()> {
             }
         }
     }
+    drop(tx);
+    let _ = writer_task.await;
     Ok(())
 }
 
