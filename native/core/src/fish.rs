@@ -3164,7 +3164,44 @@ impl FishEngine {
         let Some(data) = data else {
             bail!("对话不存在");
         };
-        let saved: SavedChat = serde_json::from_str(&data).context("读取对话失败")?;
+        let mut saved: SavedChat = serde_json::from_str(&data).context("读取对话失败")?;
+        // Older sidebar history entries only carried the overview step; fill
+        // in the evidence/tool rows from the cached bundle when it is present
+        // so opening history shows the whole process, not just the answer.
+        if saved.id.starts_with("sidebar-")
+            && !saved
+                .agent
+                .steps
+                .iter()
+                .any(|step| is_sidebar_process_step(&step.id))
+        {
+            let bvid = saved.agent.bvid.trim().to_string();
+            let bvid = if bvid.is_empty() {
+                saved.id.trim_start_matches("sidebar-").to_string()
+            } else {
+                bvid
+            };
+            if let Some(bundle) = self.sidebar_bundle_get(&bvid) {
+                let fallback = saved.agent.model.clone();
+                let model = bundle
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&fallback);
+                if let Some(updated) = apply_sidebar_overview(
+                    Some(saved.clone()),
+                    &bundle,
+                    model,
+                    None,
+                    None,
+                    0,
+                    now_ms(),
+                ) {
+                    if self.persist_sidebar_chat(&updated).is_ok() {
+                        saved = updated;
+                    }
+                }
+            }
+        }
         self.install_saved_chat(saved)
     }
 
@@ -13158,9 +13195,47 @@ fn append_sidebar_turn(
             tool: "user".to_string(),
             ..AgentStepView::default()
         });
+        let reasoning = asked.reasoning.trim();
+        let qa_thought = if !reasoning.is_empty() {
+            clip(reasoning, 12_000)
+        } else {
+            format!(
+                "模型结合视频速览、{} 和提问生成了回答。\n耗时：{} ms · 输入 {} tok（缓存命中 {}）· 输出 {} tok\n输出：{} 字符",
+                if sources.is_empty() {
+                    "视频信息".to_string()
+                } else {
+                    sources.join("、")
+                },
+                elapsed_ms,
+                asked.tokens_in,
+                asked.tokens_cached,
+                asked.tokens_out,
+                answer.trim().chars().count()
+            )
+        };
+        agent.steps.push(AgentStepView {
+            id: format!("side-{turn}-think"),
+            at: at_ms.saturating_add(1),
+            kind: "thinking".to_string(),
+            title: "思考".to_string(),
+            meta: model.to_string(),
+            state: "ok".to_string(),
+            detail: format!(
+                "问答模型调用 · 输入 {} tok · 输出 {} tok · {} 条依据",
+                asked.tokens_in,
+                asked.tokens_out,
+                sources.len()
+            ),
+            thinking: qa_thought,
+            output: clip(&asked.response, 12_000),
+            tool: "deepseek".to_string(),
+            ms: elapsed_ms,
+            tokens: asked.tokens_in.saturating_add(asked.tokens_out),
+            ..AgentStepView::default()
+        });
         agent.steps.push(AgentStepView {
             id: format!("side-{turn}-reply"),
-            at: at_ms.saturating_add(1),
+            at: at_ms.saturating_add(2),
             kind: "assistant".to_string(),
             title: "Agent".to_string(),
             state: "ok".to_string(),
@@ -13266,13 +13341,334 @@ fn sidebar_overview_text(bundle: &serde_json::Value) -> String {
     out.trim().to_string()
 }
 
+fn is_sidebar_process_step(id: &str) -> bool {
+    id.starts_with("side-tool-") || id == "side-think-analyze"
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sidebar_tool_steps(
+    prefix: &str,
+    title: &str,
+    tool: &str,
+    arguments: &serde_json::Value,
+    output: &serde_json::Value,
+    detail: &str,
+    ms: u64,
+    at_ms: i64,
+) -> [AgentStepView; 2] {
+    let args_pretty = clip(&pretty_json(arguments), 12_000);
+    let args_preview = clip(&collapse_ws(&args_pretty), 180);
+    let output_pretty = clip(&pretty_json(output), 12_000);
+    [
+        AgentStepView {
+            id: format!("{prefix}-call"),
+            at: at_ms,
+            kind: "tool_call".to_string(),
+            title: title.to_string(),
+            meta: tool.to_string(),
+            state: "ok".to_string(),
+            detail: args_preview,
+            arguments: args_pretty,
+            tool: tool.to_string(),
+            ..AgentStepView::default()
+        },
+        AgentStepView {
+            id: format!("{prefix}-result"),
+            at: at_ms.saturating_add(1),
+            kind: "tool_result".to_string(),
+            title: title.to_string(),
+            meta: tool.to_string(),
+            state: "ok".to_string(),
+            detail: detail.to_string(),
+            output: output_pretty,
+            tool: tool.to_string(),
+            ms,
+            ..AgentStepView::default()
+        },
+    ]
+}
+
+/// Build the process transcript for a fresh sidebar analysis: one tool
+/// call/result pair per evidence channel (video + subtitles, danmaku peaks,
+/// related videos) followed by the model thinking row and the final overview.
+#[allow(clippy::too_many_arguments)]
+fn sidebar_fresh_process_steps(
+    opened: &OpenedVideo,
+    peak_items: &[serde_json::Value],
+    recommendations: &[serde_json::Value],
+    asked: &Asked,
+    bundle: &serde_json::Value,
+    model: &str,
+    opened_ms: u64,
+    gather_ms: u64,
+    elapsed_ms: u64,
+    prompt: &str,
+    at_ms: i64,
+) -> Vec<AgentStepView> {
+    let mut steps = Vec::new();
+    let cue_count = opened.cues.len();
+    let info_args = serde_json::json!({ "bvid": opened.bvid, "cid": opened.cid });
+    let info_out = serde_json::json!({
+        "bvid": opened.bvid,
+        "cid": opened.cid,
+        "title": opened.title,
+        "up_name": opened.up_name,
+        "tname": opened.tname,
+        "duration_s": opened.duration_s,
+        "views": opened.view,
+        "subtitle_cues": cue_count,
+        "comments": opened.comments.len(),
+        "desc": clip(opened.desc.trim(), 300),
+    });
+    let info_detail = format!(
+        "{} · {} · {} 条字幕",
+        clip(opened.title.trim(), 60),
+        mmss(opened.duration_s),
+        cue_count
+    );
+    steps.extend(sidebar_tool_steps(
+        "side-tool-info",
+        "读取视频信息与字幕",
+        "open_video",
+        &info_args,
+        &info_out,
+        &info_detail,
+        opened_ms,
+        at_ms,
+    ));
+    let peaks_args = serde_json::json!({
+        "bvid": opened.bvid,
+        "cid": opened.cid,
+        "duration_s": opened.duration_s,
+    });
+    let peaks_out = serde_json::json!({
+        "count": peak_items.len(),
+        "peaks": peak_items,
+    });
+    let peaks_detail = if peak_items.is_empty() {
+        "无弹幕高能片段".to_string()
+    } else {
+        format!("{} 个弹幕高能片段", peak_items.len())
+    };
+    steps.extend(sidebar_tool_steps(
+        "side-tool-peaks",
+        "弹幕高能片段",
+        "danmaku_peaks",
+        &peaks_args,
+        &peaks_out,
+        &peaks_detail,
+        gather_ms,
+        at_ms.saturating_add(2),
+    ));
+    let related_args = serde_json::json!({ "bvid": opened.bvid });
+    let related_out = serde_json::json!({
+        "count": recommendations.len(),
+        "items": recommendations,
+    });
+    let related_detail = if recommendations.is_empty() {
+        "无相关推荐".to_string()
+    } else {
+        format!("{} 条相关推荐", recommendations.len())
+    };
+    steps.extend(sidebar_tool_steps(
+        "side-tool-related",
+        "相关推荐",
+        "related_videos",
+        &related_args,
+        &related_out,
+        &related_detail,
+        gather_ms,
+        at_ms.saturating_add(4),
+    ));
+
+    let takeaways = string_items(bundle.get("takeaways"), 4, 64);
+    let highlight_count = bundle
+        .get("highlights")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let tags = string_items(bundle.get("tags"), 8, 24);
+    let think_detail = format!(
+        "速览分析 · 输入 {} tok · 输出 {} tok · {} 个要点 / {} 个高能片段 / {} 个标签",
+        asked.tokens_in,
+        asked.tokens_out,
+        takeaways.len(),
+        highlight_count,
+        tags.len()
+    );
+    let reasoning = asked.reasoning.trim();
+    let thought = if !reasoning.is_empty() {
+        clip(reasoning, 12_000)
+    } else {
+        format!(
+            "模型没有返回单独的思考文本，直接读取视频信息（{} 条字幕）、{} 个弹幕高能段和 {} 条相关推荐后生成了速览。\n耗时：{} ms\n输入：{} tok（缓存命中 {}）· 输出：{} tok\n输出：{} 字符",
+            cue_count,
+            peak_items.len(),
+            recommendations.len(),
+            elapsed_ms,
+            asked.tokens_in,
+            asked.tokens_cached,
+            asked.tokens_out,
+            asked.content.trim().chars().count()
+        )
+    };
+    steps.push(AgentStepView {
+        id: "side-think-analyze".to_string(),
+        at: at_ms.saturating_add(6),
+        kind: "thinking".to_string(),
+        title: "思考".to_string(),
+        meta: model.to_string(),
+        state: "ok".to_string(),
+        detail: think_detail,
+        thinking: thought,
+        arguments: clip(prompt, 12_000),
+        output: clip(&asked.response, 12_000),
+        tool: "deepseek".to_string(),
+        ms: elapsed_ms,
+        tokens: asked.tokens_in.saturating_add(asked.tokens_out),
+        ..AgentStepView::default()
+    });
+    steps
+}
+
+/// Reconstruct the evidence tool rows from a cached bundle when the history
+/// entry was created before process steps were recorded (or opened from cache
+/// without a fresh model call).
+fn sidebar_cached_process_steps(
+    bundle: &serde_json::Value,
+    model: &str,
+    at_ms: i64,
+) -> Vec<AgentStepView> {
+    let bvid = bundle
+        .get("bvid")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if bvid.is_empty() {
+        return Vec::new();
+    }
+    let title = bundle
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let up_name = bundle
+        .get("up_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let duration_s = bundle
+        .get("duration_s")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let evidence = bundle.get("evidence");
+    let subtitle_cues = evidence
+        .and_then(|value| value.get("subtitle_cues"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let danmaku_peaks = evidence
+        .and_then(|value| value.get("danmaku_peaks"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let highlights = bundle
+        .get("highlights")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let recommendations = bundle
+        .get("recommendations")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let takeaways = string_items(bundle.get("takeaways"), 4, 64);
+    let tags = string_items(bundle.get("tags"), 8, 24);
+
+    let mut steps = Vec::new();
+    let info_args = serde_json::json!({ "bvid": bvid, "source": "cache" });
+    let info_out = serde_json::json!({
+        "bvid": bvid,
+        "title": title,
+        "up_name": up_name,
+        "duration_s": duration_s,
+        "subtitle_cues": subtitle_cues,
+        "cached": true,
+    });
+    steps.extend(sidebar_tool_steps(
+        "side-tool-info",
+        "读取视频信息与字幕",
+        "open_video",
+        &info_args,
+        &info_out,
+        &format!(
+            "{} · {} 条字幕 · 缓存速览",
+            clip(title, 60),
+            subtitle_cues
+        ),
+        10,
+        at_ms,
+    ));
+    let peaks_args = serde_json::json!({ "bvid": bvid, "source": "cache" });
+    let peaks_out = serde_json::json!({
+        "count": highlights.len(),
+        "danmaku_peaks": danmaku_peaks,
+        "highlights": highlights,
+        "cached": true,
+    });
+    steps.extend(sidebar_tool_steps(
+        "side-tool-peaks",
+        "弹幕高能片段",
+        "danmaku_peaks",
+        &peaks_args,
+        &peaks_out,
+        &format!("{} 个高能片段 · 缓存速览", highlights.len()),
+        10,
+        at_ms.saturating_add(2),
+    ));
+    let related_args = serde_json::json!({ "bvid": bvid, "source": "cache" });
+    let related_out = serde_json::json!({
+        "count": recommendations.len(),
+        "items": recommendations,
+        "cached": true,
+    });
+    steps.extend(sidebar_tool_steps(
+        "side-tool-related",
+        "相关推荐",
+        "related_videos",
+        &related_args,
+        &related_out,
+        &format!("{} 条相关推荐 · 缓存速览", recommendations.len()),
+        10,
+        at_ms.saturating_add(4),
+    ));
+    steps.push(AgentStepView {
+        id: "side-think-analyze".to_string(),
+        at: at_ms.saturating_add(6),
+        kind: "thinking".to_string(),
+        title: "思考".to_string(),
+        meta: model.to_string(),
+        state: "ok".to_string(),
+        detail: format!(
+            "速览命中缓存 · {} 个要点 / {} 个高能片段 / {} 个标签",
+            takeaways.len(),
+            highlights.len(),
+            tags.len()
+        ),
+        thinking: "命中已缓存的速览分析，本次直接复用缓存，没有重新调用模型。".to_string(),
+        tool: "deepseek".to_string(),
+        ..AgentStepView::default()
+    });
+    steps
+}
+
 /// Insert or refresh the auto overview in a video's `生成-<视频名>` history
 /// conversation. Returns `None` when the persisted entry already carries the
-/// same overview and no new model usage arrived, so cached reads stay read-only.
+/// same overview/process steps and no new model usage arrived, so cached reads
+/// stay read-only.
 fn apply_sidebar_overview(
     previous: Option<SavedChat>,
     bundle: &serde_json::Value,
     fallback_model: &str,
+    fresh_steps: Option<Vec<AgentStepView>>,
     asked: Option<&Asked>,
     elapsed_ms: u64,
     at_ms: i64,
@@ -13314,7 +13710,24 @@ fn apply_sidebar_overview(
         .and_then(|message| message.get("content").and_then(serde_json::Value::as_str))
         .map(|content| content != overview)
         .unwrap_or(true);
-    if !overview_changed && !message_changed && asked.is_none() && previous.is_some() {
+    let has_existing_process = previous
+        .as_ref()
+        .map(|saved| {
+            saved
+                .agent
+                .steps
+                .iter()
+                .any(|step| is_sidebar_process_step(&step.id))
+        })
+        .unwrap_or(false);
+    let fresh_process = fresh_steps;
+    let process_changed = fresh_process.is_some() || !has_existing_process;
+    if !overview_changed
+        && !message_changed
+        && !process_changed
+        && asked.is_none()
+        && previous.is_some()
+    {
         return None;
     }
 
@@ -13429,10 +13842,28 @@ fn apply_sidebar_overview(
             tokens: step_tokens,
             ..AgentStepView::default()
         };
-        match previous_index {
-            Some(index) => agent.steps[index] = step,
-            None => agent.steps.insert(0, step),
-        }
+        let old_steps = std::mem::take(&mut agent.steps);
+        let existing_process: Vec<AgentStepView> = old_steps
+            .iter()
+            .filter(|step| is_sidebar_process_step(&step.id))
+            .cloned()
+            .collect();
+        let mut rest: Vec<AgentStepView> = old_steps
+            .into_iter()
+            .filter(|step| !is_sidebar_process_step(&step.id) && step.id != "side-overview")
+            .collect();
+        let fresh_process = fresh_process.unwrap_or_default();
+        let process = if !fresh_process.is_empty() {
+            fresh_process
+        } else if has_existing_process {
+            existing_process
+        } else {
+            sidebar_cached_process_steps(bundle, model, at_ms)
+        };
+        let mut steps = process;
+        steps.push(step);
+        steps.append(&mut rest);
+        agent.steps = steps;
         agent.state = "idle".to_string();
         let turns = agent
             .steps
@@ -13697,7 +14128,7 @@ impl FishEngine {
             .get("model")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        if let Err(error) = self.record_sidebar_overview(&bundle, model, None, 0) {
+        if let Err(error) = self.record_sidebar_overview(&bundle, model, None, None, 0) {
             crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
         }
         Some(bundle)
@@ -13874,7 +14305,9 @@ impl FishEngine {
                         .get("model")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or(&config.model);
-                    if let Err(error) = self.record_sidebar_overview(&cached, model, None, 0) {
+                    if let Err(error) =
+                        self.record_sidebar_overview(&cached, model, None, None, 0)
+                    {
                         crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
                     }
                     return Ok(cached);
@@ -13903,12 +14336,22 @@ impl FishEngine {
             tokio::time::sleep(Duration::from_millis(150)).await;
         };
         let bvid = bvid.as_str();
+        let opened_started = Instant::now();
         let opened = self.sidebar_opened_or_open(&session, bvid).await?;
+        let opened_ms = opened_started
+            .elapsed()
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        let gather_started = Instant::now();
         let ((peaks_text, peak_items), recommendations) = futures::future::join(
             Self::sidebar_peaks(session.as_ref(), &opened),
             self.sidebar_related(session.as_ref(), &opened),
         )
         .await;
+        let gather_ms = gather_started
+            .elapsed()
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
         let user = sidebar_analyze_input(&opened, &peaks_text);
         let started = Instant::now();
         let asked = self
@@ -13925,13 +14368,31 @@ impl FishEngine {
             &opened,
             &asked.content,
             &peak_items,
-            recommendations,
+            recommendations.clone(),
             &config.model,
         );
         self.sidebar_bundle_put(bvid, &bundle);
-        if let Err(error) =
-            self.record_sidebar_overview(&bundle, &config.model, Some(&asked), elapsed_ms)
-        {
+        let at_ms = now_ms();
+        let process_steps = sidebar_fresh_process_steps(
+            &opened,
+            &peak_items,
+            &recommendations,
+            &asked,
+            &bundle,
+            &config.model,
+            opened_ms,
+            gather_ms,
+            elapsed_ms,
+            &user,
+            at_ms,
+        );
+        if let Err(error) = self.record_sidebar_overview(
+            &bundle,
+            &config.model,
+            Some(process_steps),
+            Some(&asked),
+            elapsed_ms,
+        ) {
             crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
         }
         Ok(bundle)
@@ -13970,7 +14431,7 @@ impl FishEngine {
         let bundle = self.sidebar_bundle_get(&opened.bvid);
         if let Some(existing) = bundle.as_ref() {
             if let Err(error) =
-                self.record_sidebar_overview(existing, &config.model, None, 0)
+                self.record_sidebar_overview(existing, &config.model, None, None, 0)
             {
                 crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
             }
@@ -14010,6 +14471,7 @@ impl FishEngine {
         &self,
         bundle: &serde_json::Value,
         fallback_model: &str,
+        fresh_steps: Option<Vec<AgentStepView>>,
         asked: Option<&Asked>,
         elapsed_ms: u64,
     ) -> Result<bool> {
@@ -14037,6 +14499,7 @@ impl FishEngine {
             previous,
             bundle,
             fallback_model,
+            fresh_steps,
             asked,
             elapsed_ms,
             now_ms(),
@@ -20061,12 +20524,15 @@ mod tests {
         );
         assert_eq!(first.id, "sidebar-BV1SidebarHistory");
         assert_eq!(first.title, "生成-测试视频标题");
-        assert_eq!(first.agent.steps.len(), 2);
+        assert_eq!(first.agent.steps.len(), 3);
         assert_eq!(first.agent.steps[0].kind, "user");
         assert_eq!(first.agent.steps[0].thinking, "第一个问题");
-        assert_eq!(first.agent.steps[1].kind, "assistant");
-        assert!(first.agent.steps[1].thinking.contains("第一轮回答"));
-        assert!(first.agent.steps[1].thinking.contains("依据：字幕 0:00–0:20"));
+        assert_eq!(first.agent.steps[1].kind, "thinking");
+        assert!(first.agent.steps[1].thinking.contains("模型结合视频速览"));
+        assert_eq!(first.agent.steps[1].meta, "test-model");
+        assert_eq!(first.agent.steps[2].kind, "assistant");
+        assert!(first.agent.steps[2].thinking.contains("第一轮回答"));
+        assert!(first.agent.steps[2].thinking.contains("依据：字幕 0:00–0:20"));
         engine.persist_sidebar_chat(&first).expect("persist first");
 
         let second = append_sidebar_turn(
@@ -20082,9 +20548,12 @@ mod tests {
         );
         assert_eq!(second.id, "sidebar-BV1SidebarHistory");
         assert_eq!(second.title, "生成-测试视频标题");
-        assert_eq!(second.agent.steps.len(), 4);
-        assert_eq!(second.agent.steps[2].thinking, "第二个问题");
-        assert_eq!(second.agent.steps[3].thinking, "第二轮回答");
+        assert_eq!(second.agent.steps.len(), 6);
+        assert_eq!(second.agent.steps[3].kind, "user");
+        assert_eq!(second.agent.steps[3].thinking, "第二个问题");
+        assert_eq!(second.agent.steps[4].kind, "thinking");
+        assert_eq!(second.agent.steps[5].kind, "assistant");
+        assert_eq!(second.agent.steps[5].thinking, "第二轮回答");
         assert_eq!(second.agent.tokens_in, 200);
         assert_eq!(second.agent.tokens_out, 40);
         assert_eq!(second.messages.len(), 5);
@@ -20111,9 +20580,9 @@ mod tests {
             .cloned()
             .expect("agent");
         assert_eq!(agent.state, "idle");
-        assert_eq!(agent.steps.len(), 4);
-        assert_eq!(agent.steps[1].kind, "assistant");
-        assert!(agent.steps[1].thinking.contains("第一轮回答"));
+        assert_eq!(agent.steps.len(), 6);
+        assert_eq!(agent.steps[2].kind, "assistant");
+        assert!(agent.steps[2].thinking.contains("第一轮回答"));
         if !second.work_dir.trim().is_empty() {
             let _ = std::fs::remove_dir_all(&second.work_dir);
         }
@@ -20154,6 +20623,7 @@ mod tests {
             None,
             &bundle,
             "fallback-model",
+            None,
             Some(&asked),
             1_500,
             1_000,
@@ -20161,8 +20631,20 @@ mod tests {
         .expect("overview entry");
         assert_eq!(saved.id, "sidebar-BV1SidebarOverview");
         assert_eq!(saved.title, "生成-测试视频标题");
-        assert_eq!(saved.agent.steps.len(), 1);
-        let step = &saved.agent.steps[0];
+        assert_eq!(saved.agent.steps.len(), 8);
+        assert_eq!(saved.agent.steps[0].id, "side-tool-info-call");
+        assert_eq!(saved.agent.steps[0].kind, "tool_call");
+        assert_eq!(saved.agent.steps[1].id, "side-tool-info-result");
+        assert_eq!(saved.agent.steps[1].kind, "tool_result");
+        assert!(saved.agent.steps[1].output.contains("bvid"));
+        assert_eq!(saved.agent.steps[2].id, "side-tool-peaks-call");
+        assert_eq!(saved.agent.steps[3].id, "side-tool-peaks-result");
+        assert!(saved.agent.steps[3].output.contains("关键论证"));
+        assert_eq!(saved.agent.steps[4].id, "side-tool-related-call");
+        assert_eq!(saved.agent.steps[5].id, "side-tool-related-result");
+        assert_eq!(saved.agent.steps[6].id, "side-think-analyze");
+        assert_eq!(saved.agent.steps[6].kind, "thinking");
+        let step = &saved.agent.steps[7];
         assert_eq!(step.id, "side-overview");
         assert_eq!(step.kind, "assistant");
         assert!(step.thinking.contains("速览结论：值得看"));
@@ -20180,7 +20662,7 @@ mod tests {
         engine.persist_sidebar_chat(&saved).expect("persist overview");
         // Reading the cached bundle again must not rewrite an unchanged entry.
         assert!(!engine
-            .record_sidebar_overview(&bundle, "test-model", None, 0)
+            .record_sidebar_overview(&bundle, "test-model", None, None, 0)
             .expect("cached overview idempotent"));
         let list = engine.chat_list().expect("list chats");
         let items = list["items"].as_array().expect("items");
@@ -20208,10 +20690,12 @@ mod tests {
             900,
             2_000,
         );
-        assert_eq!(with_turn.agent.steps.len(), 3);
-        assert_eq!(with_turn.agent.steps[0].id, "side-overview");
-        assert_eq!(with_turn.agent.steps[1].kind, "user");
-        assert_eq!(with_turn.agent.steps[2].kind, "assistant");
+        assert_eq!(with_turn.agent.steps.len(), 11);
+        assert_eq!(with_turn.agent.steps[0].id, "side-tool-info-call");
+        assert_eq!(with_turn.agent.steps[7].id, "side-overview");
+        assert_eq!(with_turn.agent.steps[8].kind, "user");
+        assert_eq!(with_turn.agent.steps[9].kind, "thinking");
+        assert_eq!(with_turn.agent.steps[10].kind, "assistant");
         assert_eq!(with_turn.messages.len(), 4);
         assert_eq!(with_turn.messages[1]["role"].as_str(), Some("assistant"));
         assert_eq!(with_turn.messages[2]["role"].as_str(), Some("user"));
@@ -20228,10 +20712,13 @@ mod tests {
             .as_ref()
             .cloned()
             .expect("agent");
-        assert_eq!(agent.steps.len(), 3);
-        assert_eq!(agent.steps[0].id, "side-overview");
-        assert!(agent.steps[0].thinking.contains("测试摘要"));
-        assert_eq!(agent.steps[1].thinking, "这个视频讲什么？");
+        assert_eq!(agent.steps.len(), 11);
+        assert_eq!(agent.steps[0].id, "side-tool-info-call");
+        assert_eq!(agent.steps[7].id, "side-overview");
+        assert!(agent.steps[7].thinking.contains("测试摘要"));
+        assert_eq!(agent.steps[8].thinking, "这个视频讲什么？");
+        assert_eq!(agent.steps[9].kind, "thinking");
+        assert_eq!(agent.steps[10].kind, "assistant");
         if !with_turn.work_dir.trim().is_empty() {
             let _ = std::fs::remove_dir_all(&with_turn.work_dir);
         }
@@ -20270,8 +20757,15 @@ mod tests {
             .as_ref()
             .cloned()
             .expect("agent");
-        assert_eq!(agent.steps.len(), 1);
-        assert!(agent.steps[0].thinking.contains("缓存摘要"));
+        assert_eq!(agent.steps.len(), 8);
+        assert_eq!(agent.steps[0].id, "side-tool-info-call");
+        assert_eq!(agent.steps[6].id, "side-think-analyze");
+        assert!(agent
+            .steps
+            .last()
+            .expect("overview step")
+            .thinking
+            .contains("缓存摘要"));
         drop(agent);
         let cached_dir = serde_json::from_str::<SavedChat>(
             &engine
@@ -20293,5 +20787,93 @@ mod tests {
         let _ = std::fs::remove_file(engine.sidebar_cache_path("BV1SidebarCachedOverview"));
         drop(engine);
         cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_fresh_process_records_tool_calls_and_thinking() {
+        let opened = OpenedVideo {
+            bvid: "BV1SidebarProcess".to_string(),
+            cid: 42,
+            title: "测试流程视频".to_string(),
+            up_name: "测试UP".to_string(),
+            tname: "知识".to_string(),
+            duration_s: 120,
+            ..OpenedVideo::default()
+        };
+        let peaks = vec![serde_json::json!({
+            "at": "0:30–1:00",
+            "start_s": 30,
+            "danmaku_count": 12,
+            "samples": ["高能", "来了"]
+        })];
+        let recs = vec![serde_json::json!({
+            "bvid": "BV1Related",
+            "title": "相关视频",
+            "owner": "推荐UP",
+            "why": "相关推荐"
+        })];
+        let asked = Asked {
+            content: "{\"verdict\":\"值得看\"}".to_string(),
+            reasoning: "先看字幕，再看弹幕高能段。".to_string(),
+            tokens_in: 500,
+            tokens_out: 90,
+            tokens_cached: 120,
+            cost_cny: 0.003,
+            response: "{\"choices\":[]}".to_string(),
+        };
+        let bundle = serde_json::json!({
+            "bvid": "BV1SidebarProcess",
+            "title": "测试流程视频",
+            "verdict": "值得看",
+            "summary": "测试摘要",
+            "takeaways": ["要点一"],
+            "highlights": [{"start_s": 30, "title": "关键论证", "reason": "信息量高"}],
+            "tags": ["知识"]
+        });
+        let steps = sidebar_fresh_process_steps(
+            &opened,
+            &peaks,
+            &recs,
+            &asked,
+            &bundle,
+            "test-model",
+            180,
+            260,
+            900,
+            "完整提示词",
+            10_000,
+        );
+        assert_eq!(steps.len(), 7);
+        let kinds: Vec<&str> = steps.iter().map(|step| step.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "tool_call",
+                "tool_result",
+                "tool_call",
+                "tool_result",
+                "tool_call",
+                "tool_result",
+                "thinking"
+            ]
+        );
+        assert_eq!(steps[0].id, "side-tool-info-call");
+        assert_eq!(steps[0].tool, "open_video");
+        assert_eq!(steps[1].id, "side-tool-info-result");
+        assert_eq!(steps[1].ms, 180);
+        assert!(steps[1].output.contains("测试流程视频"));
+        assert_eq!(steps[2].id, "side-tool-peaks-call");
+        assert_eq!(steps[3].id, "side-tool-peaks-result");
+        assert!(steps[3].output.contains("danmaku_count"));
+        assert!(steps[3].output.contains("高能"));
+        assert_eq!(steps[4].id, "side-tool-related-call");
+        assert_eq!(steps[5].id, "side-tool-related-result");
+        assert!(steps[5].output.contains("相关视频"));
+        assert_eq!(steps[6].id, "side-think-analyze");
+        assert_eq!(steps[6].meta, "test-model");
+        assert_eq!(steps[6].thinking, "先看字幕，再看弹幕高能段。");
+        assert_eq!(steps[6].arguments, "完整提示词");
+        assert_eq!(steps[6].ms, 900);
+        assert_eq!(steps[6].tokens, 590);
     }
 }

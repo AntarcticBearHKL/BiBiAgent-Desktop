@@ -3,7 +3,7 @@
 更新：2026-12-16
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.201\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.202\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,11 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.202 侧栏历史补全工具调用 / 过程 / 思考记录**：
+  - 侧栏速览分析新写入历史时记录完整过程：`读取视频信息与字幕`、`弹幕高能片段`、`相关推荐` 三组 `tool_call` / `tool_result`（携带完整 JSON 参数与结果、耗时），以及一条 `思考` 行（模型名、输入 / 输出 / 缓存 token、耗时，提示词与原始响应保存在 `arguments` / `output`；没有单独 reasoning 时显示实际读取材料与生成统计），最后才是 Agent 速览回答。
+  - 侧栏问答每轮在用户问题与 Agent 回答之间新增 `思考` 行，记录模型名、输入 / 输出 token、耗时、依据来源与模型原始响应；历史转写不再只有最终回答。
+  - 旧历史自动回填：打开以 `sidebar-*` 保存的旧对话时（以及后台读取旧 `ai_sidebar` 缓存时），若缺少过程行会从缓存 bundle 重建三组工具调用 / 结果与缓存思考行，插到速览回答之前并保存；已有新过程行的不覆盖，相同内容缓存读取仍幂等。
+  - 验证：`sidebar` 6 项单测通过（含新增 `sidebar_fresh_process_records_tool_calls_and_thinking`，覆盖工具调用 / 结果 / 思考字段与缓存回填）；Electron 隔离 profile + 本地 mock 模型 + 真实 B 站视频实测：打开视频后台生成历史，点开后显示 3 个工具调用、3 个工具调用结果（原始 JSON 全部展开：视频信息 + 30 条字幕、弹幕高能 3 段、相关推荐 6 条）、1 个思考行与 Agent 速览回答，共 7 个过程块全部展开。
 - **0.9.201 AI 侧栏完全由工具栏 AI 开关控制，分析仍在后台自动开始**：
   - 撤销 `Engine::new` / `begin_source_replace` 的自动 `open_ai_sidebar()`：打开 / 切换 / 自动连播视频不再强行弹出 AI 侧栏，`sidebar_open` 保持当前开关状态（新窗口默认关闭），工具栏 AI 按钮打开 / 关闭侧栏（以及浮层自带关闭按钮）是唯一控制入口；切换新视频时保留当前开关状态，不再忽略用户已关闭的开关重新弹出。
   - AI 分析仍自动开始：Electron 主进程在 `launchNativePlayer` / `replaceNativePlayback` / `player:open` 拿到 bvid 后调用 `prewarmAiSidebar`，后台先查 `ai.sidebar.context` 缓存、无缓存再调 `ai.sidebar.analyze`，不打开 AI 窗口也会自动生成速览并写入 `生成-<视频名>` 历史记录；随后点开 AI 按钮直接显示缓存速览，不重复调用模型。
