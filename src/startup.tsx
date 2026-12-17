@@ -293,6 +293,23 @@ export default function Startup() {
   const [entered, setEntered] = useState(false);
   const [expired, setExpired] = useState(false);
 
+  const handleLoggedOut = useCallback((currentSettings: Settings) => {
+    setAccount(null);
+    setExpired(false);
+    setBootstrap((prev) => (prev ? { ...prev, settings: currentSettings, account: null } : prev));
+    setData((prev) => (
+      prev
+        ? { ...prev, bootstrap: { ...prev.bootstrap, settings: currentSettings, account: null } }
+        : prev
+    ));
+    try {
+      window.location.hash = '';
+    } catch {
+      /* ignore */
+    }
+    setEntered(false);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     setError('');
@@ -338,6 +355,7 @@ export default function Startup() {
           account,
           version: data.bootstrap.version,
         }}
+        onLoggedOut={handleLoggedOut}
       />
     );
   }

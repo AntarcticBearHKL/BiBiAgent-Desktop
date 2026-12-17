@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { call, cover } from '../api';
-import { clearPreloadedData } from '../preload';
 import { useApp } from '../context';
 import { Empty, Spinner } from '../components/Common';
 import { LoginQrPlaceholder, LoginSurface, loginQrColors, readLastAccount } from '../components/LoginSurface';
 import type { Account } from '../types';
 
 export default function Member() {
-  const { account, refreshAccount, toast, navigate } = useApp();
+  const { account, refreshAccount, toast, navigate, logout: logoutSession } = useApp();
   const [qr, setQr] = useState<{ url: string; key: string } | null>(null);
   const [qrError, setQrError] = useState('');
   const [qrState, setQrState] = useState('正在生成二维码…');
@@ -143,15 +142,7 @@ export default function Member() {
   };
 
   const logout = async () => {
-    if (!window.confirm('退出当前账号？')) return;
-    try {
-      await call('login.logout');
-      clearPreloadedData();
-      await refreshAccount();
-      setVip(null);
-      setNav(null);
-      toast('已退出登录');
-    } catch (reason: any) { toast(reason.message, true); }
+    await logoutSession();
   };
 
   if (!account) {

@@ -12,6 +12,7 @@ export interface AppContextValue {
   launch: (options: Record<string, any>, newWindow?: boolean) => Promise<void>;
   enqueue: (item: Record<string, any>) => Promise<void>;
   refreshAccount: () => Promise<void>;
+  logout: () => Promise<void>;
   openSearch: () => void;
 }
 

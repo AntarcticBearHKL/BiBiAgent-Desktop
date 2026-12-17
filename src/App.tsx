@@ -80,7 +80,7 @@ export interface AppInitial {
   version?: string;
 }
 
-export default function App({ initial }: { initial?: AppInitial }) {
+export default function App({ initial, onLoggedOut }: { initial?: AppInitial; onLoggedOut?: (settings: Settings) => void }) {
   const [route, setRoute] = useState<Route>(parseRoute);
   const [settings, setSettings] = useState<Settings | null>(initial?.settings ?? null);
   const [account, setAccount] = useState<Account | null>(initial?.account ?? null);
@@ -498,12 +498,16 @@ export default function App({ initial }: { initial?: AppInitial }) {
     try {
       await call('login.logout');
       clearPreloadedData();
+      if (onLoggedOut && settings) {
+        onLoggedOut(settings);
+        return;
+      }
       await refreshAccount();
       show('已退出登录');
     } catch (error: any) {
       show(error?.message || String(error), true);
     }
-  }, [refreshAccount, show]);
+  }, [onLoggedOut, refreshAccount, settings, show]);
 
   useEffect(() => {
     const off = window.bibiagent.app?.onNavigate?.((route: string) => {
@@ -854,7 +858,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
   })();
 
   return (
-    <AppContext.Provider value={{ settings, account, saveSettings, reloadSettings, navigate, route, toast: show, launch, enqueue, refreshAccount, openSearch: openSearchMorph }}>
+    <AppContext.Provider value={{ settings, account, saveSettings, reloadSettings, navigate, route, toast: show, launch, enqueue, refreshAccount, logout, openSearch: openSearchMorph }}>
       <div
         className={`app${maximized ? ' maximized' : ''}`}
         ref={appRef}
