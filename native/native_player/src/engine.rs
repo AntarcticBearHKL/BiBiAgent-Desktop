@@ -1050,7 +1050,7 @@ struct Engine {
     ai_webview_failed: bool,
     ai_player_id: String,
     ai_revision: u64,
-    ai_video_key: String,
+    ai_analyzed_bvid: String,
     ai_context_key: String,
     ai_page_ready: bool,
     ai_reset_pending: Option<PendingAiReset>,
@@ -1861,7 +1861,7 @@ impl Engine {
             ai_webview_failed: false,
             ai_player_id: format!("native-ai-{:x}", hwnd.0 as usize),
             ai_revision: 0,
-            ai_video_key: String::new(),
+            ai_analyzed_bvid: String::new(),
             ai_context_key: String::new(),
             ai_page_ready: false,
             ai_reset_pending: None,
@@ -1933,6 +1933,8 @@ impl Engine {
         if !external {
             window::show_player(engine.hwnd);
         }
+        let auto_bvid = engine.source.bvid.clone().unwrap_or_default();
+        engine.ai_auto_analyze_bvid(&auto_bvid);
         if auto_ai {
             // A newly opened player window starts with the AI sidebar open,
             // just like the player's native toolbar state. Replacing the video
@@ -8901,14 +8903,6 @@ impl Engine {
         self.source.bvid.clone().unwrap_or_default()
     }
 
-    fn ai_current_video_key(&self) -> String {
-        format!(
-            "{}:{}",
-            self.ai_current_bvid(),
-            self.source.cid.unwrap_or(0)
-        )
-    }
-
     fn ai_context_json(&self) -> Value {
         let title = self
             .info
@@ -8997,10 +8991,15 @@ impl Engine {
         }
     }
 
-    fn ai_begin_forget(&mut self) {
+    /// Queue a fresh background analysis for a video being entered. The
+    /// engine sidecar drains the bridge queue even when no AI WebView exists,
+    /// so the overview and history entry are produced whether or not the AI
+    /// panel is open. The forget round-trip clears any previous in-memory
+    /// bundle before the analyze request is sent.
+    fn ai_begin_refresh(&mut self, bvid: &str) {
         self.ai_reset_pending = None;
         self.ai_deferred_rpcs.clear();
-        let bvid = self.ai_current_bvid();
+        let bvid = bvid.trim().to_string();
         if bvid.is_empty() {
             return;
         }
@@ -9017,14 +9016,34 @@ impl Engine {
         });
     }
 
-    /// Called whenever the AI tab is entered (new player or reopened tab):
-    /// bump the context revision, drop the previous in-memory bundle and let
-    /// the page request a fresh analysis once the forget round-trip lands.
-    fn ai_enter_panel(&mut self) {
+    /// Start auto analysis for the given video (new player or replacement).
+    /// This is independent from the AI sidebar visibility; opening the panel
+    /// later reuses the resulting bundle instead of regenerating it.
+    fn ai_auto_analyze_bvid(&mut self, bvid: &str) {
+        let bvid = bvid.trim().to_string();
+        if bvid.is_empty() {
+            return;
+        }
+        self.ai_analyzed_bvid = bvid.clone();
         self.ai_revision = self.ai_revision.wrapping_add(1);
-        self.ai_video_key = self.ai_current_video_key();
         self.ai_context_key.clear();
-        self.ai_begin_forget();
+        self.ai_begin_refresh(&bvid);
+        log::line(&format!("ai auto analyze bvid={bvid}"));
+    }
+
+    /// Trigger auto analysis when the resolved source supplies a bvid that
+    /// was not known when the player or replacement was requested.
+    fn ai_auto_analyze_current_if_needed(&mut self) {
+        let bvid = self.ai_current_bvid();
+        if !bvid.trim().is_empty() && bvid != self.ai_analyzed_bvid {
+            self.ai_auto_analyze_bvid(&bvid);
+        }
+    }
+
+    /// Called when the AI tab is entered. Video entry already starts the
+    /// background analysis, so opening the panel only shows the current
+    /// context/bundle and never forgets or regenerates it.
+    fn ai_enter_panel(&mut self) {
         self.ai_push_context(true);
     }
 
@@ -9228,6 +9247,20 @@ impl Engine {
                                 reset.bvid
                             ));
                         }
+                        // Start the fresh analysis regardless of whether the AI
+                        // sidebar/WebView is currently open. Negative-id
+                        // responses are internal and never forwarded to the page.
+                        self.ai_internal_id = self.ai_internal_id.wrapping_sub(1);
+                        let analyze_id = self.ai_internal_id;
+                        self.ai_queue_bridge_request(AiRpcRequest {
+                            id: analyze_id,
+                            method: "ai.sidebar.analyze".to_string(),
+                            params: json!({ "bvid": reset.bvid, "force": false }),
+                        });
+                        log::line(&format!(
+                            "ai background analyze queued bvid={}",
+                            reset.bvid
+                        ));
                     }
                     self.ai_context_key.clear();
                     self.ai_push_context(true);
@@ -9236,6 +9269,12 @@ impl Engine {
                     for request in deferred {
                         self.ai_queue_bridge_request(request);
                     }
+                } else if message.get("ok").and_then(Value::as_bool) != Some(true) {
+                    let error = message
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    log::line(&format!("ai background rpc failed id={id} error={error}"));
                 }
                 continue;
             }
@@ -9249,14 +9288,6 @@ impl Engine {
         self.ai_drain_bridge_responses();
         self.ai_drain_webview_messages();
         if self.ai_lane_visible() {
-            let key = self.ai_current_video_key();
-            if key != self.ai_video_key {
-                self.ai_revision = self.ai_revision.wrapping_add(1);
-                self.ai_video_key = key;
-                self.ai_context_key.clear();
-                self.ai_begin_forget();
-                self.ai_push_context(true);
-            }
             self.ai_ensure_webview();
             if let Some(sidebar) = self.events.sidebar_hwnd() {
                 if let Some(webview) = self.ai_webview.as_mut() {
@@ -10275,6 +10306,7 @@ impl Engine {
             "source replace start bvid={:?} cid={:?} title={:?} live={}",
             config.bvid, config.cid, config.title, config.is_live
         ));
+        self.ai_auto_analyze_bvid(config.bvid.as_deref().unwrap_or(""));
         self.pending_replace = Some(config.clone());
         self.failed_replace = None;
         self.stop_sessions();
@@ -10575,6 +10607,7 @@ impl Engine {
         }
         self.reload_player_prefs();
         self.sync_shared();
+        self.ai_auto_analyze_current_if_needed();
         self.start_playlist_prefetch();
     }
 
