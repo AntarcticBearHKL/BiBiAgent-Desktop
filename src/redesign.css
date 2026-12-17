@@ -1360,6 +1360,80 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   border-color: rgba(255, 255, 255, 0.16);
 }
 .toast.toast-error::before { background: #ffe3df; box-shadow: 0 0 8px #ffe3df; }
+
+/* ---------------------------------------------------------- confirm dialog */
+
+.confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 240;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: color-mix(in srgb, var(--bg) 58%, transparent);
+  backdrop-filter: blur(10px) saturate(1.08);
+  -webkit-backdrop-filter: blur(10px) saturate(1.08);
+  animation: confirmFade 0.18s var(--ease) both;
+}
+[data-theme='dark'] .confirm-backdrop {
+  background: rgba(7, 8, 10, 0.62);
+}
+.confirm-dialog {
+  width: min(388px, 100%);
+  padding: 24px 24px 20px;
+  border-radius: 24px;
+  border: 1px solid var(--card-border);
+  background: var(--card-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  animation: confirmIn 0.26s var(--spring) both;
+}
+.confirm-head { display: flex; align-items: flex-start; gap: 14px; }
+.confirm-badge {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--danger);
+}
+.confirm-title {
+  margin-top: 1px;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+}
+.confirm-text {
+  margin-top: 7px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+.confirm-actions .btn {
+  height: 34px;
+  min-width: 72px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+@keyframes confirmFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes confirmIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
 .banner {
   display: flex;
   align-items: center;

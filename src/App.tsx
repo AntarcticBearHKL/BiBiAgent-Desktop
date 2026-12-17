@@ -42,7 +42,7 @@ const SHELL_GESTURE_TARGETS = [
   '.queue-foot', '.folder-actions', '.window-controls', '.login-window-controls',
   '.image-viewer', '.card-tip', '.agent-composer', '.agent-thread', '.agent-fold',
   '.agent-card', '.agent-chat-msg', '.no-drag', '.agent-dev-thread', '.agent-dev-composer',
-  '.agent-history-page', '.agent-tools-page', '.agent-sheet',
+  '.agent-history-page', '.agent-tools-page', '.agent-sheet', '.confirm-backdrop', '.confirm-dialog',
 ].join(',');
 
 function parseRoute(): Route {
@@ -108,6 +108,8 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   const searchHistoryClearTimer = useRef<any>(null);
   const hotSearchEnabled = !settings?.hide_hot_search;
   const [accountOpen, setAccountOpen] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [clearArmed, setClearArmed] = useState(false);
   const clearTimer = useRef<any>(null);
@@ -494,10 +496,17 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
 
   const logout = useCallback(async () => {
     setAccountOpen(false);
-    if (!window.confirm('退出当前账号？')) return;
+    if (!account) return;
+    setLogoutConfirmOpen(true);
+  }, [account]);
+
+  const confirmLogout = useCallback(async () => {
+    if (logoutBusy) return;
+    setLogoutBusy(true);
     try {
       await call('login.logout');
       clearPreloadedData();
+      setLogoutConfirmOpen(false);
       if (onLoggedOut && settings) {
         onLoggedOut(settings);
         return;
@@ -506,8 +515,19 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
       show('已退出登录');
     } catch (error: any) {
       show(error?.message || String(error), true);
+    } finally {
+      setLogoutBusy(false);
     }
-  }, [onLoggedOut, refreshAccount, settings, show]);
+  }, [logoutBusy, onLoggedOut, refreshAccount, settings, show]);
+
+  useEffect(() => {
+    if (!logoutConfirmOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !logoutBusy) setLogoutConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [logoutConfirmOpen, logoutBusy]);
 
   useEffect(() => {
     const off = window.bibiagent.app?.onNavigate?.((route: string) => {
@@ -909,7 +929,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
                   </div>
                   <div className="account-menu-rule" />
                   <button className="account-menu-row" onClick={() => accountGo('member')}><IconStar size={15} />会员 / 账户</button>
-                  <button className="account-menu-row" onClick={() => accountGo('settings')}><IconGear size={15} />设置</button>
+                  <button className="account-menu-row" onClick={() => accountGo('settings')}><IconGear size={15} />系统设置</button>
                   <button className="account-menu-row danger" disabled={!account} onClick={logout}><IconClose size={14} />退出登录</button>
                 </div>
               ) : null}
@@ -1262,6 +1282,44 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
         </div>
 
         </div>
+
+        {logoutConfirmOpen ? (
+          <div
+            className="confirm-backdrop no-drag"
+            role="presentation"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !logoutBusy) setLogoutConfirmOpen(false);
+            }}
+          >
+            <div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="logout-confirm-title">
+              <div className="confirm-head">
+                <div className="confirm-badge"><IconClose size={18} /></div>
+                <div>
+                  <div className="confirm-title" id="logout-confirm-title">退出登录</div>
+                  <div className="confirm-text">退出当前账号？退出后需要重新扫码或使用手机号登录。</div>
+                </div>
+              </div>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={logoutBusy}
+                  onClick={() => setLogoutConfirmOpen(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn danger"
+                  disabled={logoutBusy}
+                  onClick={confirmLogout}
+                >
+                  {logoutBusy ? '正在退出…' : '退出登录'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
       </div>
