@@ -1104,6 +1104,75 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             }
             Ok(json!({ "stateCode": poll.state_code }))
         }
+        "login.import" => {
+            // Cookies captured from the embedded Bilibili H5 passport page
+            // (phone + SMS / password login). Keep the newest value per name.
+            let raw = params
+                .get("cookies")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut cookies: Vec<bili::StoredCookie> = Vec::new();
+            for item in raw {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let value = item
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if name.is_empty() || value.is_empty() {
+                    continue;
+                }
+                if let Some(existing) = cookies.iter_mut().find(|cookie| cookie.name == name) {
+                    existing.value = value;
+                } else {
+                    cookies.push(bili::StoredCookie { name, value });
+                }
+            }
+            if !cookies
+                .iter()
+                .any(|cookie| cookie.name == "SESSDATA" && !cookie.value.is_empty())
+            {
+                return Err("登录信息缺少 SESSDATA，请重新登录".to_string());
+            }
+            let token = bili::Token {
+                cookies: cookies.clone(),
+                refresh_token: String::new(),
+            };
+            let session = Session::from_token(&token).await.map_err(e)?;
+            session.clear_nav_cache();
+            let user = match session.nav().await.map_err(e)? {
+                NavOutcome::LoggedIn(user) => user,
+                NavOutcome::NotLoggedIn { code, message } => {
+                    return Err(format!("登录校验失败：code={code} {message}"));
+                }
+            };
+            let account = Account {
+                mid: user.mid,
+                uname: user.uname.clone(),
+                face: user.face.clone(),
+                cookies,
+                refresh_token: String::new(),
+                added_at: accounts::now_secs(),
+                vip: user.vip_status,
+            };
+            accounts::save(&account).map_err(e)?;
+            bibiagent::bilibili::clear_quality_tiers();
+            let new_session = Arc::new(session);
+            *app.session.lock().await = Some(new_session.clone());
+            warm_session(new_session.clone());
+            bibiagent::bilibili::set_shared_session(account.mid, new_session);
+            *app.account.lock().await = Some(account.clone());
+            app.session_note.notify_waiters();
+            let public = public_account(account);
+            app.emit("account.changed", json!(public));
+            Ok(json!({ "account": public }))
+        }
         "login.logout" => {
             let session = app.session().await?;
             let _ = session.logout().await;

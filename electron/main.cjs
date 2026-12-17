@@ -8,7 +8,7 @@ for (const output of [process.stdout, process.stderr]) {
   if (output && typeof output.on === 'function') output.on('error', () => {});
 }
 
-const { app, BrowserWindow, ipcMain, screen, session, Tray, Menu, nativeImage, shell, dialog, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, Tray, Menu, nativeImage, shell, dialog, protocol, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -23,6 +23,7 @@ const RELEASE_API =
   process.env.BIBIAGENT_UPDATE_API ||
   'https://api.github.com/repos/AntarcticBearHKL/BiBiAgent-Desktop/releases';
 const APP_VERSION = require(path.join(ROOT, 'package.json')).version;
+const LOGIN_PARTITION = 'bibiagent-login';
 
 // QA / portable-profile hook: keep an isolated userData (and therefore an
 // isolated single-instance lock and update cache).
@@ -917,6 +918,7 @@ function createWindow(showOnReady = true) {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      webviewTag: true,
     },
   });
   mainWindow.once('ready-to-show', () => {
@@ -1318,6 +1320,12 @@ function checkUpdate() {
 
 app.on('web-contents-created', (_event, contents) => {
   contents.on('context-menu', (event) => event.preventDefault());
+  if (contents.getType() === 'webview') {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    });
+  }
 });
 
 app.on('before-quit', stopWindowDrag);
@@ -1373,6 +1381,7 @@ app.whenReady().then(() => {
   createTray();
   try {
     const saved = JSON.parse(fs.readFileSync(path.join(dataRoot(), 'settings.json'), 'utf8'));
+    nativeTheme.themeSource = saved.theme === 2 ? 'dark' : 'light';
     app.setLoginItemSettings({ openAtLogin: !!saved.autostart, path: process.execPath, args: IS_DEV ? [path.join(ROOT, 'electron', 'main.cjs')] : [] });
   } catch {
     /* first run: settings do not exist yet */
@@ -1924,3 +1933,33 @@ ipcMain.handle('autostart:set', (_event, enabled) => {
   return app.getLoginItemSettings().openAtLogin;
 });
 ipcMain.handle('autostart:get', () => app.getLoginItemSettings().openAtLogin);
+
+ipcMain.handle('login:web-cookies', async () => {
+  try {
+    const loginSession = session.fromPartition(LOGIN_PARTITION);
+    const list = await loginSession.cookies.get({});
+    const latest = new Map();
+    for (const cookie of list) {
+      const domain = String(cookie.domain || '').replace(/^\./, '').toLowerCase();
+      if (!(domain === 'bilibili.com' || domain.endsWith('.bilibili.com'))) continue;
+      if (!cookie.name || !cookie.value) continue;
+      latest.set(cookie.name, cookie.value);
+    }
+    return Array.from(latest, ([name, value]) => ({ name, value }));
+  } catch {
+    return [];
+  }
+});
+ipcMain.handle('login:web-clear', async () => {
+  try {
+    const loginSession = session.fromPartition(LOGIN_PARTITION);
+    await loginSession.clearStorageData({
+      storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers', 'websql'],
+    });
+  } catch {
+    /* ignore */
+  }
+});
+ipcMain.handle('login:set-theme', (_event, theme) => {
+  nativeTheme.themeSource = theme === 'dark' ? 'dark' : 'light';
+});

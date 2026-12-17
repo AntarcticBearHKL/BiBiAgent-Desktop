@@ -16,6 +16,11 @@ function applyTheme(settings: Settings) {
   document.documentElement.style.setProperty('--card', `rgba(${rgb}, ${alpha})`);
   document.documentElement.style.setProperty('--glass-blur', `${Math.max(0, Number(settings.glass_blur || 0)) * 0.18}px`);
   document.documentElement.style.setProperty('--wallpaper-blur', `${Math.max(0, Number(settings.backdrop_blur || 0))}px`);
+  try {
+    window.bibiagent?.loginWeb?.setTheme?.(dark ? 'dark' : 'light');
+  } catch {
+    /* optional bridge */
+  }
 }
 
 function WindowControls({ closeAction }: { closeAction: number }) {
@@ -69,7 +74,7 @@ function LoginScreen({ closeAction, children }: { closeAction: number; children:
           if (event.button !== 0) return;
           const target = event.target as Element | null;
           if (target?.closest(
-            'button, a, input, textarea, select, option, label, [role="button"], [role="tab"], .login-surface, .login-window-controls, .no-drag',
+            'button, a, input, textarea, select, option, label, [role="button"], [role="tab"], .login-surface, .login-phone-frame, .login-mode-row, .login-window-controls, .no-drag',
           )) return;
           window.bibiagent.window.startDrag?.().catch?.(() => {});
         }}
@@ -112,6 +117,138 @@ function LoginLoading({
   );
 }
 
+const PHONE_LOGIN_URL =
+  'https://passport.bilibili.com/h5-app/passport/login?gourl=https%3A%2F%2Fwww.bilibili.com%2F';
+const PHONE_LOGIN_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+/// Bilibili's official mobile passport page, the same page the mobile app
+/// embeds: phone number + SMS code (with password login as a secondary link).
+/// The page handles Geetest and SMS delivery itself; we only watch the login
+/// partition for SESSDATA and hand the cookie set to the engine.
+function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    let disposed = false;
+    setLoading(true);
+    setError('');
+    const webview = document.createElement('webview') as any;
+    webview.className = 'login-phone-webview';
+    webview.setAttribute('partition', 'bibiagent-login');
+    webview.setAttribute('useragent', PHONE_LOGIN_UA);
+    webview.setAttribute('src', PHONE_LOGIN_URL);
+    webview.style.visibility = 'hidden';
+    const onLoaded = () => {
+      if (disposed) return;
+      try {
+        webview.style.visibility = 'visible';
+      } catch {
+        /* ignore */
+      }
+      setLoading(false);
+    };
+    const onFail = (event: any) => {
+      if (disposed || event?.errorCode === -3) return;
+      try {
+        webview.style.visibility = 'hidden';
+      } catch {
+        /* ignore */
+      }
+      setLoading(false);
+      setError('登录页加载失败，请检查网络后重试');
+    };
+    const onReady = () => {
+      onLoaded();
+      if (disposed) return;
+      try {
+        webview
+          .insertCSS(`
+            html, body { background: transparent !important; }
+            ::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }
+          `)
+          .catch(() => {});
+      } catch {
+        /* best effort */
+      }
+    };
+    const onNavigate = (event: any) => {
+      const url = String(event?.url || '');
+      if (!url || url.startsWith('about:')) return;
+      if (/^https:\/\/passport\.bilibili\.com\//i.test(url)) return;
+      event.preventDefault();
+      // Links such as 用户协议 open in the system browser; the post-login
+      // redirect to the bilibili home page is swallowed while cookies are
+      // picked up by the login gate.
+      if (
+        /^https?:\/\//i.test(url) &&
+        !/^https:\/\/www\.bilibili\.com\/?(\?.*)?$/i.test(url)
+      ) {
+        window.bibiagent.shell?.open?.(url).catch?.(() => {});
+      }
+    };
+    webview.addEventListener('did-stop-loading', onLoaded);
+    webview.addEventListener('did-finish-load', onLoaded);
+    webview.addEventListener('did-fail-load', onFail);
+    webview.addEventListener('dom-ready', onReady);
+    webview.addEventListener('will-navigate', onNavigate);
+    (async () => {
+      try {
+        await window.bibiagent.loginWeb?.clear?.();
+      } catch {
+        /* ignore */
+      }
+      if (disposed) return;
+      host.replaceChildren(webview);
+    })();
+    return () => {
+      disposed = true;
+      try {
+        webview.removeEventListener('did-stop-loading', onLoaded);
+        webview.removeEventListener('did-finish-load', onLoaded);
+        webview.removeEventListener('did-fail-load', onFail);
+        webview.removeEventListener('dom-ready', onReady);
+        webview.removeEventListener('will-navigate', onNavigate);
+      } catch {
+        /* ignore */
+      }
+      try {
+        host.replaceChildren();
+      } catch {
+        /* ignore */
+      }
+      try {
+        window.bibiagent.loginWeb?.clear?.().catch?.(() => {});
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [attempt, reloadKey]);
+
+  return (
+    <div className="login-phone-frame">
+      <div className="login-phone-host" ref={hostRef} />
+      {loading && !error ? (
+        <div className="login-phone-overlay">
+          <div className="spinner" />
+          <span>正在打开登录页…</span>
+        </div>
+      ) : null}
+      {error ? (
+        <div className="login-phone-overlay error">
+          <span>{error}</span>
+          <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>重试</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 interface GateProps {
   bootstrap: BootstrapData | null;
   expired?: boolean;
@@ -120,6 +257,9 @@ interface GateProps {
 }
 
 function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps) {
+  const [mode, setMode] = useState<'phone' | 'qr'>('phone');
+  const [phoneError, setPhoneError] = useState('');
+  const [phoneWebKey, setPhoneWebKey] = useState(0);
   const [qr, setQr] = useState<{ url: string; key: string } | null>(null);
   const [qrState, setQrState] = useState(
     expired ? '登录已失效，请扫码重新登录' : '正在生成二维码…',
@@ -156,8 +296,8 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
   }, [expired]);
 
   useEffect(() => {
-    if (bootstrap && !qr && !qrError && !entering) loadQr();
-  }, [bootstrap, qr, qrError, entering, loadQr, expired]);
+    if (mode === 'qr' && bootstrap && !qr && !qrError && !entering) loadQr();
+  }, [mode, bootstrap, qr, qrError, entering, loadQr, expired]);
 
   // The gate can mount a beat before the startup validation flips the flag;
   // keep the one status line honest once it does.
@@ -175,7 +315,7 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
   }, [qr]);
 
   useEffect(() => {
-    if (!polling || !qr || entering) return;
+    if (mode !== 'qr' || !polling || !qr || entering) return;
     let stopped = false;
     let polls = 0;
     const tick = async () => {
@@ -227,7 +367,64 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
       stopped = true;
       clearTimeout(pollRef.current);
     };
-  }, [polling, qr, entering, expired, onAccount, onEnter]);
+  }, [mode, polling, qr, entering, expired, onAccount, onEnter]);
+
+  // Phone / SMS login happens inside the embedded official passport page.
+  // Poll the login partition for SESSDATA; once the page finishes signing in,
+  // hand the cookies to the engine and enter the shell exactly like QR login.
+  useEffect(() => {
+    if (mode !== 'phone' || !bootstrap) return;
+    let stopped = false;
+    let busy = false;
+    const tick = async () => {
+      if (stopped || busy) return;
+      let cookies: Array<{ name?: string; value?: string }> = [];
+      try {
+        cookies = (await window.bibiagent.loginWeb?.cookies?.()) || [];
+      } catch {
+        return;
+      }
+      if (stopped || busy || !Array.isArray(cookies)) return;
+      if (!cookies.some((cookie) => cookie?.name === 'SESSDATA' && cookie?.value)) return;
+      busy = true;
+      setPhoneError('');
+      setPolling(false);
+      setEntering(true);
+      setEnterProgress({ value: 0.08, step: '登录成功，正在恢复账号…' });
+      try {
+        const result = await call<{ account?: Account }>('login.import', { cookies });
+        const account = result?.account;
+        if (!account) throw new Error('登录成功但没有返回账号信息');
+        setScanned(account);
+        onAccount(account);
+        setEnterProgress({ value: 0.34, step: '登录成功，正在恢复首页…' });
+        await refreshFeedAfterLogin(account, (next) => setEnterProgress(next)).catch(() => {});
+        try {
+          await window.bibiagent.loginWeb?.clear?.();
+        } catch {
+          /* ignore */
+        }
+        onEnter();
+      } catch (error: any) {
+        busy = false;
+        setEntering(false);
+        setEnterProgress(null);
+        setPhoneError(error?.message || String(error) || '登录失败，请重试');
+        try {
+          await window.bibiagent.loginWeb?.clear?.();
+        } catch {
+          /* ignore */
+        }
+        setPhoneWebKey((n) => n + 1);
+      }
+    };
+    const timer = window.setInterval(tick, 700);
+    tick();
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [mode, bootstrap, onAccount, onEnter]);
 
   if (entering) {
     return (
@@ -242,27 +439,64 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
 
   return (
     <LoginScreen closeAction={closeAction}>
-      <LoginSurface
-        account={last}
-        showAvatar={false}
-        progress={null}
-        status={qrError || qrState}
-        tone={qrError ? 'error' : 'normal'}
-      >
-        <div
-          className={`login-qr-frame ${qrError ? 'error' : ''}`}
-          onClick={() => {
-            if (!polling || qrError) loadQr();
-          }}
-          title={qrError ? '点击重试' : '点击刷新二维码'}
-        >
-          {qr ? (
-            <canvas ref={canvasRef} />
-          ) : (
-            <LoginQrPlaceholder />
-          )}
+      {mode === 'phone' ? (
+        <div className="login-mode-wrap">
+          <PhoneLoginWeb reloadKey={phoneWebKey} />
+          {phoneError ? <div className="login-phone-error">{phoneError}</div> : null}
+          <div className="login-mode-row">
+            <span className="login-mode-current">手机号登录</span>
+            <span className="login-mode-sep">·</span>
+            <button
+              type="button"
+              className="login-mode-link"
+              onClick={() => {
+                setPhoneError('');
+                setMode('qr');
+              }}
+            >
+              扫码登录
+            </button>
+          </div>
         </div>
-      </LoginSurface>
+      ) : (
+        <div className="login-mode-wrap">
+          <LoginSurface
+            account={last}
+            showAvatar={false}
+            progress={null}
+            status={qrError || qrState}
+            tone={qrError ? 'error' : 'normal'}
+          >
+            <div
+              className={`login-qr-frame ${qrError ? 'error' : ''}`}
+              onClick={() => {
+                if (!polling || qrError) loadQr();
+              }}
+              title={qrError ? '点击重试' : '点击刷新二维码'}
+            >
+              {qr ? (
+                <canvas ref={canvasRef} />
+              ) : (
+                <LoginQrPlaceholder />
+              )}
+            </div>
+          </LoginSurface>
+          <div className="login-mode-row">
+            <button
+              type="button"
+              className="login-mode-link"
+              onClick={() => {
+                setQrError('');
+                setMode('phone');
+              }}
+            >
+              手机号登录
+            </button>
+            <span className="login-mode-sep">·</span>
+            <span className="login-mode-current">扫码登录</span>
+          </div>
+        </div>
+      )}
     </LoginScreen>
   );
 }

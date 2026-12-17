@@ -93,6 +93,11 @@ contextBridge.exposeInMainWorld('bibiagent', {
     onNavigate: (callback) => on('app:navigate', callback),
     onOpenPoster: (callback) => on('app:open-poster', callback),
   },
+  loginWeb: {
+    cookies: () => ipcRenderer.invoke('login:web-cookies'),
+    clear: () => ipcRenderer.invoke('login:web-clear'),
+    setTheme: (theme) => ipcRenderer.invoke('login:set-theme', theme),
+  },
   updateResult: (callback) => on('update:result', callback),
   accountChanged: (callback) => on('account:changed', callback),
   settingsChanged: (callback) => on('settings:changed', callback),
