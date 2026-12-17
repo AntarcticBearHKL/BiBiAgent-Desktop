@@ -1320,6 +1320,35 @@ function checkUpdate() {
 
 const LOGIN_PAGE_RE = /^https:\/\/passport\.bilibili\.com\/h5-app\/passport\/login(?:[/?#]|$)/i;
 
+function fetchJson(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+          Referer: 'https://passport.bilibili.com/',
+          Origin: 'https://passport.bilibili.com',
+        },
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(body));
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.setTimeout(6000, () => req.destroy(new Error('timeout')));
+  });
+}
+
 app.on('web-contents-created', (_event, contents) => {
   contents.on('context-menu', (event) => event.preventDefault());
   if (contents.getType() === 'webview') {
@@ -1982,6 +2011,37 @@ ipcMain.handle('login:web-clear', async () => {
     });
   } catch {
     /* ignore */
+  }
+});
+ipcMain.handle('login:web-warm', async () => {
+  try {
+    const loginSession = session.fromPartition(LOGIN_PARTITION);
+    const existing = await loginSession.cookies.get({ name: 'buvid3' });
+    if (existing.some((cookie) => cookie.value && String(cookie.domain || '').includes('bilibili.com'))) {
+      return true;
+    }
+    // Seed buvid3/buvid4 before the passport page runs its captcha preflight.
+    // Otherwise the first captcha token is minted without a buvid, and the
+    // first SMS send can be rejected until the user solves Geetest a second time.
+    const payload = await fetchJson('https://api.bilibili.com/x/frontend/finger/spi_v2');
+    const data = payload?.data || {};
+    let written = 0;
+    for (const [name, value] of [['buvid3', data.b_3], ['buvid4', data.b_4]]) {
+      if (!value) continue;
+      await loginSession.cookies.set({
+        url: 'https://www.bilibili.com/',
+        domain: '.bilibili.com',
+        path: '/',
+        secure: true,
+        name,
+        value: String(value),
+        expirationDate: Math.floor(Date.now() / 1000) + 365 * 24 * 3600,
+      });
+      written += 1;
+    }
+    return written > 0;
+  } catch {
+    return false;
   }
 });
 ipcMain.handle('login:set-theme', (_event, theme) => {

@@ -96,6 +96,7 @@ contextBridge.exposeInMainWorld('bibiagent', {
   loginWeb: {
     cookies: () => ipcRenderer.invoke('login:web-cookies'),
     clear: () => ipcRenderer.invoke('login:web-clear'),
+    warm: () => ipcRenderer.invoke('login:web-warm'),
     setTheme: (theme) => ipcRenderer.invoke('login:set-theme', theme),
   },
   updateResult: (callback) => on('update:result', callback),

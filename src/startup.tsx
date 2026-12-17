@@ -215,6 +215,7 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
     (async () => {
       try {
         await window.bibiagent.loginWeb?.clear?.();
+        await window.bibiagent.loginWeb?.warm?.();
       } catch {
         /* ignore */
       }
