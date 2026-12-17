@@ -1318,9 +1318,33 @@ function checkUpdate() {
   });
 }
 
+const LOGIN_PAGE_RE = /^https:\/\/passport\.bilibili\.com\/h5-app\/passport\/login(?:[/?#]|$)/i;
+
 app.on('web-contents-created', (_event, contents) => {
   contents.on('context-menu', (event) => event.preventDefault());
   if (contents.getType() === 'webview') {
+    let loginPageLoaded = false;
+    const openExternalUnlessHomeRedirect = (url) => {
+      // Agreement links open in the system browser; the post-login redirect
+      // to the Bilibili home page is swallowed while the cookie poller enters
+      // the app, so the embedded login page never jumps to a web page.
+      if (
+        /^https?:\/\//i.test(url) &&
+        !/^https:\/\/(?:www|m)\.bilibili\.com\/?(?:\?.*)?$/i.test(url)
+      ) {
+        shell.openExternal(url).catch(() => {});
+      }
+    };
+    const blockNavigation = (event, url) => {
+      if (!loginPageLoaded && LOGIN_PAGE_RE.test(url)) return;
+      event.preventDefault();
+      openExternalUnlessHomeRedirect(url);
+    };
+    contents.on('did-finish-load', () => {
+      loginPageLoaded = true;
+    });
+    contents.on('will-navigate', blockNavigation);
+    contents.on('will-redirect', blockNavigation);
     contents.setWindowOpenHandler(({ url }) => {
       if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
       return { action: 'deny' };

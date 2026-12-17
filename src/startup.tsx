@@ -144,8 +144,16 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
     webview.setAttribute('useragent', PHONE_LOGIN_UA);
     webview.setAttribute('src', PHONE_LOGIN_URL);
     webview.style.visibility = 'hidden';
-    const onLoaded = () => {
-      if (disposed) return;
+    let shown = false;
+    let revealTimer: any = null;
+    let fallbackTimer: any = null;
+    const reveal = () => {
+      if (disposed || shown) return;
+      shown = true;
+      if (revealTimer) {
+        clearTimeout(revealTimer);
+        revealTimer = null;
+      }
       try {
         webview.style.visibility = 'visible';
       } catch {
@@ -153,8 +161,27 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
       }
       setLoading(false);
     };
+    const scheduleReveal = (delay: number) => {
+      if (disposed || shown || revealTimer) return;
+      revealTimer = setTimeout(reveal, delay);
+    };
+    const onLoaded = () => {
+      if (disposed) return;
+      if (revealTimer) {
+        clearTimeout(revealTimer);
+        revealTimer = null;
+      }
+      // Give the page a beat to finish its captcha preflight (preCode) before
+      // it becomes clickable; otherwise the first 获取验证码 click can hit an
+      // uninitialised captcha and be rejected.
+      scheduleReveal(450);
+    };
     const onFail = (event: any) => {
       if (disposed || event?.errorCode === -3) return;
+      if (revealTimer) {
+        clearTimeout(revealTimer);
+        revealTimer = null;
+      }
       try {
         webview.style.visibility = 'hidden';
       } catch {
@@ -164,39 +191,27 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
       setError('登录页加载失败，请检查网络后重试');
     };
     const onReady = () => {
-      onLoaded();
       if (disposed) return;
       try {
         webview
           .insertCSS(`
             html, body { background: transparent !important; }
             ::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }
+            /* Bilibili hides the agreement while any input is focused for
+               the mobile keyboard. The desktop card has no keyboard overlay,
+               so keep the agreement row visible at all times. */
+            .explain-tips { display: flex !important; }
           `)
           .catch(() => {});
       } catch {
         /* best effort */
       }
-    };
-    const onNavigate = (event: any) => {
-      const url = String(event?.url || '');
-      if (!url || url.startsWith('about:')) return;
-      if (/^https:\/\/passport\.bilibili\.com\//i.test(url)) return;
-      event.preventDefault();
-      // Links such as 用户协议 open in the system browser; the post-login
-      // redirect to the bilibili home page is swallowed while cookies are
-      // picked up by the login gate.
-      if (
-        /^https?:\/\//i.test(url) &&
-        !/^https:\/\/www\.bilibili\.com\/?(\?.*)?$/i.test(url)
-      ) {
-        window.bibiagent.shell?.open?.(url).catch?.(() => {});
-      }
+      if (!fallbackTimer) fallbackTimer = setTimeout(reveal, 3500);
     };
     webview.addEventListener('did-stop-loading', onLoaded);
     webview.addEventListener('did-finish-load', onLoaded);
     webview.addEventListener('did-fail-load', onFail);
     webview.addEventListener('dom-ready', onReady);
-    webview.addEventListener('will-navigate', onNavigate);
     (async () => {
       try {
         await window.bibiagent.loginWeb?.clear?.();
@@ -208,12 +223,13 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
     })();
     return () => {
       disposed = true;
+      if (revealTimer) clearTimeout(revealTimer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       try {
         webview.removeEventListener('did-stop-loading', onLoaded);
         webview.removeEventListener('did-finish-load', onLoaded);
         webview.removeEventListener('did-fail-load', onFail);
         webview.removeEventListener('dom-ready', onReady);
-        webview.removeEventListener('will-navigate', onNavigate);
       } catch {
         /* ignore */
       }
@@ -418,7 +434,7 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
         setPhoneWebKey((n) => n + 1);
       }
     };
-    const timer = window.setInterval(tick, 700);
+    const timer = window.setInterval(tick, 400);
     tick();
     return () => {
       stopped = true;
