@@ -4735,9 +4735,9 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   display: inline-block;
   font-family: var(--font-ui);
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 600;
   line-height: 1;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.03em;
   transform: translateY(-0.5px);
 }
 
