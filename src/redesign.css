@@ -4731,6 +4731,15 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   100% { transform: scale(1); }
 }
 .bottom-icon { display: grid; place-items: center; }
+.bottom-ai-text {
+  display: inline-block;
+  font-family: var(--font-ui);
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  transform: translateY(-0.5px);
+}
 
 /* Hover labels float clear of the dock on the same frosted panel recipe as the
    dock itself: the theme's card tint, hairline and ink text, so dark and light

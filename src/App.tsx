@@ -5,7 +5,7 @@ import { readLastAccount } from './components/LoginSurface';
 import { useToast } from './hooks';
 import type { Account, Settings } from './types';
 import {
-  IconActivity, IconBell, IconClock, IconClose, IconCompass, IconDownload, IconFish, IconGear,
+  IconActivity, IconBell, IconClock, IconClose, IconCompass, IconDownload, IconGear,
   IconHome, IconMax, IconMin, IconRadio, IconSearch, IconStar, IconTv, IconUser,
 } from './components/Icons';
 import Home from './pages/Home';
@@ -63,7 +63,6 @@ const NAV = [
   { key: 'regions', label: '分区', icon: IconCompass, hint: '分区' },
   { key: 'pgc', label: '番剧', icon: IconTv, hint: '番剧' },
   { key: 'live', label: '直播', icon: IconRadio, hint: '直播' },
-  { key: 'fish', label: 'Agent', icon: IconFish, hint: 'Agent' },
   { key: 'dynamic', label: '动态', icon: IconActivity, hint: '动态' },
   { key: 'messages', label: '消息', icon: IconBell, hint: '私信' },
 ] as const;
@@ -688,8 +687,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   const dock = useMemo(() => {
     // Agent lives in the blue end-cap, not in the ordinary nav row.
     const items: DockItem[] = [...NAV, LIBRARY[0]].filter((item) => !(
-      item.key === 'fish'
-      || (item.key === 'live' && settings?.hide_live_tab)
+      (item.key === 'live' && settings?.hide_live_tab)
       || (item.key === 'pgc' && settings?.hide_pgc_tab)
     ));
     // Keep the vinyl optically centred. The blue Agent cap replaces the old
@@ -1274,7 +1272,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
                   aria-label="Agent"
                   onClick={() => dockGo('fish')}
                 >
-                  <span className="bottom-icon"><IconFish size={18} /></span>
+                  <span className="bottom-icon"><span className="bottom-ai-text">AI</span></span>
                 </button>
               ) : null}
             </nav>
