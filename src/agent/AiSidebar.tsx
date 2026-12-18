@@ -22,17 +22,6 @@ type AiHighlight = {
   reason?: string;
 };
 
-type AiRecommendation = {
-  bvid: string;
-  cid?: number;
-  aid?: number;
-  title?: string;
-  owner?: string;
-  cover?: string;
-  duration_s?: number;
-  why?: string;
-};
-
 type AiBundle = {
   bvid: string;
   title?: string;
@@ -44,7 +33,6 @@ type AiBundle = {
   takeaways?: string[];
   highlights?: AiHighlight[];
   tags?: string[];
-  recommendations?: AiRecommendation[];
   evidence?: {
     subtitle_cues?: number;
     danmaku_peaks?: number;
@@ -72,22 +60,6 @@ type PosterStatus = {
   job?: { id?: string; title?: string } | null;
 };
 
-type Taste = {
-  likes: string[];
-  dislikes: string[];
-  notes: string;
-};
-
-type ChatMessage = {
-  id: number;
-  role: 'user' | 'assistant';
-  text: string;
-  sources?: string[];
-  error?: boolean;
-};
-
-type AiScope = 'segment' | 'video' | 'taste';
-
 type PosterTask = {
   state: 'running' | 'done' | 'error' | 'cancelled';
   progress: number;
@@ -103,12 +75,6 @@ type TagTask = {
   tags: string[];
   error?: string;
 };
-
-const SCOPES: Array<{ id: AiScope; label: string }> = [
-  { id: 'segment', label: '当前片段' },
-  { id: 'video', label: '整期视频' },
-  { id: 'taste', label: '我的偏好' },
-];
 
 function messageOf(reason: any): string {
   return String(reason?.message || reason || '操作失败');
@@ -132,24 +98,6 @@ function coverSrc(url?: string): string {
   return value;
 }
 
-function normalizeTaste(value: any): Taste {
-  const list = (raw: any): string[] =>
-    Array.isArray(raw)
-      ? Array.from(
-          new Set(
-            raw
-              .map((item: any) => String(item || '').trim())
-              .filter(Boolean),
-          ),
-        )
-      : [];
-  return {
-    likes: list(value?.likes),
-    dislikes: list(value?.dislikes),
-    notes: String(value?.notes || ''),
-  };
-}
-
 function verdictLabel(value?: string): string {
   const verdict = String(value || '').trim();
   return verdict === '值得看' || verdict === '不值得' || verdict === '可以看' ? verdict : '可以看';
@@ -160,31 +108,6 @@ function CoverBox({ src, className }: { src: string; className: string }) {
     <div className={`${className}${src ? '' : ' blank'}`}>
       {src ? <img src={src} alt="" referrerPolicy="no-referrer" /> : null}
     </div>
-  );
-}
-
-function SendIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 19V5M5 12l7-7 7 7" />
-    </svg>
-  );
-}
-
-function OpenIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M14 4h6v6M20 4l-9 9" />
-      <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
-    </svg>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m6 6 12 12M18 6 6 18" />
-    </svg>
   );
 }
 
@@ -206,15 +129,6 @@ function TagIcon() {
   );
 }
 
-function AskIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z" />
-      <path d="M9 11h6M9 15h4" />
-    </svg>
-  );
-}
-
 export default function AiSidebar() {
   const [ctx, setCtx] = useState<AiContext | null>(null);
   const [status, setStatus] = useState<PlayerStatus | null>(null);
@@ -222,22 +136,12 @@ export default function AiSidebar() {
   const [bundleLoaded, setBundleLoaded] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState('');
-  const [taste, setTaste] = useState<Taste>({ likes: [], dislikes: [], notes: '' });
-  const [editingTaste, setEditingTaste] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [question, setQuestion] = useState('');
-  const [scope, setScope] = useState<AiScope>('segment');
-  const [asking, setAsking] = useState(false);
   const [posterTask, setPosterTask] = useState<PosterTask | null>(null);
   const [tagTask, setTagTask] = useState<TagTask | null>(null);
-  const [recPage, setRecPage] = useState(0);
   const [rating, setRating] = useState<'like' | 'meh' | 'dislike' | ''>('');
   const [notice, setNotice] = useState('');
-  const [switching, setSwitching] = useState(false);
 
   const activeKeyRef = useRef('');
-  const feedRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
   const noticeTimer = useRef<number | null>(null);
 
   const showNotice = useCallback((text: string) => {
@@ -338,17 +242,10 @@ export default function AiSidebar() {
     setBundleLoaded(false);
     setAnalyzeError('');
     setAnalyzing(false);
-    setMessages([]);
-    setQuestion('');
-    setScope('segment');
-    setAsking(false);
     setPosterTask(null);
     setTagTask(null);
-    setRecPage(0);
     setRating('');
-    setEditingTaste(false);
     setNotice('');
-    setSwitching(false);
     setStatus({
       duration: ctx.duration,
       position: ctx.position,
@@ -363,15 +260,13 @@ export default function AiSidebar() {
     }
     let cancelled = false;
     const load = async () => {
-      const [bundleRes, tasteRes, posterRes] = (await Promise.all([
+      const [bundleRes, posterRes] = (await Promise.all([
         callRaw<{ bundle: AiBundle | null }>('ai.sidebar.context', { bvid: ctx.bvid }).catch(
           () => ({ bundle: null }),
         ),
-        callRaw<Taste>('fish.agent.taste.get').catch(() => ({})),
         callRaw<PosterStatus>('poster.status').catch(() => ({})),
-      ])) as [{ bundle: AiBundle | null }, Taste, PosterStatus];
+      ])) as [{ bundle: AiBundle | null }, PosterStatus];
       if (cancelled || activeKeyRef.current !== key) return;
-      setTaste(normalizeTaste(tasteRes));
       if (posterRes?.running) {
         setPosterTask({
           state: 'running',
@@ -477,12 +372,6 @@ export default function AiSidebar() {
     };
   }, [posterTask?.state, posterTask?.startedAt]);
 
-  useEffect(() => {
-    const el = feedRef.current;
-    if (!el || (!messages.length && !asking)) return;
-    el.scrollTop = el.scrollHeight;
-  }, [messages.length, asking]);
-
   const duration = Number(status?.duration) || Number(ctx?.duration) || 0;
   const position = Number(status?.position) || Number(ctx?.position) || 0;
   const ended =
@@ -499,12 +388,6 @@ export default function AiSidebar() {
   const tags = Array.isArray(bundle?.tags)
     ? bundle.tags.map((item) => String(item || '').trim()).filter(Boolean)
     : [];
-  const recommendations = Array.isArray(bundle?.recommendations)
-    ? bundle.recommendations.filter((item) => item && item.bvid)
-    : [];
-  const recPageCount = Math.max(1, Math.ceil(recommendations.length / 3));
-  const recPageSafe = Math.min(recPage, recPageCount - 1);
-  const recItems = recommendations.slice(recPageSafe * 3, recPageSafe * 3 + 3);
   const showRating = ended || rating !== '';
 
   const seekTo = async (startSeconds: number) => {
@@ -568,55 +451,16 @@ export default function AiSidebar() {
     );
   };
 
-  const sendQuestion = async (rawText?: string) => {
-    const text = String(rawText ?? question).trim();
-    if (!text || asking || !ctx?.bvid) return;
-    const key = activeKeyRef.current;
-    const baseId = Date.now();
-    setMessages((prev) => [...prev, { id: baseId, role: 'user', text }]);
-    setQuestion('');
-    setAsking(true);
-    const position_s = Math.max(0, Number(status?.position) || 0) / 1000;
-    try {
-      const res = await callRaw<{ answer?: string; sources?: string[] }>('ai.sidebar.ask', {
-        bvid: ctx.bvid,
-        question: text,
-        scope,
-        position_s,
-      });
-      if (activeKeyRef.current !== key) return;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: baseId + 1,
-          role: 'assistant',
-          text: String(res?.answer || '没有返回内容'),
-          sources: Array.isArray(res?.sources) ? res.sources.map(String) : [],
-        },
-      ]);
-    } catch (reason: any) {
-      if (activeKeyRef.current !== key) return;
-      setMessages((prev) => [
-        ...prev,
-        { id: baseId + 1, role: 'assistant', text: messageOf(reason), error: true },
-      ]);
-    } finally {
-      if (activeKeyRef.current === key) setAsking(false);
-    }
-  };
-
   const rateVideo = async (verdict: 'like' | 'meh' | 'dislike') => {
     if (!ctx?.bvid || rating) return;
     const key = activeKeyRef.current;
     setRating(verdict);
     try {
-      const res = await callRaw<{ taste?: Taste }>('ai.sidebar.rate', {
+      await callRaw('ai.sidebar.rate', {
         bvid: ctx.bvid,
         verdict,
         tags: bundle?.tags || [],
       });
-      if (activeKeyRef.current !== key) return;
-      if (res?.taste) setTaste(normalizeTaste(res.taste));
     } catch (reason: any) {
       if (activeKeyRef.current === key) {
         setRating('');
@@ -625,78 +469,8 @@ export default function AiSidebar() {
     }
   };
 
-  const removeTasteTag = async (kind: 'likes' | 'dislikes', tag: string) => {
-    const next = normalizeTaste({
-      ...taste,
-      [kind]: (taste[kind] || []).filter((item) => item !== tag),
-    });
-    try {
-      await callRaw('fish.agent.taste.set', {
-        value: { likes: next.likes, dislikes: next.dislikes, notes: next.notes },
-      });
-      setTaste(next);
-    } catch (reason: any) {
-      showNotice(messageOf(reason));
-    }
-  };
-
-  const openRecommendation = async (item: AiRecommendation) => {
-    if (switching) return;
-    setSwitching(true);
-    try {
-      const res = await window.bibiagent.ai.openVideo({
-        bvid: item.bvid,
-        cid: Number(item.cid) || 0,
-        title: item.title || '',
-        owner: item.owner || '',
-        cover: item.cover || '',
-        duration: item.duration_s ? String(item.duration_s) : '',
-        reportHistory: true,
-      });
-      if (!res?.ok) showNotice(res?.error || '切换视频失败');
-    } catch (reason: any) {
-      showNotice(messageOf(reason));
-    } finally {
-      setSwitching(false);
-    }
-  };
-
-  const focusComposer = () => {
-    inputRef.current?.focus();
-    inputRef.current?.scrollIntoView({ block: 'nearest' });
-  };
-
-  const displayLikes = taste.likes.slice(0, 4);
-  const displayDislikes = taste.dislikes.slice(0, 2);
-
   return (
     <div className="ai-shell">
-      <header className="ai-head">
-        <div className="ai-brand">
-          <span className={`ai-live${status?.playing ? ' playing' : ''}`} />
-          <b>AI 陪看</b>
-          <small>{ctx?.bvid ? '当前视频' : '等待视频'}</small>
-        </div>
-        <div className="ai-head-actions">
-          <button
-            type="button"
-            className="ai-icon-btn"
-            title="在主窗口打开 Agent"
-            onClick={() => void window.bibiagent.app.navigateMain('fish')}
-          >
-            <OpenIcon />
-          </button>
-          <button
-            type="button"
-            className="ai-icon-btn"
-            title="关闭 AI 陪看"
-            onClick={() => void window.bibiagent.ai.close()}
-          >
-            <CloseIcon />
-          </button>
-        </div>
-      </header>
-
       {!ctx ? (
         <div className="ai-empty">
           <div className="ai-loading-dots"><i /><i /><i /></div>
@@ -731,7 +505,7 @@ export default function AiSidebar() {
 
           {notice ? <div className="ai-notice" role="status">{notice}</div> : null}
 
-          <div className="ai-feed" ref={feedRef}>
+          <div className="ai-feed">
             {!ctx.bvid ? (
               <div className="ai-card ai-unsupported">
                 当前播放的不是 B 站视频，AI 陪看暂时用不了。打开一个带 BV 号的视频后再试。
@@ -841,10 +615,6 @@ export default function AiSidebar() {
                     <TagIcon />
                     {tagTask?.state === 'running' ? '正在打标' : '给视频打标'}
                   </button>
-                  <button type="button" className="ai-quick" onClick={focusComposer}>
-                    <AskIcon />
-                    问这一段
-                  </button>
                 </div>
               </>
             ) : null}
@@ -937,85 +707,6 @@ export default function AiSidebar() {
               </section>
             ) : null}
 
-            {messages.length || asking ? (
-              <section className="ai-chat">
-                <div className="ai-sec-title">
-                  <span>这段问 AI</span>
-                  <span>{SCOPES.find((item) => item.id === scope)?.label}</span>
-                </div>
-                <div className="ai-chat-list">
-                  {messages.map((item) =>
-                    item.role === 'user' ? (
-                      <div className="ai-bubble user" key={item.id}>{item.text}</div>
-                    ) : (
-                      <div className={`ai-card ai-answer${item.error ? ' error' : ''}`} key={item.id}>
-                        <div className="ai-answer-head">
-                          <span className="ai-mini-ai">AI</span>
-                          <span>{item.error ? '回答失败' : '结合当前视频回答'}</span>
-                        </div>
-                        <p>{item.text}</p>
-                        {item.sources?.length ? (
-                          <div className="ai-source-row">
-                            {item.sources.map((source, index) => (
-                              <span className="ai-source" key={`${source}-${index}`}>{source}</span>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    ),
-                  )}
-                  {asking ? (
-                    <div className="ai-card ai-answer ai-answer-pending">
-                      <div className="ai-answer-head">
-                        <span className="ai-mini-ai">AI</span>
-                        <span>正在看字幕和画面…</span>
-                      </div>
-                      <div className="ai-skeleton-line" />
-                      <div className="ai-skeleton-line short" />
-                    </div>
-                  ) : null}
-                </div>
-              </section>
-            ) : null}
-
-            {ctx.bvid && recItems.length ? (
-              <>
-                <div className="ai-sec-title">
-                  <span>下一条给你推</span>
-                  {recPageCount > 1 ? (
-                    <button
-                      type="button"
-                      onClick={() => setRecPage((value) => (value + 1) % recPageCount)}
-                    >
-                      换一批
-                    </button>
-                  ) : null}
-                </div>
-                <div className="ai-card ai-recs">
-                  {recItems.map((item) => (
-                    <button
-                      type="button"
-                      className="ai-rec"
-                      key={item.bvid}
-                      disabled={switching}
-                      onClick={() => void openRecommendation(item)}
-                    >
-                      <CoverBox src={coverSrc(item.cover)} className="ai-rec-thumb" />
-                      <span className="ai-rec-meta">
-                        <span className="ai-rec-title">{item.title || item.bvid}</span>
-                        <span className="ai-rec-why">
-                          {[item.why, item.owner, item.duration_s ? clock(item.duration_s) : '']
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
-                      </span>
-                      <span className="ai-hl-arrow">›</span>
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : null}
-
             {showRating && ctx.bvid ? (
               <section className="ai-card ai-rate-card">
                 <div className="ai-hero-top">
@@ -1060,137 +751,11 @@ export default function AiSidebar() {
               </section>
             ) : null}
 
-            {ctx.bvid ? (
-              <div className="ai-memory">
-                <span className="ai-memory-label">已记住</span>
-                <div className="ai-memory-chips">
-                  {displayLikes.length || displayDislikes.length ? (
-                    <>
-                      {displayLikes.map((tag) => (
-                        <span className="ai-mem-chip" key={`like-${tag}`}>+ {tag}</span>
-                      ))}
-                      {displayDislikes.map((tag) => (
-                        <span className="ai-mem-chip minus" key={`dislike-${tag}`}>− {tag}</span>
-                      ))}
-                    </>
-                  ) : (
-                    <span className="ai-memory-empty">还没有偏好，片尾评价一下就会记住</span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditingTaste((value) => !value)}
-                  disabled={!taste.likes.length && !taste.dislikes.length}
-                >
-                  {editingTaste ? '完成' : '调整'}
-                </button>
-              </div>
-            ) : null}
-
-            {editingTaste ? (
-              <section className="ai-card ai-taste-edit">
-                <div className="ai-kicker">调整口味记忆</div>
-                {taste.likes.length ? (
-                  <div className="ai-taste-line">
-                    <span>喜欢</span>
-                    <div className="ai-taste-tags">
-                      {taste.likes.map((tag) => (
-                        <button
-                          type="button"
-                          key={tag}
-                          title="移除这个偏好"
-                          onClick={() => void removeTasteTag('likes', tag)}
-                        >
-                          {tag} ×
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {taste.dislikes.length ? (
-                  <div className="ai-taste-line">
-                    <span>避开</span>
-                    <div className="ai-taste-tags">
-                      {taste.dislikes.map((tag) => (
-                        <button
-                          type="button"
-                          key={tag}
-                          title="移除这个偏好"
-                          onClick={() => void removeTasteTag('dislikes', tag)}
-                        >
-                          {tag} ×
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {!taste.likes.length && !taste.dislikes.length ? (
-                  <div className="ai-memory-empty">暂无喜好标签</div>
-                ) : null}
-              </section>
-            ) : null}
-
             {ctx.bvid && bundle && bundle.evidence ? (
               <div className="ai-evidence-note">
                 基于 {Number(bundle.evidence.subtitle_cues) || 0} 条字幕 · {Number(bundle.evidence.danmaku_peaks) || 0} 个弹幕高能段生成
               </div>
             ) : null}
-          </div>
-
-          <div className="ai-dock">
-            <div className="ai-scopes" aria-label="提问范围">
-              {SCOPES.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  className={scope === item.id ? 'on' : ''}
-                  onClick={() => setScope(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <form
-              className="ai-composer"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void sendQuestion();
-              }}
-            >
-              <button
-                type="button"
-                className="ai-add"
-                title="问整期视频"
-                onClick={() => {
-                  setScope('video');
-                  focusComposer();
-                }}
-              >
-                +
-              </button>
-              <input
-                ref={inputRef}
-                value={question}
-                onChange={(event) => setQuestion(event.target.value)}
-                placeholder={
-                  scope === 'segment'
-                    ? '问这一段，比如：他为什么这么说？'
-                    : scope === 'video'
-                      ? '问整期视频，比如：核心结论是什么？'
-                      : '问偏好，比如：我最近爱看什么？'
-                }
-                aria-label="向 AI 陪看提问"
-                disabled={!ctx.bvid}
-              />
-              <button
-                type="submit"
-                className="ai-send"
-                title="发送"
-                disabled={asking || !ctx.bvid || !question.trim()}
-              >
-                <SendIcon />
-              </button>
-            </form>
           </div>
         </>
       )}

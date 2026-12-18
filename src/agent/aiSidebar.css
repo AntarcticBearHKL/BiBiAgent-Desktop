@@ -26,7 +26,7 @@
 /* Flat editorial ink-and-paper palette. Deliberately avoids saturated
    blue/purple fills, gradients, pills and lifted cards. */
 :root {
-  --ai-paper: #f4f1ea;
+  --ai-paper: #ffffff;
   --ai-surface-2: #eae5da;
   --ai-ink: #1c1b18;
   --ai-dim: #615d55;
@@ -40,7 +40,7 @@
 }
 
 [data-theme='dark'] {
-  --ai-paper: #121211;
+  --ai-paper: #000000;
   --ai-surface-2: #1b1b19;
   --ai-ink: #eae5d9;
   --ai-dim: #aba498;
@@ -65,8 +65,8 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--ai-paper);
-  border: 1px solid var(--ai-line-strong);
-  border-radius: 14px;
+  border: 0;
+  border-radius: 0;
   color: var(--ai-ink);
   font-family: 'Alibaba PuHuiTi 3.0', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
   font-size: 12px;
@@ -641,7 +641,7 @@
 
 .ai-quick-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0;
 }
 
