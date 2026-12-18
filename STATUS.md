@@ -61,6 +61,15 @@
 - `AiSidebar.tsx` 为每个高能时间点并行请求首帧：按 `playerId:bvid:cid` 与毫秒时间去重，切换视频或卸载时递增 epoch 丢弃旧响应；缩略图 76×43、7px 圆角、`object-fit: cover`，加载中显示 shimmer 占位，成功淡入，失败保留占位并允许后续重试；样式仍为扁平线字（行透明底、圆角 0、仅发丝线分隔），摘要 `white-space: pre-wrap` 保留多段。
 - 验证：`npm run typecheck`；`cargo test --release -p bibiagent-core` 338 通过、3 ignored；`scripts/package.ps1` 打包成功。隔离 profile 的打包版 `release\win-unpacked\BiBiAgent.exe` + 真实原生播放器 WebView2（`https://bibiagent.ai/ai.html`）+ mock 模型 + 真实视频 `BV1eZCfzSEZj` 实测：三自然段长摘要与两行片段导引；10s / 35s 首帧从 480P 源抽取 0.80–0.85s（两帧并发）、写入缓存 12,275 / 11,408 字节，重载后缓存命中 `cached=true` 0–1ms；缩略图均 480×360 JPEG data URL（源为 640×480 4:3 轨），点击 0:10 后播放位置 11.16s；浅/深色 360px 截图与 DOM 校验通过。安装包 `release\BiBiAgent Setup 0.1.0.exe`：248,818,339 字节，SHA-256 `3CD644FFCEF4A6D9D7B338C9A6F50CB14B72AECE0045A2E53B4492CBFA9823B6`。
 
+### AI 陪看：JSON 渲染器、快速初稿与 Agent Loop 动态更新（2026-12-19）
+
+- 侧栏数据升级为结构化 JSON：每个 bundle 带 `revision` / `phase`（`draft` → `enriching` → `ready`）、`overview`（`[{id,text}]`）和 `clips`（`[{id,start_s,title,reason}]`），保留旧的 `summary` / `highlights` 兼容字段并同步刷新；摘要段落、片段列表、计数、时间轴和预览帧请求全部由该 JSON 推导，兼容读取旧格式 bundle。
+- 快速初稿：`SIDEBAR_QUICK_SYSTEM` 使用压缩后的字幕样本（40 条 / 3000 字）与弹幕高能段，一次 700 max tokens 直出 60–150 字摘要 + 1–2 个粗片段；`sidebar_analyze` 缓存初稿并立即返回 `revision=1 / phase=draft`，不再等完整分析。
+- 后台 Agent Loop：初稿写入后自动 `tokio::spawn` 启动（不依赖侧栏是否可见或前端二次点击），使用独立 generation 令牌；`SIDEBAR_AGENT_SYSTEM` 与 10 个新工具——读取类 `subtitles` / `danmaku` / `comments` / `video_peaks`，修改类 `overview_add` / `overview_update` / `overview_remove` / `clip_add` / `clip_update` / `clip_remove`。每分析一段就逐个执行工具调用并立即改内存 JSON：校验 id / 时长 / 数量、同步 `summary` / `highlights`、`revision+1`；最多 10 轮，结束或失败后置 `ready`；切换视频 / `ai.sidebar.forget` 会立即使旧 generation 失效，晚到的工具结果不会写入。
+- 动态渲染：`AiSidebar.tsx` 在 `draft` / `enriching` 阶段每 350ms 轮询 `ai.sidebar.context`，按 `revision` 合并增量；新增 / 修改的段落和片段以 keyed fade 动画出现；片段导引采用已确认的左侧时间刻度轴（2px 竖轨、时间刻度、当前播放点蓝点、经过的时间与刻度变蓝、顶栏当前时间），使用 `offsetTop` + `ResizeObserver` 量测节点；首帧预览继续按时间点自动加载并保留视频切换 / 卸载时的旧响应保护。
+- 对话记录：快速初稿写入时立即持久化到 `生成-<视频名>`（`sidebar-<bvid>`）历史对话；每次 JSON 修改都会刷新该历史入口里的速览正文，最终内容可在主窗口 Agent「历史记录 / 对话记录」中打开查看（重启后保留，已有问答轮次保持在更新后的速览之后）。
+- 验证：`npm run typecheck`；`cargo test --release -p bibiagent-core` 341 passed、3 ignored（含 JSON 增删改、旧 bundle 升级、generation 过期保护、mock 模型两轮 tool_calls 的完整 Agent Loop 与历史持久化测试）。真实引擎 RPC + 真实视频 `BV1eZCfzSEZj` + mock 模型实测：快速初稿 1.31s 返回 `revision=1/draft`（1 段 / 2 片段），轮询观察到 `2 enriching → 6 → 8 enriching → 9 ready`，最终 3 段速览 + 3 个片段。打包版 `release/win-unpacked/BiBiAgent.exe` 的 WebView2 + 原生播放器实测 DOM 依次出现 `1/2 → 2/3 → 3/3` 三阶段，3 张 480px 首帧全部加载，时间轴刻度与缩略图中心对齐，浅 / 深色截图通过，历史入口 `sidebar-BV1eZCfzSEZj`（`生成-你好！同志！`）可见并可选中。安装包 `release\BiBiAgent Setup 0.1.0.exe`：248,863,085 字节，SHA-256 `E23783477FF51DFBD2003B3D4B58346EE3995C71770D7EA3372680FF83C088E2`。
+
 ### 页面
 
 - **推荐**：真实接口、Rust 风格卡片、固定 7 行不自动加载；加载时按视口宽度算列数，一次请求 7×列数 张（`feed.home` 的 `count`），Rust 端按 count 拉足整页后截断；刷新回到顶部并换入后台预载批次，两批缓存常驻；单击卡片直接播放。

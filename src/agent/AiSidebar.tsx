@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { callRaw } from '../api';
 
 type AiContext = {
@@ -16,7 +16,13 @@ type AiContext = {
   revision?: number;
 };
 
-type AiHighlight = {
+type AiOverviewBlock = {
+  id?: string;
+  text?: string;
+};
+
+type AiClip = {
+  id?: string;
   start_s: number;
   title?: string;
   reason?: string;
@@ -28,8 +34,12 @@ type AiBundle = {
   up_name?: string;
   cover?: string;
   duration_s?: number;
+  revision?: number;
+  phase?: 'draft' | 'enriching' | 'ready' | string;
+  overview?: AiOverviewBlock[];
+  clips?: AiClip[];
   summary?: string;
-  highlights?: AiHighlight[];
+  highlights?: AiClip[];
   tags?: string[];
   evidence?: {
     subtitle_cues?: number;
@@ -63,6 +73,19 @@ type PlayerStatus = {
   fullscreen?: boolean;
 };
 
+type NormalizedBlock = { id: string; text: string };
+type NormalizedClip = {
+  id: string;
+  start_s: number;
+  title: string;
+  reason: string;
+};
+
+type TimelineGeometry = {
+  tops: number[];
+  height: number;
+};
+
 function messageOf(reason: any): string {
   return String(reason?.message || reason || '操作失败');
 }
@@ -78,6 +101,57 @@ function clock(seconds: number): string {
   return `${minutes}:${String(secs).padStart(2, '0')}`;
 }
 
+function overviewOf(bundle: AiBundle | null): NormalizedBlock[] {
+  if (!bundle) return [];
+  if (Array.isArray(bundle.overview)) {
+    const blocks = bundle.overview
+      .filter((item) => item && typeof item.text === 'string' && item.text.trim())
+      .map((item, index) => ({
+        id: String(item.id || `s${index + 1}`),
+        text: String(item.text),
+      }));
+    if (blocks.length) return blocks;
+  }
+  if (typeof bundle.summary === 'string') {
+    const parts = bundle.summary
+      .split(/\n{2,}/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    return parts.map((text, index) => ({ id: `s${index + 1}`, text }));
+  }
+  return [];
+}
+
+function clipsOf(bundle: AiBundle | null): NormalizedClip[] {
+  if (!bundle) return [];
+  const source = Array.isArray(bundle.clips)
+    ? bundle.clips
+    : Array.isArray(bundle.highlights)
+      ? bundle.highlights
+      : [];
+  return source
+    .filter((item) => item && Number.isFinite(Number(item.start_s)))
+    .map((item, index) => {
+      const start = Number(item.start_s);
+      const ms = Math.round(start * 1000);
+      return {
+        id: String(item.id || `legacy-${index}-${ms}`),
+        start_s: start,
+        title: String(item.title || '重点片段'),
+        reason: String(item.reason || ''),
+      };
+    })
+    .sort((a, b) => a.start_s - b.start_s);
+}
+
+function sameGeometry(a: TimelineGeometry, b: TimelineGeometry): boolean {
+  if (a.height !== b.height || a.tops.length !== b.tops.length) return false;
+  for (let i = 0; i < a.tops.length; i += 1) {
+    if (Math.abs(a.tops[i] - b.tops[i]) > 0.05) return false;
+  }
+  return true;
+}
+
 export default function AiSidebar() {
   const [ctx, setCtx] = useState<AiContext | null>(null);
   const [status, setStatus] = useState<PlayerStatus | null>(null);
@@ -88,12 +162,14 @@ export default function AiSidebar() {
   const [rating, setRating] = useState<'like' | 'meh' | 'dislike' | ''>('');
   const [notice, setNotice] = useState('');
   const [previewFrames, setPreviewFrames] = useState<Record<string, FrameState>>({});
+  const [timeline, setTimeline] = useState<TimelineGeometry>({ tops: [], height: 0 });
 
   const activeKeyRef = useRef('');
   const noticeTimer = useRef<number | null>(null);
   const frameEpochRef = useRef(0);
   const requestedFramesRef = useRef<Set<string>>(new Set());
   const frameVideoRef = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -165,21 +241,38 @@ export default function AiSidebar() {
     };
   }, []);
 
-  const runAnalyze = useCallback(async (bvid: string, force: boolean) => {
-    const key = activeKeyRef.current;
-    setAnalyzing(true);
-    setAnalyzeError('');
-    try {
-      const res = await callRaw<{ bundle: AiBundle }>('ai.sidebar.analyze', { bvid, force });
-      if (activeKeyRef.current !== key) return;
-      if (res?.bundle) setBundle(res.bundle);
-    } catch (reason: any) {
-      if (activeKeyRef.current !== key) return;
-      setAnalyzeError(messageOf(reason));
-    } finally {
-      if (activeKeyRef.current === key) setAnalyzing(false);
-    }
+  const acceptBundle = useCallback((next: AiBundle | null) => {
+    if (!next) return;
+    setBundle((prev) => {
+      if (!prev) return next;
+      if (prev.bvid && next.bvid && prev.bvid !== next.bvid) return prev;
+      const prevRev = Number(prev.revision) || 0;
+      const nextRev = Number(next.revision) || 0;
+      if (nextRev !== prevRev) return nextRev > prevRev ? next : prev;
+      if (!prev.revision && next.revision) return next;
+      if ((prev.phase || '') !== (next.phase || '')) return next;
+      return prev;
+    });
   }, []);
+
+  const runAnalyze = useCallback(
+    async (bvid: string, force: boolean) => {
+      const key = activeKeyRef.current;
+      setAnalyzing(true);
+      setAnalyzeError('');
+      try {
+        const res = await callRaw<{ bundle: AiBundle }>('ai.sidebar.analyze', { bvid, force });
+        if (activeKeyRef.current !== key) return;
+        if (res?.bundle) acceptBundle(res.bundle);
+      } catch (reason: any) {
+        if (activeKeyRef.current !== key) return;
+        setAnalyzeError(messageOf(reason));
+      } finally {
+        if (activeKeyRef.current === key) setAnalyzing(false);
+      }
+    },
+    [acceptBundle],
+  );
 
   useEffect(() => {
     if (!ctx) return;
@@ -211,7 +304,7 @@ export default function AiSidebar() {
       if (cancelled || activeKeyRef.current !== key) return;
       setBundleLoaded(true);
       if (bundleRes?.bundle) {
-        setBundle(bundleRes.bundle);
+        acceptBundle(bundleRes.bundle);
       } else {
         void runAnalyze(ctx.bvid, false);
       }
@@ -220,7 +313,35 @@ export default function AiSidebar() {
     return () => {
       cancelled = true;
     };
-  }, [ctx?.playerId, ctx?.bvid, ctx?.cid, ctx?.revision, runAnalyze]);
+  }, [ctx?.playerId, ctx?.bvid, ctx?.cid, ctx?.revision, acceptBundle, runAnalyze]);
+
+  // While the agent loop is enriching the JSON, poll the revision and merge
+  // partial updates into the view. Stops as soon as the phase becomes ready.
+  const bundlePhase = bundle?.phase;
+  const shouldPollBundle =
+    !!ctx?.bvid && !!bundle && (bundlePhase === 'draft' || bundlePhase === 'enriching');
+  useEffect(() => {
+    if (!shouldPollBundle || !ctx?.bvid) return;
+    const key = activeKeyRef.current;
+    const bvid = ctx.bvid;
+    let alive = true;
+    const pull = async () => {
+      try {
+        const res = await callRaw<{ bundle: AiBundle | null }>('ai.sidebar.context', { bvid });
+        if (!alive || activeKeyRef.current !== key) return;
+        if (res?.bundle) acceptBundle(res.bundle);
+      } catch {
+        /* keep the last rendered JSON */
+      }
+    };
+    const timer = window.setInterval(() => {
+      void pull();
+    }, 350);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [shouldPollBundle, ctx?.bvid, ctx?.playerId, ctx?.cid, acceptBundle]);
 
   useEffect(() => {
     if (!ctx?.playerId) return;
@@ -252,16 +373,55 @@ export default function AiSidebar() {
     setPreviewFrames({});
   }, [videoIdentity]);
 
-  const highlightsKey = Array.isArray(bundle?.highlights)
-    ? Array.from(
+  const overviewBlocks = useMemo(() => overviewOf(bundle), [bundle]);
+  const clips = useMemo(() => clipsOf(bundle), [bundle]);
+  const clipsLayoutKey = clips
+    .map((clip) => `${clip.id}:${Math.round(clip.start_s * 1000)}`)
+    .join('|');
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) {
+      setTimeline((prev) => (prev.tops.length || prev.height ? { tops: [], height: 0 } : prev));
+      return;
+    }
+    const measure = () => {
+      const thumbs = [...list.querySelectorAll<HTMLElement>('.ai-hl-thumb')];
+      const tops = thumbs.map((thumb) => {
+        const row = thumb.closest<HTMLElement>('.ai-hl-row');
+        if (!row) return 0;
+        return row.offsetTop + thumb.offsetTop + thumb.offsetHeight / 2;
+      });
+      const height = tops.length ? tops[tops.length - 1] : 0;
+      setTimeline((prev) => {
+        const next = { tops, height };
+        return sameGeometry(prev, next) ? prev : next;
+      });
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(list);
+    window.addEventListener('resize', measure);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(measure).catch(() => {});
+    }
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [clipsLayoutKey, ctx?.bvid, ctx?.cid, !!bundle]);
+
+  const highlightsKey = useMemo(
+    () =>
+      Array.from(
         new Set(
-          bundle.highlights
-            .filter((item) => Number.isFinite(Number(item?.start_s)))
-            .map((item) => Math.round(Number(item.start_s) * 1000))
+          clips
+            .map((clip) => Math.round(clip.start_s * 1000))
             .filter((ms) => Number.isFinite(ms) && ms >= 0),
         ),
-      ).join(',')
-    : '';
+      ).join(','),
+    [clips],
+  );
 
   useEffect(() => {
     if (!ctx?.bvid || !bundle || !highlightsKey) return;
@@ -301,11 +461,27 @@ export default function AiSidebar() {
 
   const duration = Number(status?.duration) || Number(ctx?.duration) || 0;
   const position = Number(status?.position) || Number(ctx?.position) || 0;
+  const positionS = Math.max(0, position / 1000);
   const ended =
     !!status?.ended || (duration > 0 && position >= Math.max(0, duration - 2500));
-  const highlights = Array.isArray(bundle?.highlights)
-    ? bundle.highlights.filter((item) => Number.isFinite(Number(item?.start_s)))
-    : [];
+  const times = clips.map((clip) => clip.start_s);
+  const timelineY = (() => {
+    if (!timeline.tops.length || !times.length) return 0;
+    if (positionS <= 0) return 0;
+    if (positionS <= times[0]) {
+      return timeline.tops[0] * (positionS / Math.max(times[0], 0.001));
+    }
+    for (let i = 0; i < times.length - 1; i += 1) {
+      if (positionS <= times[i + 1]) {
+        const span = times[i + 1] - times[i];
+        const ratio = span > 0 ? (positionS - times[i]) / span : 1;
+        return timeline.tops[i] + (timeline.tops[i + 1] - timeline.tops[i]) * ratio;
+      }
+    }
+    return timeline.tops[timeline.tops.length - 1];
+  })();
+  const pastLast = times.length > 0 && positionS >= times[times.length - 1];
+  const headVisible = timeline.tops.length > 0 && !pastLast && positionS > 0.05;
   const showRating = ended || rating !== '';
 
   const seekTo = async (startSeconds: number) => {
@@ -360,7 +536,13 @@ export default function AiSidebar() {
             {ctx.bvid && bundle ? (
               <section className="ai-section ai-hero">
                 <div className="ai-sec-title"><span className="ai-sec-name">视频速览</span></div>
-                {bundle.summary ? <p>{bundle.summary}</p> : null}
+                <div className="ai-summary">
+                  {overviewBlocks.map((block) => (
+                    <p className="ai-para" data-id={block.id} key={`${block.id}:${block.text}`}>
+                      {block.text}
+                    </p>
+                  ))}
+                </div>
               </section>
             ) : null}
 
@@ -383,25 +565,46 @@ export default function AiSidebar() {
               </section>
             ) : null}
 
-            {ctx.bvid && bundle && highlights.length ? (
+            {ctx.bvid && bundle && clips.length ? (
               <section className="ai-section ai-clips">
                 <div className="ai-sec-title">
                   <span className="ai-sec-name">片段导引</span>
-                  <span className="ai-sec-count">{highlights.length} 个片段</span>
+                  <span className="ai-sec-meta">
+                    <span className="ai-sec-count">{clips.length} 个片段</span>
+                    <span className="ai-sec-now">{clock(positionS)}</span>
+                  </span>
                 </div>
-                <div className="ai-highlights">
-                  {highlights.map((item, index) => {
-                    const start = Number(item.start_s) || 0;
-                    const frameId = String(Math.round(start * 1000));
-                    const frame = previewFrames[frameId];
+                <div className="ai-highlights" ref={listRef}>
+                  <div className="ai-tl" aria-hidden="true">
+                    <span className="ai-tl-track" style={{ height: timeline.height }} />
+                    <span className="ai-tl-fill" style={{ height: timelineY }} />
+                    {clips.map((clip, index) => (
+                      <span
+                        key={`tick-${clip.id}`}
+                        className={`ai-tl-tick${positionS >= clip.start_s ? ' is-passed' : ''}`}
+                        style={{ top: timeline.tops[index] ?? 0 }}
+                      />
+                    ))}
+                    <span
+                      className={`ai-tl-head${headVisible ? '' : ' is-hidden'}`}
+                      style={{ top: timelineY }}
+                    />
+                  </div>
+                  {clips.map((clip) => {
+                    const start = clip.start_s;
+                    const ms = Math.round(start * 1000);
+                    const frame = previewFrames[String(ms)];
                     return (
                       <button
                         type="button"
-                        className="ai-hl-row"
-                        key={`${start}-${index}`}
+                        className={`ai-hl-row${positionS >= start ? ' is-passed' : ''}`}
+                        key={clip.id}
+                        data-id={clip.id}
                         onClick={() => void seekTo(start)}
-                        title={item.reason || item.title || '跳转到这个时间点'}
+                        title={clip.reason || clip.title || '跳转到这个时间点'}
                       >
+                        <span className="ai-hl-time">{clock(start)}</span>
+                        <span className="ai-hl-axis" aria-hidden="true" />
                         <span
                           className={`ai-hl-thumb${frame?.loading ? ' loading' : ''}${frame?.error ? ' error' : ''}`}
                           aria-hidden="true"
@@ -412,12 +615,12 @@ export default function AiSidebar() {
                             <span className="ai-hl-thumb-fallback" />
                           )}
                         </span>
-                        <span className="ai-hl-body">
-                          <span className="ai-hl-head">
-                            <span className="ai-hl-time">{clock(start)}</span>
-                            <span className="ai-hl-text">{item.title || '重点片段'}</span>
-                          </span>
-                          {item.reason ? <span className="ai-hl-reason">{item.reason}</span> : null}
+                        <span
+                          className="ai-hl-body"
+                          key={`${clip.title}\u0000${clip.reason}`}
+                        >
+                          <span className="ai-hl-text">{clip.title || '重点片段'}</span>
+                          {clip.reason ? <span className="ai-hl-reason">{clip.reason}</span> : null}
                         </span>
                         <span className="ai-hl-arrow">›</span>
                       </button>
