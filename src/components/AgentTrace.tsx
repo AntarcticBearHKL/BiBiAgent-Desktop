@@ -426,7 +426,6 @@ function ToolPreview({ step, expanded, raw = false }: { step: FishAgentStep; exp
         <AgentFold
           title={`候选 · ${data.label || data.source || '视频列表'}`}
           meta={`${data.count ?? all.length} 条`}
-          defaultOpen
           className="agent-evidence-fold"
         >
           <div className="agent-candidates">
@@ -454,7 +453,7 @@ function ToolPreview({ step, expanded, raw = false }: { step: FishAgentStep; exp
     const comments = allComments.slice(0, expanded ? 60 : 3);
     return (
       <div className="agent-tool-preview">
-        <AgentFold title="视频信息" meta={step.detail || undefined} defaultOpen className="agent-evidence-fold">
+        <AgentFold title="视频信息" meta={step.detail || undefined} className="agent-evidence-fold">
           <div className="agent-video-facts">
             <div className="agent-video-fact-main">
               <span className="agent-video-fact-title">{data.title || step.detail}</span>
@@ -508,7 +507,6 @@ function ToolPreview({ step, expanded, raw = false }: { step: FishAgentStep; exp
           <AgentFold
             title="画面拼图"
             meta={`每 ${data.interval_s ?? 1} 秒一帧 · ${data.frame_count ?? 0} 帧 · ${step.images.length} 张`}
-            defaultOpen
             className="agent-evidence-fold"
           >
             <div className="agent-shots">
@@ -691,13 +689,11 @@ function AgentStepRow({
   index,
   rawTools = false,
   foldAll = false,
-  expandAll = false,
 }: {
   step: FishAgentStep;
   index: number;
   rawTools?: boolean;
   foldAll?: boolean;
-  expandAll?: boolean;
 }) {
   const state = STATE_LABEL[step.state] || STATE_LABEL.running;
   const thinking = step.kind === 'thinking';
@@ -710,7 +706,7 @@ function AgentStepRow({
   // Errors and live blocks (thinking / tool result) open themselves unless
   // the caller asks every block to stay folded. Once opened they stay open so
   // the finished answer does not vanish the moment streaming stops.
-  const autoOpen = !foldAll && (expandAll || error || (running && (thinking || result)));
+  const autoOpen = !foldAll && (error || (running && (thinking || result)));
   const [open, setOpen] = useState(autoOpen);
   const wasAuto = useRef(autoOpen);
 
@@ -895,6 +891,46 @@ function rawArgsPreview(text?: string): string {
 
 type RenderRow = { key: string; step: FishAgentStep; index: number };
 
+type TranscriptBlock =
+  | { kind: 'process'; key: string; rows: RenderRow[] }
+  | { kind: 'single'; key: string; row: RenderRow };
+
+/// All consecutive thinking / tool-call / tool-result / error rows live under
+/// one top-level fold. Every row inside is a collapsed second-level directory
+/// entry, so long tool loops stay compact until the owner drills in.
+function AgentProcessGroup({
+  rows,
+  rawTools = false,
+}: {
+  rows: RenderRow[];
+  rawTools?: boolean;
+}) {
+  const totalMs = rows.reduce((sum, row) => sum + Number(row.step.ms || 0), 0);
+  const failed = rows.some(
+    (row) => row.step.state === 'failed' || row.step.kind === 'error',
+  );
+  const running = rows.some((row) => row.step.state === 'running');
+  return (
+    <AgentFold
+      title="思考和工具调用"
+      meta={`${rows.length} 项${totalMs > 0 ? ` · ${formatMs(totalMs)}` : ''}`}
+      className={`agent-process-group${running ? ' running' : ''}${failed ? ' failed' : ''}`}
+    >
+      <div className="agent-process-list">
+        {rows.map(({ key, step, index }) => (
+          <AgentStepRow
+            key={key}
+            step={step}
+            index={index}
+            rawTools={rawTools}
+            foldAll
+          />
+        ))}
+      </div>
+    </AgentFold>
+  );
+}
+
 /// Split legacy combined tool rows (`kind: "tool"` carrying both arguments and
 /// output) into a 工具调用 block and a 工具调用结果 block so old saved chats and
 /// the legacy watch transcript read the same as new streaming turns.
@@ -945,7 +981,6 @@ export function AgentTrace({
   rawTools = false,
   startAtTop = false,
   foldAll = false,
-  expandAll = false,
 }: {
   agent: FishAgent | null;
   full?: boolean;
@@ -958,12 +993,9 @@ export function AgentTrace({
   /// Open at the prompt instead of the latest message. Used by the patrol
   /// inspector, where the system prompt is the first thing to read.
   startAtTop?: boolean;
-  /// Keep every row folded, including errors and the latest reply. The active
-  /// page uses this so the owner opens only the evidence they want.
+  /// Keep every row folded, including errors and the latest reply. Every
+  /// transcript surface uses this so nothing opens before the owner asks.
   foldAll?: boolean;
-  /// Main chat: every thinking / reply / tool call / tool result block starts
-  /// expanded (the reader can still fold individual blocks manually).
-  expandAll?: boolean;
 }) {
   const threadRef = useRef<HTMLDivElement>(null);
   const stick = useRef(!startAtTop);
@@ -977,8 +1009,23 @@ export function AgentTrace({
   );
   const systemText = agent?.system_prompt || systemPrompt || '';
   const userText = agent?.user_prompt || userPrompt || '';
-  const openAll = expandAll && !foldAll;
   const rows = expandTranscriptSteps(steps);
+  const blocks: TranscriptBlock[] = [];
+  let pending: RenderRow[] = [];
+  const flushPending = () => {
+    if (!pending.length) return;
+    blocks.push({ kind: 'process', key: `process:${pending[0].key}`, rows: pending });
+    pending = [];
+  };
+  for (const row of rows) {
+    if (row.step.kind === 'user' || row.step.kind === 'assistant') {
+      flushPending();
+      blocks.push({ kind: 'single', key: row.key, row });
+    } else {
+      pending.push(row);
+    }
+  }
+  flushPending();
   const hasLiveBlock = rows.some(
     (row) =>
       row.step.state === 'running' &&
@@ -1047,28 +1094,35 @@ export function AgentTrace({
             />
           </div>
         ) : null}
-        {rows.map(({ key, step, index }) => (
-          step.kind === 'user' || step.kind === 'assistant'
-            ? (
-              <ChatMessage
-                key={key}
-                step={step}
-                index={index}
-                defaultOpen={foldAll ? false : (openAll || index === lastAssistant)}
-                foldAll={foldAll}
-              />
-            )
-            : (
-              <AgentStepRow
-                key={key}
-                step={step}
-                index={index}
+        {blocks.map((block) => {
+          if (block.kind === 'process') {
+            return (
+              <AgentProcessGroup
+                key={block.key}
+                rows={block.rows}
                 rawTools={rawTools}
-                foldAll={foldAll}
-                expandAll={openAll}
               />
-            )
-        ))}
+            );
+          }
+          const { key, step, index } = block.row;
+          return step.kind === 'user' || step.kind === 'assistant' ? (
+            <ChatMessage
+              key={key}
+              step={step}
+              index={index}
+              defaultOpen={foldAll ? false : index === lastAssistant}
+              foldAll={foldAll}
+            />
+          ) : (
+            <AgentStepRow
+              key={key}
+              step={step}
+              index={index}
+              rawTools={rawTools}
+              foldAll={foldAll}
+            />
+          );
+        })}
         {waiting && !hasLiveBlock ? (
           <div className="agent-waiting">
             <span className="agent-dot thinking running" />

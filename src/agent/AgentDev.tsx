@@ -745,6 +745,7 @@ function TracePanel({ onClose }: { onClose: () => void }) {
             userPromptOpen={false}
             rawTools
             startAtTop
+            foldAll
           />
         ) : (
           <div className="agent-active-empty">
@@ -1274,7 +1275,7 @@ function AgentChat() {
                 </div>
               ) : state ? (
                 <>
-                  <AgentTrace key={`agent-${currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} rawTools expandAll />
+                  <AgentTrace key={`agent-${currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} rawTools foldAll />
                   {errorText ? (
                     <div className="agent-dev-error">
                       <span>{errorText}</span>
