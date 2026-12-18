@@ -10753,6 +10753,7 @@ impl FishEngine {
                 view: video.view,
                 duration: video.duration_s,
                 pub_ts: 0,
+                track_id: String::new(),
             })
             .collect();
         if items.is_empty() {
@@ -17430,6 +17431,7 @@ mod tests {
             view: 12_000,
             duration: 600,
             pub_ts: 1_700_000_000,
+            track_id: String::new(),
         }
     }
 

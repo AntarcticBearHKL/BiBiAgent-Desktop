@@ -1,5 +1,5 @@
 import { call, cardCover } from './api';
-import { feedBatchCount } from './feedLayout';
+import { feedBatchCount, feedViewportParams } from './feedLayout';
 import type { FeedVideo } from './types';
 
 /// The home feed is a fixed batch, not an infinite stream. Each refresh
@@ -7,8 +7,9 @@ import type { FeedVideo } from './types';
 /// more batches are always ready in the background.
 const REFRESH_BUFFER = 2;
 
+export type FreshFeedReason = 'init' | 'refresh' | 'change';
+
 let queue: FeedVideo[][] = [];
-let nextFresh = 2;
 let warming: Promise<void> | null = null;
 let generation = 0;
 
@@ -43,13 +44,14 @@ export function takeFreshFeed(minCount = 0): FeedVideo[] | null {
   return queue.splice(index, 1)[0] ?? null;
 }
 
-/// Direct fetch used only when the buffer is empty (cold start / network loss).
-export async function fetchFreshFeed(): Promise<FeedVideo[]> {
-  const index = nextFresh;
-  nextFresh += 1;
+/// The engine owns the official Web recommendation cursor (`fresh_idx`,
+/// `brush`, `last_showlist`, `last_clicklist`); the client only states why a
+/// batch is requested and what grid the user is looking at.
+export async function fetchFreshFeed(reason: FreshFeedReason = 'refresh'): Promise<FeedVideo[]> {
   const batch = await call<FeedVideo[]>('feed.home', {
-    fresh: index,
+    reason,
     count: feedBatchCount(),
+    ...feedViewportParams(),
   });
   const items = Array.isArray(batch) ? batch : [];
   if (items.length) warmCovers(items);
@@ -66,11 +68,10 @@ export function warmFreshFeeds(count = REFRESH_BUFFER): Promise<void> {
     try {
       const usable = () => queue.filter((batch) => batch.length >= needed).length;
       while (usable() < count && gen === generation) {
-        const index = nextFresh;
-        nextFresh += 1;
         const batch = await call<FeedVideo[]>('feed.home', {
-          fresh: index,
+          reason: 'refresh',
           count: needed,
+          ...feedViewportParams(),
         });
         if (gen !== generation) return;
         if (!Array.isArray(batch) || !batch.length) break;
@@ -89,6 +90,5 @@ export function warmFreshFeeds(count = REFRESH_BUFFER): Promise<void> {
 export function resetFreshFeedCache(): void {
   generation += 1;
   queue = [];
-  nextFresh = 2;
   warming = null;
 }

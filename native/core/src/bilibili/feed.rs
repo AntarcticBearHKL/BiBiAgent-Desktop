@@ -2,6 +2,7 @@
 
 use super::*;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The hover/feed prefetch and the native player ask for the same two
 /// responses; a feed card can stay on screen for a couple of minutes before
@@ -1111,6 +1112,378 @@ impl Session {
     // -- WBI signing --------------------------------------------------------
 }
 
+const FEED_PAGE_SIZE: usize = 30;
+const FEED_SHOWLIST_LIMIT: usize = 240;
+const FEED_CLICKLIST_LIMIT: usize = 50;
+const FEED_FRESH_HOUR: Duration = Duration::from_secs(60 * 60);
+const FEEDBACK_DISLIKE_URL: &str = "https://api.bilibili.com/x/web-interface/feedback/dislike";
+const FEEDBACK_DISLIKE_CANCEL_URL: &str =
+    "https://api.bilibili.com/x/web-interface/feedback/dislike/cancel";
+
+/// Web homepage recommendation intents, matching the official `fresh_type`
+/// values observed in the current laputa-home bundle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FeedReason {
+    /// First request of this account session (`fresh_type=0`).
+    Init,
+    /// 换一换 (`fresh_type=3`): resets the row cursor but keeps seen history.
+    Change,
+    /// Infinite-scroll / next page (`fresh_type=4`).
+    #[default]
+    LoadMore,
+    /// Refresh button (`fresh_type=5`): resets rows, keeps seen history.
+    Refresh,
+}
+
+impl FeedReason {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "init" | "first" => FeedReason::Init,
+            "change" => FeedReason::Change,
+            "refresh" => FeedReason::Refresh,
+            _ => FeedReason::LoadMore,
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            FeedReason::Init => 0,
+            FeedReason::Change => 3,
+            FeedReason::LoadMore => 4,
+            FeedReason::Refresh => 5,
+        }
+    }
+
+    fn uses_refresh_brush(self) -> bool {
+        matches!(self, FeedReason::Change | FeedReason::Refresh)
+    }
+
+    fn resets_fetch_row(self) -> bool {
+        !matches!(self, FeedReason::LoadMore)
+    }
+}
+
+/// Layout facts the renderer reports with each feed request. Zero/empty values
+/// mean "keep the last known value" (helpers such as the watch-plan agent do
+/// not render a grid).
+#[derive(Clone, Debug, Default)]
+pub struct FeedViewport {
+    pub columns: usize,
+    pub screen: String,
+}
+
+impl FeedViewport {
+    pub fn new(columns: usize, screen: &str) -> Self {
+        FeedViewport {
+            columns,
+            screen: screen.trim().to_string(),
+        }
+    }
+}
+
+/// Per-account state behind the Web homepage recommendation closed loop.
+/// Mirrors the official page's counters and `feedReqCardList`:
+/// - `fresh_idx` / `fresh_idx_1h` / `fetch_row` / `brush` advance per request;
+/// - every response's cards are appended to a batch-keyed seen list and sent
+///   back as `last_showlist=av_n_<aid>,...;av_n_<aid>,...`;
+/// - card opens are sent as `last_clicklist=av_<aid>,...` (newest 50);
+/// - local negative feedback suppresses cards immediately until undone.
+pub(crate) struct FeedSessionState {
+    initialized: bool,
+    fresh_idx: i64,
+    fresh_idx_1h: i64,
+    next_fetch_row: i64,
+    refresh_brush: i64,
+    dropdown_brush: i64,
+    last_request_at: Option<Instant>,
+    uniq_id: String,
+    screen: String,
+    columns: usize,
+    batches: VecDeque<FeedSeenBatch>,
+    seen_ids: usize,
+    clicked: VecDeque<String>,
+    hidden_video_marks: HashMap<u64, HashSet<u8>>,
+    hidden_bvid_marks: HashMap<String, HashSet<u8>>,
+    hidden_up_marks: HashMap<i64, HashSet<u8>>,
+}
+
+#[derive(Clone, Debug)]
+struct FeedSeenBatch {
+    report_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct FeedRequestContext {
+    reason: FeedReason,
+    fresh_idx: i64,
+    fresh_idx_1h: i64,
+    brush: i64,
+    fetch_row: i64,
+}
+
+impl FeedSessionState {
+    pub(crate) fn new() -> Self {
+        FeedSessionState {
+            initialized: false,
+            fresh_idx: -1,
+            fresh_idx_1h: -1,
+            next_fetch_row: 1,
+            refresh_brush: -1,
+            dropdown_brush: -1,
+            last_request_at: None,
+            uniq_id: build_uniq_id(),
+            screen: "1920-1080".to_string(),
+            columns: 4,
+            batches: VecDeque::new(),
+            seen_ids: 0,
+            clicked: VecDeque::new(),
+            hidden_video_marks: HashMap::new(),
+            hidden_bvid_marks: HashMap::new(),
+            hidden_up_marks: HashMap::new(),
+        }
+    }
+
+    fn apply_viewport(&mut self, viewport: &FeedViewport) {
+        if viewport.columns > 0 {
+            self.columns = viewport.columns.clamp(1, 8);
+        }
+        if valid_screen(&viewport.screen) {
+            self.screen = viewport.screen.trim().to_string();
+        }
+    }
+
+    fn prepare_request(&mut self, requested: FeedReason) -> FeedRequestContext {
+        let reason = if !self.initialized {
+            self.initialized = true;
+            FeedReason::Init
+        } else if requested == FeedReason::Init {
+            // A renderer reload or preload retry reuses the engine session; only
+            // the first request of an account session is the Web `Init` sample.
+            FeedReason::Refresh
+        } else {
+            requested
+        };
+        let now = Instant::now();
+        if let Some(previous) = self.last_request_at {
+            if now.duration_since(previous) > FEED_FRESH_HOUR {
+                self.fresh_idx_1h = 0;
+            }
+        }
+        self.last_request_at = Some(now);
+        self.fresh_idx += 1;
+        self.fresh_idx_1h += 1;
+        if reason.uses_refresh_brush() {
+            self.refresh_brush += 1;
+        } else {
+            self.dropdown_brush += 1;
+        }
+        let brush = if reason.uses_refresh_brush() {
+            self.refresh_brush
+        } else {
+            self.dropdown_brush
+        };
+        let fetch_row = if reason.resets_fetch_row() {
+            1
+        } else {
+            self.next_fetch_row.max(1)
+        };
+        FeedRequestContext {
+            reason,
+            fresh_idx: self.fresh_idx,
+            fresh_idx_1h: self.fresh_idx_1h,
+            brush,
+            fetch_row,
+        }
+    }
+
+    fn request_params(&self, context: &FeedRequestContext) -> Vec<(String, String)> {
+        vec![
+            ("web_location".into(), "1430650".into()),
+            (
+                "fresh_type".into(),
+                context.reason.code().to_string(),
+            ),
+            ("feed_version".into(), "V8".into()),
+            ("homepage_ver".into(), "1".into()),
+            ("ps".into(), FEED_PAGE_SIZE.to_string()),
+            ("fresh_idx".into(), context.fresh_idx.to_string()),
+            ("fresh_idx_1h".into(), context.fresh_idx_1h.to_string()),
+            ("brush".into(), context.brush.to_string()),
+            ("fetch_row".into(), context.fetch_row.to_string()),
+            ("y_num".into(), self.columns.to_string()),
+            ("last_y_num".into(), self.columns.to_string()),
+            ("screen".into(), self.screen.clone()),
+            ("uniq_id".into(), self.uniq_id.clone()),
+            ("last_showlist".into(), self.last_showlist()),
+            ("last_clicklist".into(), self.last_clicklist()),
+        ]
+    }
+
+    fn last_showlist(&self) -> String {
+        let mut groups: Vec<String> = Vec::with_capacity(self.batches.len());
+        for batch in &self.batches {
+            if !batch.report_ids.is_empty() {
+                groups.push(batch.report_ids.join(","));
+            }
+        }
+        groups.join(";")
+    }
+
+    fn last_clicklist(&self) -> String {
+        self.clicked
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn record_response(&mut self, context: &FeedRequestContext, raw: &[FeedItem]) {
+        let report_ids: Vec<String> = raw.iter().filter_map(feed_report_id).collect();
+        if !report_ids.is_empty() {
+            self.seen_ids += report_ids.len();
+            self.batches.push_back(FeedSeenBatch { report_ids });
+            self.trim_showlist();
+        }
+        let rows = if raw.is_empty() {
+            1
+        } else {
+            raw.len().div_ceil(self.columns).max(1)
+        };
+        self.next_fetch_row = context.fetch_row + rows as i64;
+    }
+
+    fn trim_showlist(&mut self) {
+        while self.seen_ids > FEED_SHOWLIST_LIMIT {
+            let Some(front) = self.batches.front_mut() else {
+                break;
+            };
+            let excess = self.seen_ids - FEED_SHOWLIST_LIMIT;
+            let remove = excess.min(front.report_ids.len());
+            front.report_ids.drain(..remove);
+            self.seen_ids -= remove;
+            if front.report_ids.is_empty() {
+                self.batches.pop_front();
+            }
+        }
+    }
+
+    fn mark_clicked(&mut self, aid: u64) {
+        if aid == 0 {
+            return;
+        }
+        self.clicked.push_back(format!("av_{aid}"));
+        while self.clicked.len() > FEED_CLICKLIST_LIMIT {
+            self.clicked.pop_front();
+        }
+    }
+
+    fn is_suppressed(&self, aid: u64, bvid: &str, owner_mid: i64) -> bool {
+        (aid > 0 && self.hidden_video_marks.contains_key(&aid))
+            || (!bvid.is_empty() && self.hidden_bvid_marks.contains_key(bvid))
+            || (owner_mid > 0 && self.hidden_up_marks.contains_key(&owner_mid))
+    }
+
+    fn apply_feedback_local(
+        &mut self,
+        add: bool,
+        reason_id: u8,
+        aid: u64,
+        bvid: &str,
+        owner_mid: i64,
+    ) {
+        match reason_id {
+            1 => {
+                if aid > 0 {
+                    update_feedback_mark(&mut self.hidden_video_marks, aid, reason_id, add);
+                }
+                if !bvid.is_empty() {
+                    update_feedback_mark(
+                        &mut self.hidden_bvid_marks,
+                        bvid.to_string(),
+                        reason_id,
+                        add,
+                    );
+                }
+            }
+            4 => {
+                if owner_mid > 0 {
+                    update_feedback_mark(&mut self.hidden_up_marks, owner_mid, reason_id, add);
+                } else if aid > 0 {
+                    update_feedback_mark(&mut self.hidden_video_marks, aid, reason_id, add);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn update_feedback_mark<K: Eq + std::hash::Hash>(
+    map: &mut HashMap<K, HashSet<u8>>,
+    key: K,
+    reason_id: u8,
+    add: bool,
+) {
+    if add {
+        map.entry(key).or_default().insert(reason_id);
+        return;
+    }
+    let remove = if let Some(marks) = map.get_mut(&key) {
+        marks.remove(&reason_id);
+        marks.is_empty()
+    } else {
+        false
+    };
+    if remove {
+        map.remove(&key);
+    }
+}
+
+fn feed_report_id(item: &FeedItem) -> Option<String> {
+    let goto = item.goto.trim();
+    if goto.is_empty() || item.id == 0 {
+        return None;
+    }
+    Some(format!("{goto}_n_{}", item.id))
+}
+
+fn valid_screen(screen: &str) -> bool {
+    let screen = screen.trim();
+    let Some((width, height)) = screen.split_once('-') else {
+        return false;
+    };
+    let width_ok = !width.is_empty()
+        && width.len() <= 5
+        && width.bytes().all(|b| b.is_ascii_digit())
+        && width.parse::<u32>().map(|v| v > 0).unwrap_or(false);
+    let height_ok = !height.is_empty()
+        && height.len() <= 5
+        && height.bytes().all(|b| b.is_ascii_digit())
+        && height.parse::<u32>().map(|v| v > 0).unwrap_or(false);
+    width_ok && height_ok
+}
+
+fn build_uniq_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut seed = nanos
+        ^ ((std::process::id() as u64).rotate_left(27))
+        ^ 0xA076_1D64_78BD_642F;
+    let value = 1_000_000_000_000_000u64 + splitmix64(&mut seed) % 9_000_000_000_000_000u64;
+    value.to_string()
+}
+
+/// Result of a homepage feedback action. `ok` means the local filter state is
+/// updated; `synced` says whether Bilibili accepted the write. A missing login
+/// or network error keeps the local hide and reports `synced=false`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct FeedFeedbackResult {
+    pub ok: bool,
+    pub synced: bool,
+    pub message: String,
+}
+
 impl Session {
     async fn feed_page(&self, params: &[(String, String)], force: bool) -> Result<FeedResp> {
         let signed = self.sign(params.to_vec(), force).await?;
@@ -1125,55 +1498,136 @@ impl Session {
 }
 
 impl Session {
-    /// Fetch [`feed_batch`] pages of recommendations starting at
-    /// `fresh_idx_start`. Advancing the start past the pages already shown
-    /// yields a fresh batch (the 换一换 path). `on_page` is called once per
-    /// fetched page with `(pages_done, pages_total)` so the caller can publish
-    /// the feed's refresh progress.
+    /// Fetch `wanted` (0 = a normal batch) cards for the homepage refresh /
+    /// initial path. The recommendation context is carried in `Session`, so
+    /// this and [`Session::homepage_feed_page`] share one `last_showlist`,
+    /// `last_clicklist`, row cursor and layout.
+    pub async fn homepage_feed_home(
+        &self,
+        reason: FeedReason,
+        wanted: usize,
+        viewport: &FeedViewport,
+        on_page: &(dyn Fn(u64, u64) + Send + Sync),
+    ) -> Result<Vec<FeedVideo>> {
+        let started = Instant::now();
+        let pages = if wanted > 0 {
+            MAX_FEED_PAGES
+        } else {
+            feed_pages()
+        };
+        let mut out: Vec<FeedVideo> = Vec::new();
+        for page in 0..pages {
+            let page_reason = if page == 0 {
+                reason
+            } else {
+                FeedReason::LoadMore
+            };
+            let (items, raw_count, _) = match self
+                .fetch_homepage_batch_page(page_reason, viewport)
+                .await
+            {
+                Ok(result) => result,
+                Err(error) if page == 0 => return Err(error),
+                Err(error) => {
+                    crate::debug_log(&format!("feed page={page} later page failed: {error:#}"));
+                    break;
+                }
+            };
+            if raw_count == 0 {
+                break;
+            }
+            out.extend(items);
+            on_page(page as u64 + 1, pages as u64);
+            if wanted > 0 && out.len() >= wanted {
+                break;
+            }
+        }
+        crate::debug_log(&format!(
+            "feed home reason={reason:?} wanted={wanted} total_ms={} items={}",
+            started.elapsed().as_millis(),
+            out.len()
+        ));
+        Ok(out)
+    }
+
+    /// Backwards-compatible batch fetch used by 养鱼 / agent tools. A fresh
+    /// session's first call is always the Web `Init` request.
     pub async fn homepage_feed_from(
         &self,
         fresh_idx_start: u64,
         on_page: &(dyn Fn(u64, u64) + Send + Sync),
     ) -> Result<Vec<FeedVideo>> {
-        self.homepage_feed_inner(fresh_idx_start, 0, on_page).await
+        let reason = if fresh_idx_start == 0 {
+            FeedReason::Refresh
+        } else {
+            FeedReason::LoadMore
+        };
+        self.homepage_feed_home(reason, 0, &FeedViewport::default(), on_page)
+            .await
     }
 
-    /// Fetch enough recommendation pages to cover `wanted` cards. The client
-    /// uses this to ask for exactly the rows it can show at its current width;
-    /// the whole pages may overshoot, and the caller can trim the tail.
+    /// Backwards-compatible count fetch used by 养鱼 / agent tools and the
+    /// startup preloader.
     pub async fn homepage_feed_count(
         &self,
         fresh_idx_start: u64,
         wanted: usize,
         on_page: &(dyn Fn(u64, u64) + Send + Sync),
     ) -> Result<Vec<FeedVideo>> {
-        self.homepage_feed_inner(fresh_idx_start, wanted, on_page)
+        let reason = if fresh_idx_start == 0 {
+            FeedReason::Refresh
+        } else {
+            FeedReason::LoadMore
+        };
+        self.homepage_feed_home(reason, wanted, &FeedViewport::default(), on_page)
             .await
     }
 
-    /// Exactly one recommendation page plus the cursor for the next one. The
-    /// desktop feed's sliding window needs a precise page boundary: requesting
-    /// a card count can over-fetch and trim, which loses the next page cursor.
-    pub async fn homepage_feed_page(&self, fresh_idx: u64) -> Result<HomeFeedPage> {
-        let fresh = fresh_idx.max(1);
+    /// Exactly one homepage recommendation page, continuing the session's
+    /// infinite-scroll cursor. Used by the desktop sliding-window feed.
+    pub async fn homepage_feed_page(&self, viewport: &FeedViewport) -> Result<HomeFeedPage> {
+        let (items, raw_count, next) = self
+            .fetch_homepage_batch_page(FeedReason::LoadMore, viewport)
+            .await?;
+        Ok(HomeFeedPage {
+            items,
+            next: next.max(1) as u64,
+            has_more: raw_count > 0,
+        })
+    }
+
+    async fn fetch_homepage_batch_page(
+        &self,
+        requested_reason: FeedReason,
+        viewport: &FeedViewport,
+    ) -> Result<(Vec<FeedVideo>, usize, i64)> {
+        let started = Instant::now();
         self.wbi_keys(false).await?;
-        let params = feed_params(fresh, fresh, 1, "");
+        let mut state = self.feed.lock().await;
+        state.apply_viewport(viewport);
+        let context = state.prepare_request(requested_reason);
+        let params = state.request_params(&context);
+        let showlist_chars = params
+            .iter()
+            .find(|(key, _)| key == "last_showlist")
+            .map(|(_, value)| value.len())
+            .unwrap_or(0);
         let mut resp = self.feed_page(&params, false).await?;
         if resp.code != 0 {
             resp = self.feed_page(&params, true).await?;
         }
         if resp.code != 0 {
-            bail!("获取首页推荐失败（code={}）", resp.code);
+            let message = resp.message.trim();
+            if message.is_empty() {
+                bail!("获取首页推荐失败（code={}）", resp.code);
+            }
+            bail!("获取首页推荐失败（code={}）：{message}", resp.code);
         }
-        let Some(data) = resp.data else {
-            return Ok(HomeFeedPage {
-                items: Vec::new(),
-                next: fresh + 1,
-                has_more: false,
-            });
-        };
+        let raw = resp.data.map(|data| data.item).unwrap_or_default();
+        let raw_count = raw.len();
+        state.record_response(&context, &raw);
         let mut items = Vec::new();
-        for item in data.item {
+        for item in raw {
             if item.goto != "av" {
                 continue;
             }
@@ -1181,10 +1635,15 @@ impl Session {
                 Some(owner) => (owner.name, owner.mid),
                 None => (String::new(), 0),
             };
+            let bvid = item.bvid;
+            let aid = item.id;
+            if state.is_suppressed(aid, &bvid, owner_mid) {
+                continue;
+            }
             items.push(FeedVideo {
-                bvid: item.bvid,
+                bvid,
                 cid: item.cid,
-                aid: item.id,
+                aid,
                 title: item.title,
                 pic: item.pic,
                 owner,
@@ -1192,110 +1651,132 @@ impl Session {
                 view: item.stat.map(|stat| stat.view).unwrap_or(0),
                 duration: item.duration,
                 pub_ts: item.pubdate,
+                track_id: item.track_id,
             });
         }
-        let has_more = !items.is_empty();
-        Ok(HomeFeedPage {
-            items,
-            next: fresh + 1,
-            has_more,
-        })
+        let next = state.fresh_idx + 1;
+        let saw_cards = state.seen_ids;
+        drop(state);
+        crate::debug_log(&format!(
+            "feed page reason={:?} fresh_idx={} fresh_idx_1h={} fetch_row={} brush={} req_ms={} raw={} out={} show_chars={} seen={}",
+            context.reason,
+            context.fresh_idx,
+            context.fresh_idx_1h,
+            context.fetch_row,
+            context.brush,
+            started.elapsed().as_millis(),
+            raw_count,
+            items.len(),
+            showlist_chars,
+            saw_cards
+        ));
+        Ok((items, raw_count, next))
     }
 
-    async fn homepage_feed_inner(
+    /// Record a homepage card click in the session's `last_clicklist`.
+    pub async fn homepage_feed_click(&self, aid: u64) {
+        let mut state = self.feed.lock().await;
+        state.mark_clicked(aid);
+    }
+
+    /// Submit or undo the official Web "不感兴趣" feedback:
+    /// `POST /x/web-interface/feedback/dislike` (or `/cancel`) with Cookie +
+    /// CSRF. `reason_id=1` hides this video, `reason_id=4` hides this UP主.
+    /// The local suppression is always updated immediately; the returned
+    /// `synced` flag tells the renderer whether the server write succeeded.
+    /// `action` is `add`, `cancel` (server + local) or `restore` (local only).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn homepage_feedback(
         &self,
-        fresh_idx_start: u64,
-        wanted: usize,
-        on_page: &(dyn Fn(u64, u64) + Send + Sync),
-    ) -> Result<Vec<FeedVideo>> {
-        let feed_started = Instant::now();
-        self.wbi_keys(false).await?;
-
-        // A requested card count needs more than the one default page; an
-        // empty request keeps the legacy BILI_FEED_PAGES behavior.
-        let pages = if wanted > 0 {
-            MAX_FEED_PAGES
-        } else {
-            feed_pages()
+        action: &str,
+        reason_id: u32,
+        aid: u64,
+        goto: &str,
+        owner_mid: i64,
+        track_id: &str,
+        bvid: &str,
+    ) -> Result<FeedFeedbackResult> {
+        let reason = match reason_id {
+            1 | 4 => reason_id as u8,
+            _ => bail!("无效的反馈原因"),
         };
-        let mut out: Vec<FeedVideo> = Vec::new();
-        let mut fresh_idx: u64 = fresh_idx_start.max(1);
-        let mut brush: u64 = fresh_idx_start.max(1);
-        let mut rows_so_far: u64 = 0;
-        let mut last_showlist = String::new();
-        let mut refreshed = false;
-
-        for page in 0..pages {
-            let page_started = Instant::now();
-            let params = feed_params(fresh_idx, brush, 1 + rows_so_far, &last_showlist);
-            let mut resp = self.feed_page(&params, false).await?;
-
-            if resp.code != 0 && !refreshed {
-                refreshed = true;
-                resp = self.feed_page(&params, true).await?;
+        let action = action.trim().to_ascii_lowercase();
+        let (local_add, remote_url, label) = match action.as_str() {
+            "add" => (true, Some(FEEDBACK_DISLIKE_URL), "feed dislike"),
+            "cancel" => (
+                false,
+                Some(FEEDBACK_DISLIKE_CANCEL_URL),
+                "feed dislike cancel",
+            ),
+            "restore" => (false, None, "feed feedback restore"),
+            _ => bail!("无效的反馈操作"),
+        };
+        let goto = {
+            let trimmed = goto.trim();
+            if trimmed.is_empty() {
+                "av"
+            } else {
+                trimmed
             }
-            crate::debug_log(&format!(
-                "feed page={page} req_ms={} code={}",
-                page_started.elapsed().as_millis(),
-                resp.code
-            ));
-
-            if resp.code != 0 {
-                if page == 0 {
-                    bail!("获取首页推荐失败（code={}）", resp.code);
-                }
-                break;
+        };
+        if goto.len() > 16 || !goto.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            bail!("无效的反馈目标类型");
+        }
+        if aid == 0 && goto == "av" {
+            bail!("缺少视频 aid");
+        }
+        {
+            let mut state = self.feed.lock().await;
+            state.apply_feedback_local(local_add, reason, aid, bvid, owner_mid);
+        }
+        let mut result = FeedFeedbackResult {
+            ok: true,
+            synced: false,
+            message: String::new(),
+        };
+        let Some(url) = remote_url else {
+            result.synced = true;
+            result.message = "已在本机恢复".to_string();
+            return Ok(result);
+        };
+        let csrf = match self.csrf_cookie() {
+            Ok(csrf) => csrf,
+            Err(_) => {
+                result.message = "未登录，无法同步到 B 站".to_string();
+                return Ok(result);
             }
-            let Some(data) = resp.data else { break };
-            let count = data.item.len();
-            if count == 0 {
-                break;
-            }
-
-            let mut ids: Vec<String> = Vec::with_capacity(count);
-            for item in data.item {
-                ids.push(format!("av_{}", item.id));
-                if item.goto != "av" {
-                    continue;
-                }
-                let (owner, owner_mid) = match item.owner {
-                    Some(owner) => (owner.name, owner.mid),
-                    None => (String::new(), 0),
+        };
+        let body = format!(
+            "app_id=100&platform=5&from_spmid=&spmid={}&goto={}&id={aid}&mid={owner_mid}&track_id={}&feedback_page=1&reason_id={reason}&csrf={}",
+            encode_component("333.1007.0.0"),
+            encode_component(goto),
+            encode_component(track_id),
+            encode_component(&csrf),
+        );
+        match self
+            .post_form_code(label, url, "https://www.bilibili.com/", body)
+            .await
+        {
+            Ok((0, _)) => {
+                result.synced = true;
+                result.message = if local_add {
+                    "已反馈".to_string()
+                } else {
+                    "已撤销反馈".to_string()
                 };
-                out.push(FeedVideo {
-                    bvid: item.bvid,
-                    cid: item.cid,
-                    aid: item.id,
-                    title: item.title,
-                    pic: item.pic,
-                    owner,
-                    owner_mid,
-                    view: item.stat.map(|s| s.view).unwrap_or(0),
-                    duration: item.duration,
-                    pub_ts: item.pubdate,
-                });
             }
-
-            last_showlist = ids.join("_");
-            rows_so_far += count as u64;
-            fresh_idx += 1;
-            brush += 1;
-            crate::debug_log(&format!(
-                "feed page={page} items={count} total_items={}",
-                out.len()
-            ));
-            on_page(page as u64 + 1, pages as u64);
-            if wanted > 0 && out.len() >= wanted {
-                break;
+            Ok((code, message)) => {
+                result.message = if message.trim().is_empty() {
+                    format!("B站反馈返回 code={code}")
+                } else {
+                    format!("B站反馈返回 code={code}：{message}")
+                };
+            }
+            Err(error) => {
+                result.message = format!("B站反馈请求失败：{error}");
             }
         }
-
-        crate::debug_log(&format!(
-            "feed fetch pages={pages} wanted={wanted} total_ms={} items={}",
-            feed_started.elapsed().as_millis(),
-            out.len()
-        ));
-        Ok(out)
+        Ok(result)
     }
 
     // -- Discovery: 分区 / 排行 / 热搜 / 搜索建议 -------------------------
@@ -1491,29 +1972,6 @@ fn comment_thumb_url(url: &str) -> String {
         out.push_str(query);
     }
     out
-}
-
-fn feed_params(
-    fresh_idx: u64,
-    brush: u64,
-    fetch_row: u64,
-    last_showlist: &str,
-) -> Vec<(String, String)> {
-    let mut params: Vec<(String, String)> = vec![
-        ("web_location".into(), "1430650".into()),
-        ("fresh_type".into(), "4".into()),
-        ("ps".into(), "30".into()),
-        ("fresh_idx".into(), fresh_idx.to_string()),
-        ("fresh_idx_1h".into(), fresh_idx.to_string()),
-        ("brush".into(), brush.to_string()),
-        ("fetch_row".into(), fetch_row.to_string()),
-        ("feed_version".into(), "V8".into()),
-        ("homepage_ver".into(), "1".into()),
-    ];
-    if !last_showlist.is_empty() {
-        params.push(("last_showlist".into(), last_showlist.to_string()));
-    }
-    params
 }
 
 /// `fnval` is a bitmask of the DASH features the client understands. Asking for
@@ -3184,6 +3642,8 @@ pub struct FeedVideo {
     /// Publish time as a Unix timestamp in seconds; `0` when the payload has
     /// none. The feed, favourites, related and UP主 arc paths all fill it.
     pub pub_ts: i64,
+    /// Homepage recommendation attribution token, passed back on feedback.
+    pub track_id: String,
 }
 
 /// One exact recommendation page: the desktop sliding window appends this
@@ -3269,6 +3729,8 @@ struct FeedResp {
     #[serde(default)]
     code: i64,
     #[serde(default)]
+    message: String,
+    #[serde(default)]
     data: Option<FeedData>,
 }
 
@@ -3297,6 +3759,9 @@ struct FeedItem {
     /// Publish stamp (Unix seconds) the feed item carries; `0` when absent.
     #[serde(default)]
     pubdate: i64,
+    /// Recommendation attribution token used by the Web feedback endpoint.
+    #[serde(default)]
+    track_id: String,
     #[serde(default)]
     owner: Option<FeedOwner>,
     #[serde(default)]
@@ -5007,6 +5472,7 @@ pub(crate) fn related_from(data: Vec<Option<RelatedItem>>) -> Vec<FeedVideo> {
                 view: item.stat.map(|stat| stat.view).unwrap_or(0),
                 duration: item.duration,
                 pub_ts: item.pubdate,
+                track_id: String::new(),
             }
         })
         .collect()
@@ -5325,5 +5791,209 @@ mod season_tests {
             .map(|section| section.episodes.len())
             .sum();
         assert_eq!(total, SEASON_MAX_EPISODES);
+    }
+}
+
+#[cfg(test)]
+mod feed_protocol_tests {
+    use super::*;
+
+    fn item(id: u64, goto: &str) -> FeedItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "bvid": format!("BV{id:010}"),
+            "cid": id + 1000,
+            "goto": goto,
+            "title": format!("video {id}"),
+            "owner": { "mid": 700 + id as i64, "name": "UP" },
+            "stat": { "view": 10 },
+            "track_id": format!("all_{id}.router"),
+        }))
+        .expect("fixture item parses")
+    }
+
+    fn fresh_state() -> FeedSessionState {
+        let mut state = FeedSessionState::new();
+        state.uniq_id = "1234567890123456".to_string();
+        state
+    }
+
+    fn param<'a>(params: &'a [(String, String)], key: &str) -> &'a str {
+        params
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    }
+
+    fn assert_cursor(
+        context: &FeedRequestContext,
+        reason: FeedReason,
+        fresh_idx: i64,
+        fresh_idx_1h: i64,
+        brush: i64,
+        fetch_row: i64,
+    ) {
+        assert_eq!(context.reason, reason);
+        assert_eq!(context.fresh_idx, fresh_idx);
+        assert_eq!(context.fresh_idx_1h, fresh_idx_1h);
+        assert_eq!(context.brush, brush);
+        assert_eq!(context.fetch_row, fetch_row);
+    }
+
+    #[test]
+    fn first_request_matches_web_closed_loop_and_parses_track_id() {
+        let mut state = fresh_state();
+        state.apply_viewport(&FeedViewport::new(5, "1440-900"));
+        // A refresh requested on a brand-new account session is still `Init`.
+        let context = state.prepare_request(FeedReason::Refresh);
+        assert_cursor(&context, FeedReason::Init, 0, 0, 0, 1);
+        let params = state.request_params(&context);
+        assert_eq!(param(&params, "web_location"), "1430650");
+        assert_eq!(param(&params, "fresh_type"), "0");
+        assert_eq!(param(&params, "feed_version"), "V8");
+        assert_eq!(param(&params, "homepage_ver"), "1");
+        assert_eq!(param(&params, "ps"), "30");
+        assert_eq!(param(&params, "fresh_idx"), "0");
+        assert_eq!(param(&params, "fresh_idx_1h"), "0");
+        assert_eq!(param(&params, "fetch_row"), "1");
+        assert_eq!(param(&params, "brush"), "0");
+        assert_eq!(param(&params, "y_num"), "5");
+        assert_eq!(param(&params, "last_y_num"), "5");
+        assert_eq!(param(&params, "screen"), "1440-900");
+        assert_eq!(param(&params, "uniq_id"), "1234567890123456");
+        assert_eq!(param(&params, "last_showlist"), "");
+        assert_eq!(param(&params, "last_clicklist"), "");
+
+        let raw = vec![item(1, "av"), item(2, "av"), item(3, "live")];
+        state.record_response(&context, &raw);
+        assert_eq!(state.last_showlist(), "av_n_1,av_n_2,live_n_3");
+        assert_eq!(state.next_fetch_row, 2, "ceil(3 items / 5 columns) + 1");
+
+        let parsed: FeedItem = serde_json::from_str(
+            r#"{"id":9,"goto":"av","track_id":"all_49.router-pegasus-1.2"}"#,
+        )
+        .expect("track_id fixture parses");
+        assert_eq!(parsed.track_id, "all_49.router-pegasus-1.2");
+    }
+
+    #[test]
+    fn load_more_and_refresh_keep_showlist_and_advance_cursors() {
+        let mut state = fresh_state();
+        state.apply_viewport(&FeedViewport::new(4, "1280-800"));
+        let init = state.prepare_request(FeedReason::Init);
+        state.record_response(
+            &init,
+            &[
+                item(10, "av"),
+                item(11, "av"),
+                item(12, "av"),
+                item(13, "av"),
+            ],
+        );
+        assert_eq!(state.next_fetch_row, 2);
+        state.mark_clicked(10);
+        state.mark_clicked(11);
+
+        let more = state.prepare_request(FeedReason::LoadMore);
+        assert_cursor(&more, FeedReason::LoadMore, 1, 1, 1, 2);
+        let more_params = state.request_params(&more);
+        assert_eq!(param(&more_params, "fresh_type"), "4");
+        assert_eq!(
+            param(&more_params, "last_showlist"),
+            "av_n_10,av_n_11,av_n_12,av_n_13"
+        );
+        assert_eq!(param(&more_params, "last_clicklist"), "av_10,av_11");
+        state.record_response(&more, &[item(20, "av"), item(21, "av")]);
+        assert_eq!(state.next_fetch_row, 3);
+
+        let refresh = state.prepare_request(FeedReason::Refresh);
+        assert_cursor(&refresh, FeedReason::Refresh, 2, 2, 0, 1);
+        let refresh_params = state.request_params(&refresh);
+        assert_eq!(param(&refresh_params, "fresh_type"), "5");
+        assert_eq!(
+            param(&refresh_params, "last_showlist"),
+            "av_n_10,av_n_11,av_n_12,av_n_13;av_n_20,av_n_21"
+        );
+        assert_eq!(param(&refresh_params, "last_clicklist"), "av_10,av_11");
+    }
+
+    #[test]
+    fn repeated_init_becomes_refresh_after_session_started() {
+        let mut state = fresh_state();
+        let first = state.prepare_request(FeedReason::Init);
+        assert_cursor(&first, FeedReason::Init, 0, 0, 0, 1);
+        state.record_response(&first, &[item(1, "av")]);
+        let second = state.prepare_request(FeedReason::Init);
+        assert_cursor(&second, FeedReason::Refresh, 1, 1, 0, 1);
+    }
+
+    #[test]
+    fn fresh_idx_1h_resets_after_an_hour_gap() {
+        let mut state = fresh_state();
+        let init = state.prepare_request(FeedReason::Init);
+        state.record_response(&init, &[item(1, "av")]);
+        let more = state.prepare_request(FeedReason::LoadMore);
+        assert_eq!(more.fresh_idx_1h, 1);
+        state.last_request_at = Some(Instant::now() - Duration::from_secs(3601));
+        let refresh = state.prepare_request(FeedReason::Refresh);
+        assert_eq!(refresh.fresh_idx, 2);
+        assert_eq!(refresh.fresh_idx_1h, 1, "hour bucket restarts at one");
+    }
+
+    #[test]
+    fn negative_feedback_hides_items_and_recovers_per_reason() {
+        let mut state = fresh_state();
+        state.apply_feedback_local(true, 1, 101, "BV101", 700);
+        assert!(state.is_suppressed(101, "BV101", 700));
+        assert!(!state.is_suppressed(102, "BV102", 700));
+        state.apply_feedback_local(false, 1, 101, "BV101", 700);
+        assert!(!state.is_suppressed(101, "BV101", 700));
+
+        state.apply_feedback_local(true, 4, 201, "BV201", 88);
+        assert!(state.is_suppressed(999, "BV999", 88));
+        state.apply_feedback_local(true, 1, 88, "BV88", 0);
+        state.apply_feedback_local(false, 4, 201, "BV201", 88);
+        assert!(!state.is_suppressed(999, "BV999", 88));
+        assert!(state.is_suppressed(88, "BV88", 0));
+
+        for aid in 1..=60 {
+            state.mark_clicked(aid);
+        }
+        assert_eq!(state.clicked.len(), 50);
+        assert_eq!(state.last_clicklist().split(',').next(), Some("av_11"));
+        assert_eq!(state.last_clicklist().split(',').last(), Some("av_60"));
+    }
+
+    #[test]
+    fn showlist_is_bounded_to_recent_cards() {
+        let mut state = fresh_state();
+        state.apply_viewport(&FeedViewport::new(30, "1920-1080"));
+        let init = state.prepare_request(FeedReason::Init);
+        let first: Vec<FeedItem> = (1..=30).map(|id| item(id, "av")).collect();
+        state.record_response(&init, &first);
+        for page in 1..=10u64 {
+            let context = state.prepare_request(FeedReason::LoadMore);
+            let items: Vec<FeedItem> = (page * 30 + 1..=page * 30 + 30)
+                .map(|id| item(id, "av"))
+                .collect();
+            state.record_response(&context, &items);
+        }
+        assert_eq!(state.seen_ids, FEED_SHOWLIST_LIMIT);
+        assert!(state.batches.len() <= 9);
+        assert!(!state.last_showlist().contains("av_n_1,"));
+        let last = 10 * 30 + 30;
+        assert!(state
+            .last_showlist()
+            .contains(&format!("av_n_{last}")));
+    }
+
+    #[test]
+    fn reason_parser_accepts_ui_labels() {
+        assert_eq!(FeedReason::parse("init"), FeedReason::Init);
+        assert_eq!(FeedReason::parse("refresh"), FeedReason::Refresh);
+        assert_eq!(FeedReason::parse("change"), FeedReason::Change);
+        assert_eq!(FeedReason::parse("more"), FeedReason::LoadMore);
+        assert_eq!(FeedReason::parse(""), FeedReason::LoadMore);
     }
 }

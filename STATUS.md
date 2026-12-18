@@ -1,6 +1,6 @@
 ﻿# 哔哔姬（BiBiAgent）实现状态
 
-更新：2026-12-17
+更新：2026-12-18
 
 > 项目已更名为 **哔哔姬**（英文名 **BiBiAgent**）；旧版本 release 产物和旧 GitHub Releases 已全部删除，当前版本重新以 **0.1** 发布。
 > GitHub 仓库：`AntarcticBearHKL/BiBiAgent-Desktop`（Release `v0.1`）；本地仓库：`D:\Dev\BiBiAgent`。
@@ -37,6 +37,14 @@
 - 所有滚动区域隐藏滚动条（`scrollbar-width:none` + `::-webkit-scrollbar{display:none}`），滚轮、触控板和键盘滚动不受影响。
 - 主窗口 24px 外沿圆角 + 22px 透明留边：留边内是 1px 发丝边和 yah 同款三层外阴影，最大化 / 全屏时去掉留边、边框和阴影回到直角满窗；深色主题改用低亮冷色发丝边和 3% 内高光，不再出现白色内圈，外阴影也换成纯黑；登录页 `.login-gate` 与 `.app` 共用同一条窗口边缘规则，启动窗口的登录 / 加载页同样四角 24px 圆角，`.login-gate.maximized` 在最大化时归零留边、边框、圆角与阴影；原生播放器窗口 16px GDI region 圆角（DWM 圆角与默认边框关闭），另建一层 26px 可点击穿透的 layered 阴影窗口跟随移动 / 缩放，最大化 / 全屏 / 关闭时隐藏，因此播放器不再和后面的窗口糊在一起。
 - 托盘：显示主窗口 / 检查更新 / 退出；关闭到托盘；开机自启；更新在后台下载安装包，横幅显示百分比，完成后变「重启安装」：点击退出 → 静默 NSIS 安装 → 自动重启。
+
+### 首页推荐算法（Web 协议闭环，2026-12-18）
+
+- 桌面版首页推荐不再只按页码翻页：Rust 引擎按账号 `Session` 维护官方 Web 首页推荐上下文——`fresh_type`（0 初始 / 3 换一换 / 4 加载更多 / 5 刷新）、跨刷新/跨页累计的 `fresh_idx`、按小时重置的 `fresh_idx_1h`、`fetch_row`、分开计数的 `brush`（下拉与刷新各一套）、会话级 `uniq_id`，以及渲染器上报的视口/列数 `screen` / `y_num` / `last_y_num`。
+- 每次响应的推荐卡按批次记录为 `av_n_<aid>`，后续请求带回分号分组的 `last_showlist`（保留最近 240 张）；卡片点击通过 `feed.click` 写入 `last_clicklist`（最近 50 个）。刷新、预取批次与无限滚动共用同一会话状态，不再每次用空 `last_showlist` 重新开始；登录/退出或切换账号时随 `Session` 自动隔离。
+- 首页卡片右上角新增「不感兴趣」菜单：「内容不感兴趣」（`reason_id=1`）与「不想看此 UP 主」（`reason_id=4`）。调用官方 Web `POST /x/web-interface/feedback/dislike`（Cookie + CSRF + `track_id`/`mid`/`aid`），撤销调用 `/cancel`；提交/撤销返回 `synced`，服务端失败或未登录时仍先在本机隐藏。已反馈卡片原位显示磨砂遮罩与「撤销」，同一 UP 主的当前卡片一起遮罩，后续页由引擎本地过滤；未登录只在本次会话本机隐藏。
+- 前端渲染器把实际列数和窗口尺寸随 `feed.home`/`feed.page` 发送；刷新整批时保留本地已展示 `seen` 记录（按 bvid 去重），缓存批次若全是重复/已过滤内容则自动跳过；加载更多继续对重复项与本地负反馈过滤，原有「过滤看过的」和发布时间筛选保持不变。
+- 验证：`npm run typecheck`；`cargo test --release -p bibiagent-core` 333 通过、3 个依赖外部条件的 live 测试忽略；真实游客接口连续 7 次请求（初始 / 3 次加载更多 / 刷新 / 加载更多 / 换一换）共 202 张可见视频 0 重复、`track_id` 全部返回；对照 2026-12 官方 laputa-home 脚本核对了 `last_showlist`/`last_clicklist`/反馈/撤销字段；隔离 profile 的 Electron 实测（游客本地负反馈遮罩与撤销、刷新后 0 重复、继续滚动新挂载 168 张 0 重复）及打包版启动/首页加载通过；真实登录会话的反馈与撤销接口各验证一次返回 `code=0`（测试对象随后已撤销）。
 
 ### 页面
 

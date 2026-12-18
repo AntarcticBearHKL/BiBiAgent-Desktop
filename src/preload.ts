@@ -2,7 +2,7 @@ import { call, callRaw, cardCover, cover } from './api';
 import { feedAllows, feedFilterActive } from './feedFilter';
 import { clearPageCache, putPageCache } from './pageCache';
 import { resetFreshFeedCache, warmFreshFeeds } from './feedCache';
-import { feedBatchCount, STARTUP_FEED_COUNT } from './feedLayout';
+import { feedBatchCount, feedViewportParams, STARTUP_FEED_COUNT } from './feedLayout';
 import type { Account, FeedVideo, Settings } from './types';
 
 export interface BootstrapData {
@@ -78,7 +78,11 @@ export async function refreshFeedAfterLogin(
   // preload must not be served here.
   resetFreshFeedCache();
   report({ value: 0.06, step: '正在加载登录后的首页推荐…' });
-  const feed = await callRaw<FeedVideo[]>('feed.home', { fresh: 0, count: STARTUP_FEED_COUNT });
+  const feed = await callRaw<FeedVideo[]>('feed.home', {
+    reason: 'init',
+    count: STARTUP_FEED_COUNT,
+    ...feedViewportParams(),
+  });
   if (feed[0]?.pic) {
     localStorage.setItem('bibiagent:vinyl-cover', feed[0].pic);
   }
@@ -470,8 +474,9 @@ export async function preloadAll(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       feed = await callRaw<FeedVideo[]>('feed.home', {
-        fresh: 0,
+        reason: 'init',
         count: STARTUP_FEED_COUNT,
+        ...feedViewportParams(),
       });
       if (feed.length) break;
     } catch (error: any) {

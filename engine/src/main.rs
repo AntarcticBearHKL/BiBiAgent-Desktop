@@ -1190,19 +1190,16 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         // ---- feed / search -------------------------------------------------
         "feed.home" => {
             let session = app.session().await?;
-            let fresh = unum(&params, "fresh");
             let count = num(&params, "count").clamp(0, 240) as usize;
-            let mut items = if count > 0 {
-                session
-                    .homepage_feed_count(fresh, count, &|_, _| {})
-                    .await
-                    .map_err(e)?
-            } else {
-                session
-                    .homepage_feed_from(fresh, &|_, _| {})
-                    .await
-                    .map_err(e)?
-            };
+            let reason = bili::FeedReason::parse(&text(&params, "reason"));
+            let viewport = bili::FeedViewport::new(
+                unum(&params, "columns") as usize,
+                &text(&params, "screen"),
+            );
+            let mut items = session
+                .homepage_feed_home(reason, count, &viewport, &|_, _| {})
+                .await
+                .map_err(e)?;
             if count > 0 && items.len() > count {
                 items.truncate(count);
             }
@@ -1210,10 +1207,32 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         }
         "feed.page" => {
             let session = app.session().await?;
-            rv(session
-                .homepage_feed_page(unum(&params, "fresh").max(1))
+            let viewport = bili::FeedViewport::new(
+                unum(&params, "columns") as usize,
+                &text(&params, "screen"),
+            );
+            rv(session.homepage_feed_page(&viewport).await.map_err(e)?)
+        }
+        "feed.click" => {
+            let session = app.session().await?;
+            session.homepage_feed_click(unum(&params, "aid")).await;
+            Ok(json!(null))
+        }
+        "feed.feedback" => {
+            let session = app.session().await?;
+            let result = session
+                .homepage_feedback(
+                    &text(&params, "action"),
+                    num(&params, "reason_id").clamp(0, u8::MAX as i64) as u32,
+                    unum(&params, "aid"),
+                    &text(&params, "goto"),
+                    num(&params, "mid"),
+                    &text(&params, "track_id"),
+                    &text(&params, "bvid"),
+                )
                 .await
-                .map_err(e)?)
+                .map_err(e)?;
+            rv(result)
         }
         "search.suggest" => {
             let session = app.session().await?;

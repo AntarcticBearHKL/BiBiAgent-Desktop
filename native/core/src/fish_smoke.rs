@@ -34,6 +34,7 @@ fn feed_item(bvid: &str) -> FeedItem {
         view: 2,
         duration: 3,
         pub_ts: 4,
+        track_id: String::new(),
     }
 }
 

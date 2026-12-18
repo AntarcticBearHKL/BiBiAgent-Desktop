@@ -285,16 +285,19 @@ if (typeof window !== 'undefined') {
   window.addEventListener('scroll', () => { lastScrollAt = performance.now(); }, { capture: true, passive: true });
 }
 
-function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction, navigate }: {
+function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction, renderOverlay, navigate }: {
   item: any;
   index: number;
   onPlay: (item: any, newWindow?: boolean) => void;
   onQueue: (item: any) => void;
   getProgress?: (item: any) => number | undefined;
   renderAction?: (item: any) => React.ReactNode;
+  renderOverlay?: (item: any) => React.ReactNode;
   navigate: (to: string) => void;
 }) {
   const [tip, setTip] = useState<CardTipState | null>(null);
+  const overlay = renderOverlay ? renderOverlay(item) : null;
+  const blocked = overlay != null;
   const closeTip = useCallback(() => setTip(null), []);
   const showTip = (kind: CardTipKind) => (event: React.MouseEvent<HTMLElement>) => {
     setTip({ kind, anchor: event.currentTarget.getBoundingClientRect() });
@@ -326,6 +329,7 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
   }, []);
 
   const beginPreview = useCallback(() => {
+    if (blocked) return;
     const bvid = String(item?.bvid || '').trim();
     const cid = Number(item?.cid || 0);
     if (!bvid) return;
@@ -359,9 +363,12 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
         // The cover remains; a missing preview is not an error.
       }
     }, 280);
-  }, [item?.bvid, item?.cid]);
+  }, [blocked, item?.bvid, item?.cid]);
 
   useEffect(() => () => stopPreview(), [stopPreview]);
+  useEffect(() => {
+    if (blocked) stopPreview();
+  }, [blocked, stopPreview]);
 
   useEffect(() => {
     if (!preview) return;
@@ -438,18 +445,20 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
       tabIndex={0}
       onMouseEnter={beginPreview}
       onFocus={(event) => {
-        if (event.target !== event.currentTarget) return;
+        if (blocked || event.target !== event.currentTarget) return;
         const bvid = String(item?.bvid || '').trim();
         if (bvid) prepareVideo(bvid, Number(item?.cid || 0));
       }}
       onMouseLeave={() => { setPressed(false); stopPreview(); }}
       onPointerDown={(event) => {
+        if (blocked) return;
         if (event.button === 0) setPressed(true);
         stopPreview();
       }}
       onPointerUp={() => setPressed(false)}
       onPointerCancel={() => setPressed(false)}
       onClick={(event) => {
+        if (blocked) return;
         setPressed(false);
         setTip(null);
         stopPreview();
@@ -461,12 +470,13 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
         // Right-click only queues the card (and mirrors it to 稍后再看); it
         // must not open or replace a player window.
         event.preventDefault();
+        if (blocked) return;
         setTip(null);
         stopPreview();
         scheduleCardRightClick(() => onQueue(item));
       }}
       onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
+        if (blocked || event.target !== event.currentTarget) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           onPlay(item);
@@ -544,15 +554,30 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
         </div>
       </div>
       {tip ? <CardTooltip tip={tip} item={item} onClose={closeTip} /> : null}
+      {blocked ? (
+        <div
+          className="card-overlay"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          {overlay}
+        </div>
+      ) : null}
     </div>
   );
 }
 
-export function VideoGrid({ items, onPlay, getProgress, renderAction }: {
+export function VideoGrid({ items, onPlay, getProgress, renderAction, renderOverlay }: {
   items: Array<FeedVideo | VideoCard | Record<string, any>>;
   onPlay: (item: any, newWindow?: boolean) => void;
   getProgress?: (item: any) => number | undefined;
   renderAction?: (item: any) => React.ReactNode;
+  renderOverlay?: (item: any) => React.ReactNode;
 }) {
   const { navigate, enqueue } = useApp();
   if (!items.length) return <Empty title="这里还没有内容" hint="试试刷新或换个关键词" />;
@@ -567,6 +592,7 @@ export function VideoGrid({ items, onPlay, getProgress, renderAction }: {
           onQueue={enqueue}
           getProgress={getProgress}
           renderAction={renderAction}
+          renderOverlay={renderOverlay}
           navigate={navigate}
         />
       ))}

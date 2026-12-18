@@ -1989,6 +1989,7 @@ impl Session {
                 } else {
                     item.created
                 },
+                track_id: String::new(),
             })
             .collect();
         let has_more = total > 0 && i64::from(page) * ps < total;
@@ -6195,6 +6196,7 @@ fn fav_page_from(data: Option<FavListData>) -> (Vec<FeedVideo>, bool) {
                 view: 0,
                 duration: 0,
                 pub_ts: 0,
+                track_id: String::new(),
             },
             Some(media) if media.bvid.trim().is_empty() => FeedVideo {
                 bvid: String::new(),
@@ -6207,6 +6209,7 @@ fn fav_page_from(data: Option<FavListData>) -> (Vec<FeedVideo>, bool) {
                 view: 0,
                 duration: 0,
                 pub_ts: 0,
+                track_id: String::new(),
             },
             Some(media) => {
                 let owner_mid = media.upper.as_ref().map(|upper| upper.mid).unwrap_or(0);
@@ -6221,6 +6224,7 @@ fn fav_page_from(data: Option<FavListData>) -> (Vec<FeedVideo>, bool) {
                     view: media.cnt_info.map(|info| info.play).unwrap_or(0),
                     duration: media.duration,
                     pub_ts: media.pubtime,
+                    track_id: String::new(),
                 }
             }
         })
@@ -6265,6 +6269,7 @@ fn fav_fill_missing(items: Vec<FeedVideo>, ids: &[i64]) -> Vec<FeedVideo> {
                 view: 0,
                 duration: 0,
                 pub_ts: 0,
+                track_id: String::new(),
             })
         })
         .collect()

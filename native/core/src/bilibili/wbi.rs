@@ -333,6 +333,10 @@ pub struct Session {
     /// the exact same playurl/view response instead of paying the network
     /// round-trip again.
     pub(super) sources: SourceCaches,
+    /// Per-account Web homepage recommendation context. Serialising requests
+    /// through this state keeps `fresh_idx`/`fetch_row`/`last_showlist`/
+    /// `last_clicklist` consistent across preload, refresh and infinite scroll.
+    pub(super) feed: tokio::sync::Mutex<super::feed::FeedSessionState>,
 }
 
 #[derive(Default)]
@@ -400,6 +404,7 @@ impl Session {
             fingerprint_gate: tokio::sync::Mutex::new(()),
             history_gate: tokio::sync::Mutex::new(()),
             sources: SourceCaches::default(),
+            feed: tokio::sync::Mutex::new(super::feed::FeedSessionState::new()),
         };
         // Risk-control cookies are warmed by the caller in the background; the
         // session itself must be ready for nav/feed without a 1.5s detour.
@@ -431,6 +436,7 @@ impl Session {
             fingerprint_gate: tokio::sync::Mutex::new(()),
             history_gate: tokio::sync::Mutex::new(()),
             sources: SourceCaches::default(),
+            feed: tokio::sync::Mutex::new(super::feed::FeedSessionState::new()),
         };
         // See `new`: fingerprinting is a background warm-up, not a gate.
         Ok(session)

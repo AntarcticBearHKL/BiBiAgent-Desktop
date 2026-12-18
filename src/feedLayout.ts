@@ -30,3 +30,19 @@ export function feedColumns(viewport = typeof window === 'undefined' ? 1280 : wi
 export function feedBatchCount(viewport?: number): number {
   return FEED_ROWS * feedColumns(viewport);
 }
+
+/// Layout context sent with every Web homepage recommendation request. The
+/// engine mirrors the official page's `y_num` / `last_y_num` / `screen`
+/// parameters so server-side dedupe and layout-aware ranking see the same grid
+/// the user is looking at.
+export function feedViewportParams(
+  viewport = typeof window === 'undefined' ? 1280 : window.innerWidth,
+  height = typeof window === 'undefined' ? 800 : window.innerHeight,
+  columns?: number,
+): { columns: number; screen: string } {
+  const actual = Number(columns) > 0 ? Math.round(Number(columns)) : feedColumns(viewport);
+  return {
+    columns: Math.max(1, Math.min(MAX_FEED_COLUMNS, actual)),
+    screen: `${Math.max(1, Math.round(viewport))}-${Math.max(1, Math.round(height))}`,
+  };
+}

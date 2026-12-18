@@ -105,6 +105,8 @@ export interface FeedVideo {
   view: number;
   duration: number;
   pub_ts: number;
+  /// Homepage recommendation attribution token used when submitting feedback.
+  track_id?: string;
   /// Group id of the loaded home-feed block this card came from.
   feed_group_id?: number;
 }

@@ -7200,3 +7200,176 @@ button.dy-stat:hover { color: var(--text); }
     padding: 10px 20px 28px;
   }
 }
+
+/* --------------------------------------- home feed feedback & closed loop */
+/* The recommendation menu lives in the cover's top-right corner, mirroring
+   Bilibili Web's 不感兴趣 control; the popover is portal-rendered because the
+   card clips its own overflow. */
+.feed-card-more {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: color-mix(in srgb, var(--card-solid) 88%, transparent);
+  color: var(--text-dim);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-2px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  transition:
+    opacity 0.16s var(--ease),
+    transform 0.16s var(--ease),
+    background 0.16s var(--ease),
+    color 0.16s var(--ease),
+    border-color 0.16s var(--ease);
+}
+.home-feed .video-card:hover .feed-card-more,
+.home-feed .video-card:focus-within .feed-card-more,
+.feed-card-more.open,
+.feed-card-more:focus-visible {
+  opacity: 1;
+  transform: none;
+}
+.feed-card-more:hover,
+.feed-card-more.open {
+  color: var(--text);
+  background: var(--card-solid);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+@media (hover: none) {
+  .home-feed .video-card .feed-card-more {
+    opacity: 1;
+    transform: none;
+  }
+}
+.feed-card-menu {
+  position: fixed;
+  z-index: 120;
+  width: 232px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--card-solid, var(--card));
+  color: var(--text);
+  font-family: var(--font-ui, inherit);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.22),
+    0 2px 8px rgba(0, 0, 0, 0.08);
+  animation: rd-card-tip 0.14s var(--ease) both;
+}
+.feed-card-menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
+}
+.feed-card-menu-item:hover:not(:disabled),
+.feed-card-menu-item:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+.feed-card-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.feed-card-menu-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.feed-card-menu-hint {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.card-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: inherit;
+  overflow: hidden;
+  cursor: default;
+}
+.home-feedback-mask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px 16px 16px;
+  text-align: center;
+  color: var(--text);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--card-solid) 72%, transparent),
+    color-mix(in srgb, var(--card-solid) 90%, transparent)
+  );
+  backdrop-filter: blur(10px) saturate(0.86);
+  -webkit-backdrop-filter: blur(10px) saturate(0.86);
+}
+.home-feedback-mask-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.home-feedback-mask-hint {
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.home-feedback-undo {
+  margin-top: 2px;
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--card-solid, var(--card));
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 0.14s var(--ease),
+    color 0.14s var(--ease),
+    background 0.14s var(--ease);
+}
+.home-feedback-undo:hover,
+.home-feedback-undo:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  outline: none;
+}
+.video-card:has(.card-overlay):hover {
+  translate: none;
+}
+.video-card:has(.card-overlay) .cover img {
+  transform: none;
+}
+.video-card:has(.card-overlay) .video-progress {
+  opacity: 0.25;
+}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { call } from '../api';
 import { useApp } from '../context';
 import type { FeedVideo } from '../types';
@@ -6,7 +7,7 @@ import { ErrorBox, SkeletonGrid, VideoGrid, prewarmFeedPreviews } from '../compo
 import { prefetchVideo, resetVideoPrefetch } from '../player';
 import { preloadedFeedFiltered, takePreloadedFeed } from '../preload';
 import { fetchFreshFeed, takeFreshFeed, warmFreshFeeds } from '../feedCache';
-import { FEED_ROWS, feedBatchCount } from '../feedLayout';
+import { FEED_ROWS, feedBatchCount, feedColumns, feedViewportParams } from '../feedLayout';
 import { feedAllows, feedFilterActive } from '../feedFilter';
 import { markFeedCardOpened, recordFeedGroup } from '../feedStats';
 
@@ -50,21 +51,161 @@ let lastFeedTimeFilter = 'off';
 
 type FeedBlock = { id: number; items: FeedVideo[] };
 type FeedPage = { items: FeedVideo[]; next: number; has_more: boolean };
+type FeedbackReason = 1 | 4;
+type FeedbackMark = {
+  bvid: string;
+  aid: number;
+  goto: string;
+  mid: number;
+  owner: string;
+  trackId: string;
+  reasonId: FeedbackReason;
+  synced: boolean;
+};
+type FeedbackRpcResult = { ok: boolean; synced: boolean; message: string };
 
 function feedKey(item: FeedVideo): string {
   return `${item.bvid}:${Number(item.cid || 0)}`;
 }
 
+function seenKey(item: FeedVideo): string {
+  const bvid = String(item?.bvid || '').trim();
+  if (bvid) return bvid;
+  const aid = Number(item?.aid || 0);
+  return aid > 0 ? `av:${aid}` : '';
+}
+
 function dedupe(items: FeedVideo[], seen: Set<string>): FeedVideo[] {
   const out: FeedVideo[] = [];
   for (const item of items) {
-    if (!item?.bvid) continue;
-    const key = feedKey(item);
+    const key = seenKey(item);
+    if (!key) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(item);
   }
+  while (seen.size > 2400) {
+    const oldest = seen.values().next().value;
+    if (oldest === undefined) break;
+    seen.delete(oldest);
+  }
   return out;
+}
+
+function FeedCardMenu({ item, onFeedback }: {
+  item: FeedVideo;
+  onFeedback: (item: FeedVideo, reasonId: FeedbackReason) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const openMenu = () => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      setAnchor({
+        top: Math.min(window.innerHeight - 112, rect.bottom + 6),
+        right: Math.max(8, window.innerWidth - rect.right),
+      });
+    }
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && (menuRef.current?.contains(target) || triggerRef.current?.contains(target))) return;
+      setOpen(false);
+    };
+    const closeMenu = () => setOpen(false);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOutside, true);
+    window.addEventListener('scroll', closeMenu, true);
+    window.addEventListener('resize', closeMenu);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside, true);
+      window.removeEventListener('scroll', closeMenu, true);
+      window.removeEventListener('resize', closeMenu);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const choose = (event: React.MouseEvent, reasonId: FeedbackReason) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setOpen(false);
+    onFeedback(item, reasonId);
+  };
+
+  const ownerMid = Number(item.owner_mid || 0);
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`feed-card-more${open ? ' open' : ''}`}
+        aria-label="不感兴趣"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="不感兴趣"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (open) setOpen(false);
+          else openMenu();
+        }}
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <circle cx="5" cy="12" r="1.9" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.9" fill="currentColor" />
+          <circle cx="19" cy="12" r="1.9" fill="currentColor" />
+        </svg>
+      </button>
+      {open && anchor ? createPortal(
+        <div
+          ref={menuRef}
+          className="feed-card-menu"
+          role="menu"
+          style={{ top: anchor.top, right: anchor.right }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="feed-card-menu-item"
+            onClick={(event) => choose(event, 1)}
+          >
+            <span className="feed-card-menu-label">内容不感兴趣</span>
+            <span className="feed-card-menu-hint">减少类似推荐</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="feed-card-menu-item"
+            disabled={!ownerMid}
+            onClick={(event) => choose(event, 4)}
+          >
+            <span className="feed-card-menu-label">不想看此 UP 主</span>
+            <span className="feed-card-menu-hint">
+              {ownerMid ? `减少「${item.owner || '该 UP 主'}」的内容` : '缺少 UP 主信息'}
+            </span>
+          </button>
+        </div>,
+        document.body,
+      ) : null}
+    </>
+  );
 }
 
 /// Split loaded cards into blocks of complete grid rows. The leftover shorter
@@ -193,6 +334,8 @@ export default function Home() {
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState('');
   const [moreError, setMoreError] = useState('');
+  const [videoMarks, setVideoMarks] = useState<Record<string, FeedbackMark>>({});
+  const [upMarks, setUpMarks] = useState<Record<string, FeedbackMark>>({});
   const feedRef = useRef<HTMLDivElement>(null);
 
   const blocksRef = useRef<FeedBlock[]>(blocks);
@@ -211,14 +354,177 @@ export default function Home() {
   const prefetchTimer = useRef(0);
   const warmedScroll = useRef(false);
   const initialRecorded = useRef(false);
+  const hiddenBvids = useRef<Set<string>>(new Set());
+  const hiddenAids = useRef<Set<string>>(new Set());
+  const hiddenUps = useRef<Set<number>>(new Set());
+  const activeFeedback = useRef<Record<string, boolean>>({});
 
   const applyCover = useCallback((items: FeedVideo[]) => {
     if (items[0]?.pic) rememberCover(items[0].pic);
   }, []);
 
+  const isSuppressed = useCallback((item: FeedVideo) => {
+    const bvid = String(item?.bvid || '').trim();
+    if (bvid && hiddenBvids.current.has(bvid)) return true;
+    const aid = Number(item?.aid || 0);
+    if (aid > 0 && hiddenAids.current.has(String(aid))) return true;
+    const mid = Number(item?.owner_mid || 0);
+    return mid > 0 && hiddenUps.current.has(mid);
+  }, []);
+
   const allowsItem = useCallback((item: FeedVideo) => (
-    feedAllows(item, settings, watchedRef.current)
-  ), [settings.feed_filter_watched, settings.feed_time_filter]);
+    feedAllows(item, settings, watchedRef.current) && !isSuppressed(item)
+  ), [isSuppressed, settings.feed_filter_watched, settings.feed_time_filter]);
+
+  const feedbackKey = useCallback((mark: FeedbackMark): string => (
+    mark.reasonId === 4 && mark.mid > 0 ? `up:${mark.mid}` : `video:${mark.bvid}`
+  ), []);
+
+  const submitFeedback = useCallback(async (item: FeedVideo, reasonId: FeedbackReason) => {
+    const bvid = String(item?.bvid || '').trim();
+    const aid = Number(item?.aid || 0);
+    const mid = Number(item?.owner_mid || 0);
+    if (!bvid) return;
+    const mark: FeedbackMark = {
+      bvid,
+      aid,
+      goto: 'av',
+      mid,
+      owner: String(item.owner || ''),
+      trackId: String(item.track_id || ''),
+      reasonId,
+      synced: false,
+    };
+    const key = feedbackKey(mark);
+    activeFeedback.current[key] = true;
+    if (reasonId === 1) {
+      hiddenBvids.current.add(bvid);
+      if (aid > 0) hiddenAids.current.add(String(aid));
+      setVideoMarks((previous) => ({ ...previous, [bvid]: mark }));
+    } else if (mid > 0) {
+      hiddenUps.current.add(mid);
+      setUpMarks((previous) => ({ ...previous, [String(mid)]: mark }));
+    } else {
+      hiddenBvids.current.add(bvid);
+      if (aid > 0) hiddenAids.current.add(String(aid));
+      setVideoMarks((previous) => ({ ...previous, [bvid]: { ...mark, reasonId: 1 } }));
+    }
+    const upKey = String(mid);
+    const updateSynced = (synced: boolean) => {
+      if (!activeFeedback.current[key]) return;
+      if (reasonId === 1 || mid <= 0) {
+        setVideoMarks((previous) => (
+          previous[bvid] ? { ...previous, [bvid]: { ...previous[bvid], synced } } : previous
+        ));
+      } else {
+        setUpMarks((previous) => (
+          previous[upKey] ? { ...previous, [upKey]: { ...previous[upKey], synced } } : previous
+        ));
+      }
+    };
+    const successText = reasonId === 4 && mid > 0
+      ? `已反馈：将减少 ${mark.owner || '该 UP 主'} 的内容推荐`
+      : '已反馈：将减少此类内容推荐';
+    try {
+      const result = await call<FeedbackRpcResult>('feed.feedback', {
+        action: 'add',
+        reason_id: mark.reasonId,
+        goto: 'av',
+        aid,
+        mid,
+        track_id: mark.trackId,
+        bvid,
+      });
+      const synced = Boolean(result?.synced);
+      updateSynced(synced);
+      if (!activeFeedback.current[key]) return;
+      if (synced) {
+        toast(successText);
+      } else {
+        const detail = String(result?.message || '').trim();
+        toast(`已在本机隐藏${detail ? `（${detail}）` : ''}`);
+      }
+    } catch (reason: any) {
+      updateSynced(false);
+      if (!activeFeedback.current[key]) return;
+      toast('已在本机隐藏，B站反馈暂不可用');
+    }
+  }, [feedbackKey, toast]);
+
+  const undoFeedback = useCallback(async (mark: FeedbackMark) => {
+    const key = feedbackKey(mark);
+    activeFeedback.current[key] = false;
+    if (mark.reasonId === 4 && mark.mid > 0) {
+      hiddenUps.current.delete(mark.mid);
+      setUpMarks((previous) => {
+        const next = { ...previous };
+        delete next[String(mark.mid)];
+        return next;
+      });
+    } else {
+      hiddenBvids.current.delete(mark.bvid);
+      if (mark.aid > 0) hiddenAids.current.delete(String(mark.aid));
+      setVideoMarks((previous) => {
+        const next = { ...previous };
+        delete next[mark.bvid];
+        return next;
+      });
+    }
+    const action = mark.synced ? 'cancel' : 'restore';
+    try {
+      const result = await call<FeedbackRpcResult>('feed.feedback', {
+        action,
+        reason_id: mark.reasonId,
+        goto: mark.goto || 'av',
+        aid: mark.aid,
+        mid: mark.mid,
+        track_id: mark.trackId,
+        bvid: mark.bvid,
+      });
+      if (!mark.synced) return;
+      if (result?.synced) {
+        toast(mark.reasonId === 4 ? '已撤销，恢复显示此 UP 主' : '已撤销反馈');
+      } else {
+        const detail = String(result?.message || '').trim();
+        toast(`已在本机恢复${detail ? `（B站撤销未同步：${detail}）` : ''}`);
+      }
+    } catch {
+      if (mark.synced) toast('已在本机恢复，B站撤销暂不可用');
+    }
+  }, [feedbackKey, toast]);
+
+  const renderFeedbackMenu = useCallback((item: FeedVideo) => (
+    <FeedCardMenu item={item} onFeedback={submitFeedback} />
+  ), [submitFeedback]);
+
+  const renderFeedbackOverlay = useCallback((item: FeedVideo) => {
+    const bvid = String(item?.bvid || '').trim();
+    const mid = Number(item?.owner_mid || 0);
+    const mark = (bvid ? videoMarks[bvid] : undefined)
+      || (mid > 0 ? upMarks[String(mid)] : undefined);
+    if (!mark) return null;
+    return (
+      <div className="home-feedback-mask">
+        <span className="home-feedback-mask-title">
+          {mark.reasonId === 4 ? '已减少此 UP 主的内容' : '将减少此类内容推荐'}
+        </span>
+        <span className="home-feedback-mask-hint">
+          {mark.reasonId === 4 ? (mark.owner || item.owner || '') : item.title}
+        </span>
+        <button
+          type="button"
+          className="home-feedback-undo"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void undoFeedback(mark);
+          }}
+        >
+          撤销
+        </button>
+      </div>
+    );
+  }, [undoFeedback, upMarks, videoMarks]);
 
   /// Read the local watch ledger again. The mobile feed checks its store for
   /// every incoming page, so a video watched since the feed loaded must not
@@ -298,13 +604,26 @@ export default function Home() {
     setMoreError('');
     try {
       let appended = false;
-      // A recommendation page can repeat a video the previous page already
-      // showed. With filters on it can also shrink to a handful of cards, so
-      // fetch a few more pages before accepting a short block.
-      const attempts = filterActive ? 8 : 3;
+      // A recommendation page can repeat a video the previous pages already
+      // showed, and filters / local negative feedback can shrink it to a
+      // handful of cards, so fetch a few more pages before accepting a short
+      // block. The engine now sends `last_showlist`; this loop covers transient
+      // overlap and locally suppressed cards.
+      const suppressed = hiddenBvids.current.size > 0
+        || hiddenAids.current.size > 0
+        || hiddenUps.current.size > 0;
+      const attempts = filterActive || suppressed ? 8 : 4;
       for (let attempt = 0; attempt < attempts; attempt += 1) {
         if (needsWatched) await syncWatched();
-        const page = await call<FeedPage>('feed.page', { fresh: cursor.current });
+        const viewport = feedViewportParams(
+          window.innerWidth,
+          window.innerHeight,
+          columnsRef.current || feedColumns(),
+        );
+        const page = await call<FeedPage>('feed.page', {
+          fresh: cursor.current,
+          ...viewport,
+        });
         if (stream !== generation.current) return;
         const next = Number(page?.next || 0);
         cursor.current = next > cursor.current ? next : cursor.current + 1;
@@ -436,11 +755,12 @@ export default function Home() {
     generation.current += 1;
     loadingToken.current += 1;
     loadingRef.current = false;
-    const nextSeen = new Set<string>();
-    const clean = dedupe(batch.filter(allowsItem), nextSeen);
+    // Keep the stream's seen ledger across refreshes. The server also receives
+    // every shown card in `last_showlist`; the local ledger is the second line
+    // of defence against repeats when a response overlaps or arrives late.
+    const clean = dedupe(batch.filter(allowsItem), seen.current);
     if (clean.length) recordFeedGroup(clean, 'home_refresh', '换一批');
-    const split = splitFullRows(clean, Math.max(1, columnsRef.current || 4), 0);
-    seen.current = nextSeen;
+    const split = splitFullRows(clean, Math.max(1, columnsRef.current || feedColumns()), 0);
     cursor.current = clean.length ? Math.ceil(clean.length / PAGE_SIZE) + 1 : 1;
     if (clean.length) {
       lastFeedSnapshot = clean;
@@ -474,36 +794,56 @@ export default function Home() {
     settings.feed_time_filter,
   ]);
 
+  const countUnseen = useCallback((items: FeedVideo[]) => {
+    let count = 0;
+    const batchSeen = new Set<string>();
+    for (const item of items) {
+      if (!allowsItem(item)) continue;
+      const key = seenKey(item);
+      if (!key || seen.current.has(key) || batchSeen.has(key)) continue;
+      batchSeen.add(key);
+      count += 1;
+    }
+    return count;
+  }, [allowsItem]);
+
   const refresh = useCallback(async () => {
     if (needsWatched) await syncWatched();
     const needed = feedBatchCount();
-    const columns = Math.max(1, columnsRef.current || 4);
-    const cached = takeFreshFeed(needed);
-    const cachedAllowed = cached ? cached.filter(allowsItem) : [];
-    if (cachedAllowed.length >= columns) {
-      resetStream(cachedAllowed);
-      warmFreshFeeds(2).catch(() => {});
-      return;
+    const columns = Math.max(1, columnsRef.current || feedColumns());
+    const accept = async (data: FeedVideo[]): Promise<boolean> => {
+      const allowed = data.filter(allowsItem);
+      const fresh = countUnseen(allowed);
+      if (fresh <= 0) return false;
+      resetStream(allowed);
+      if (fresh < columns) await loadPage(true);
+      return true;
+    };
+    // Cached refresh batches can be stale or mostly duplicates if the account
+    // switched, so skip any batch with nothing unseen left.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const cached = takeFreshFeed(needed);
+      if (!cached) break;
+      if (await accept(cached)) {
+        warmFreshFeeds(2).catch(() => {});
+        return;
+      }
     }
     setLoading(true);
     setError('');
     try {
-      const data = await fetchFreshFeed();
-      const allowed = data.filter(allowsItem);
-      if (allowed.length) {
-        resetStream(allowed);
-        if (allowed.length < columns) await loadPage(true);
-      } else if (filterActive) {
+      const data = await fetchFreshFeed('refresh');
+      if (!(await accept(data))) {
         resetStream([]);
         await loadPage(true);
-      } else setError('推荐流为空，请稍后重试');
+      }
     } catch (reason: any) {
       setError(reason?.message || String(reason));
     } finally {
       setLoading(false);
       warmFreshFeeds(2).catch(() => {});
     }
-  }, [allowsItem, filterActive, loadPage, needsWatched, resetStream, syncWatched]);
+  }, [allowsItem, countUnseen, loadPage, needsWatched, resetStream, syncWatched]);
 
   const startedRef = useRef(false);
   useEffect(() => {
@@ -667,6 +1007,8 @@ export default function Home() {
   }, [loadPage]);
 
   const play = (item: FeedVideo, newWindow = false) => {
+    const aid = Number(item.aid || 0);
+    if (aid > 0) void call('feed.click', { aid }).catch(() => {});
     void markFeedCardOpened(item);
     launch({
       bvid: item.bvid,
@@ -690,7 +1032,12 @@ export default function Home() {
               className={`feed-block${block.id === 0 ? ' feed-block-initial' : ''}`}
               key={block.id}
             >
-              <VideoGrid items={block.items} onPlay={play} />
+              <VideoGrid
+                items={block.items}
+                onPlay={play}
+                renderAction={renderFeedbackMenu}
+                renderOverlay={renderFeedbackOverlay}
+              />
             </div>
           ))}
           {loadingMore ? (
