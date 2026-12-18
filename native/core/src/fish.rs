@@ -12578,13 +12578,15 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
     marks
 }
 
-const SIDEBAR_BUNDLE_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手。用户正在看一个视频，你要根据提供的视频信息、官方字幕节选和弹幕高能片段，给出一眼能看懂的速览。只输出一个 JSON 对象，不要 Markdown，不要代码块。
+const SIDEBAR_BUNDLE_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手。用户正在看一个视频，请根据提供的视频信息、字幕节选、弹幕高能片段等现有材料，写一段完整、好读的视频速览。只输出一个 JSON 对象，不要 Markdown，不要代码块。
 JSON 格式：
-{"verdict":"值得看|可以看|不值得","summary":"2–3 句总体判断，说清讲了什么、值不值得继续看，80–160 字","takeaways":["2–4 条关键信息，每条 12–36 字"],"highlights":[{"start_s":秒数,"title":"高能点标题，8–18 字","reason":"为什么值得看，12–30 字"}],"tags":["5–8 个短标签，每个 2–8 字"]}
+{"summary":"220–380 字的连贯中文速览，2–4 段自然段；不要分点、不要编号、不要一行一条的要点罗列；不要写是否值得看或任何评级结论。","highlights":[{"start_s":秒数,"title":"片段标题，8–18 字","reason":"这个片段讲了什么 / 为什么值得看，14–40 字"}],"tags":["5–8 个短标签，每个 2–8 字"]}
 规则：
-- 只能依据提供的字幕、简介和弹幕信息，不要编造视频里没有的内容；材料不足时 verdict 用「可以看」，并在 summary 说明信息有限。
-- highlights 选 2–4 个最值得跳转的时间点，start_s 使用数字秒数，必须落在给定字幕或弹幕高能段附近，按时间升序。
-- 用语自然、有判断，不要绝对化；不要写“用户绝对/从不”之类偏好结论。
+- 有什么材料就根据什么材料写（标题、简介、分区、播放数据、字幕节选、弹幕高能片段等）；即使没有字幕，也直接基于现有信息写出具体、有用的速览。不要提及“字幕信息有限”“材料不足”“无法判断内容”之类的话，也不要输出免责声明。
+- 只写视频里看得到或材料支持的内容，不要编造视频里没有的信息。
+- summary 要写得充分：2–4 段连贯自然段，约 220–380 字，把视频主题、展开思路、关键内容、亮点和结尾落点讲清楚；禁止使用列表、短句罗列、一行一条的要点格式。
+- 不要输出 verdict、是否值得看、推荐指数、评分等任何评级或判断结论。
+- highlights 选 2–4 个最值得跳转的时间点，start_s 使用数字秒数，必须落在给定字幕或弹幕高能片段附近，按时间升序；每条给具体标题和简短理由。
 - tags 用短名词，不要带 #。"#;
 
 const SIDEBAR_ASK_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手，正在陪用户看当前视频。根据提供的视频信息、已有速览、字幕和口味记忆回答用户的问题。只使用材料里的事实，信息不足时直接说明，不要编造画面或情节。
@@ -12606,6 +12608,113 @@ fn sidebar_safe_id(bvid: &str) -> String {
 
 fn sidebar_clean_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sidebar_strip_line_marker(line: &str) -> &str {
+    let trimmed = line
+        .trim_start()
+        .trim_start_matches(|ch: char| matches!(ch, '-' | '*' | '•' | '·' | '#'))
+        .trim_start();
+    let digits = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits > 0 {
+        if let Some(rest) = trimmed.get(digits..) {
+            let rest = rest.trim_start();
+            if let Some(stripped) = rest
+                .strip_prefix('.')
+                .or_else(|| rest.strip_prefix('、'))
+                .or_else(|| rest.strip_prefix(')'))
+                .or_else(|| rest.strip_prefix('）'))
+            {
+                return stripped.trim_start();
+            }
+        }
+    }
+    trimmed
+}
+
+/// Clean a model summary while keeping intentional paragraph breaks. Bullet
+/// markers and numbered line prefixes are flattened into prose so an accidental
+/// list never reaches the sidebar as line-by-line points.
+fn sidebar_clean_summary(text: &str) -> String {
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let flush = |current: &mut String, paragraphs: &mut Vec<String>| {
+        let value = current.trim();
+        if !value.is_empty() {
+            paragraphs.push(value.to_string());
+        }
+        current.clear();
+    };
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            flush(&mut current, &mut paragraphs);
+            continue;
+        }
+        let cleaned = sidebar_strip_line_marker(line)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(&cleaned);
+    }
+    flush(&mut current, &mut paragraphs);
+    paragraphs.join("\n\n")
+}
+
+fn sidebar_strip_disclaimers(text: &str) -> String {
+    const PHRASES: &[&str] = &[
+        "字幕信息有限",
+        "字幕有限",
+        "字幕缺失",
+        "字幕不全",
+        "字幕不完整",
+        "字幕较少",
+        "缺乏字幕",
+        "无法获取字幕",
+        "信息有限",
+        "信息量有限",
+        "信息不足",
+        "材料不足",
+        "材料有限",
+        "资料不足",
+        "资料有限",
+        "依据有限",
+        "无法判断内容",
+        "无法判断视频内容",
+        "无法据此判断",
+        "没有字幕",
+        "无官方字幕",
+    ];
+    if !PHRASES.iter().any(|phrase| text.contains(phrase)) {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut start = 0usize;
+    for (index, ch) in text.char_indices() {
+        let is_end = matches!(ch, '。' | '！' | '？' | '；' | '\n' | ';' | '!' | '?');
+        if !is_end {
+            continue;
+        }
+        let end = index + ch.len_utf8();
+        let segment = &text[start..end];
+        if !PHRASES.iter().any(|phrase| segment.contains(phrase)) {
+            out.push_str(segment);
+        }
+        start = end;
+    }
+    if start < text.len() {
+        let segment = &text[start..];
+        if !PHRASES.iter().any(|phrase| segment.contains(phrase)) {
+            out.push_str(segment);
+        }
+    }
+    out.trim().to_string()
 }
 
 fn sidebar_parse_time(value: Option<&serde_json::Value>) -> Option<f64> {
@@ -12825,36 +12934,24 @@ fn sidebar_parse_bundle(
     let parsed = extract_json_object(raw)
         .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
         .unwrap_or(serde_json::Value::Null);
-    let verdict = match parsed
-        .get("verdict")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-    {
-        Some("值得看") => "值得看",
-        Some("不值得") => "不值得",
-        Some("可以看") => "可以看",
-        Some(_) => "可以看",
-        None => "可以看",
-    };
     let mut summary = parsed
         .get("summary")
         .and_then(serde_json::Value::as_str)
-        .map(sidebar_clean_text)
+        .map(sidebar_clean_summary)
+        .map(|text| sidebar_strip_disclaimers(&text))
         .unwrap_or_default();
-    summary = clip(&summary, 260);
-    if summary.is_empty() {
-        summary = clip(&sidebar_clean_text(raw), 260);
+    if summary.is_empty() && parsed.is_null() {
+        summary = sidebar_strip_disclaimers(&sidebar_clean_summary(raw));
     }
     if summary.is_empty() {
-        let desc = sidebar_clean_text(opened.desc.trim());
+        let desc = sidebar_clean_summary(opened.desc.trim());
         summary = if desc.is_empty() {
             format!("《{}》的 AI 陪看速览。", clip(opened.title.trim(), 50))
         } else {
-            clip(&desc, 160)
+            desc
         };
     }
-    let mut takeaways = string_items(parsed.get("takeaways"), 4, 64);
-    takeaways = dedupe(takeaways);
+    summary = clip(&summary, 800);
     let highlights = sidebar_parse_highlights(parsed.get("highlights"), opened, peaks);
     let tags = sidebar_clean_tags(parsed.get("tags"), &opened.tname);
     serde_json::json!({
@@ -12866,9 +12963,7 @@ fn sidebar_parse_bundle(
         "tname": opened.tname,
         "generated_at": now(),
         "model": model,
-        "verdict": verdict,
         "summary": summary,
-        "takeaways": takeaways,
         "highlights": highlights,
         "tags": tags,
         "recommendations": recommendations,
@@ -12943,15 +13038,15 @@ fn sidebar_analyze_input(opened: &OpenedVideo, peaks: &str) -> String {
         user.push_str("\n## 官方字幕节选（按时间顺序，可能已均匀抽样）\n");
         user.push_str(&sidebar_cue_lines(&opened.cues, 120, 9_000));
     } else {
-        user.push_str("\n## 官方字幕\n无官方字幕，不要假装听过口播。\n");
+        user.push_str("\n## 官方字幕\n（当前没有字幕节选。请直接根据视频标题、简介、分区、数据和弹幕等信息写完整速览，不要提及字幕缺失或信息有限。）\n");
     }
     if !peaks.trim().is_empty() {
         user.push_str("\n## 弹幕高能片段（按 30 秒密度排序）\n");
         user.push_str(peaks);
     } else {
-        user.push_str("\n## 弹幕高能片段\n无弹幕高能片段。\n");
+        user.push_str("\n## 弹幕高能片段\n（当前没有弹幕高能片段，请使用其他现有材料写完整速览，不要提及材料不足。）\n");
     }
-    user.push_str("\n请根据以上材料输出速览 JSON。");
+    user.push_str("\n请根据以上现有材料输出速览 JSON：summary 写足 220–380 字、2–4 段连贯自然段，不要分点或一行一条的要点，不要输出是否值得看或任何评级，不要写“字幕信息有限 / 材料不足”之类的话。");
     user
 }
 
@@ -12986,21 +13081,7 @@ fn sidebar_ask_input(
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
         if !summary.trim().is_empty() {
-            user.push_str(&format!(
-                "\n## 已有速览\n结论：{} · {}\n",
-                bundle
-                    .get("verdict")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("可以看"),
-                summary
-            ));
-        }
-        let takeaways = string_items(bundle.get("takeaways"), 4, 64);
-        if !takeaways.is_empty() {
-            user.push_str("速览要点：\n");
-            for item in takeaways {
-                user.push_str(&format!("- {item}\n"));
-            }
+            user.push_str(&format!("\n## 已有速览\n{}\n", summary));
         }
     }
     match scope {
@@ -13270,35 +13351,18 @@ fn append_sidebar_turn(
     saved
 }
 
-/// Render the auto-generated sidebar overview (verdict, summary, takeaways,
-/// jump points, tags) as the opening assistant message of the video's history
-/// conversation.
+/// Render the auto-generated sidebar overview (summary and clip guide) as the
+/// opening assistant message of the video's history conversation.
 fn sidebar_overview_text(bundle: &serde_json::Value) -> String {
-    let verdict = bundle
-        .get("verdict")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
     let summary = bundle
         .get("summary")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .unwrap_or("");
     let mut out = String::new();
-    if !verdict.is_empty() {
-        out.push_str(&format!("速览结论：{verdict}\n\n"));
-    }
     if !summary.is_empty() {
         out.push_str(summary);
         out.push_str("\n\n");
-    }
-    let takeaways = string_items(bundle.get("takeaways"), 4, 80);
-    if !takeaways.is_empty() {
-        out.push_str("要点：\n");
-        for item in takeaways {
-            out.push_str(&format!("· {item}\n"));
-        }
-        out.push('\n');
     }
     if let Some(highlights) = bundle
         .get("highlights")
@@ -13314,7 +13378,7 @@ fn sidebar_overview_text(bundle: &serde_json::Value) -> String {
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .unwrap_or("高能片段");
+                .unwrap_or("重点片段");
             let reason = item
                 .get("reason")
                 .and_then(serde_json::Value::as_str)
@@ -13327,17 +13391,12 @@ fn sidebar_overview_text(bundle: &serde_json::Value) -> String {
             rows.push(row);
         }
         if !rows.is_empty() {
-            out.push_str("高能片段：\n");
+            out.push_str("片段导引：\n");
             for row in rows {
                 out.push_str(&row);
                 out.push('\n');
             }
-            out.push('\n');
         }
-    }
-    let tags = string_items(bundle.get("tags"), 8, 24);
-    if !tags.is_empty() {
-        out.push_str(&format!("标签：{}\n", tags.join(" · ")));
     }
     out.trim().to_string()
 }
@@ -13482,20 +13541,22 @@ fn sidebar_fresh_process_steps(
         at_ms.saturating_add(4),
     ));
 
-    let takeaways = string_items(bundle.get("takeaways"), 4, 64);
+    let summary_chars = bundle
+        .get("summary")
+        .and_then(serde_json::Value::as_str)
+        .map(|text| text.trim().chars().count())
+        .unwrap_or(0);
     let highlight_count = bundle
         .get("highlights")
         .and_then(serde_json::Value::as_array)
         .map(Vec::len)
         .unwrap_or(0);
-    let tags = string_items(bundle.get("tags"), 8, 24);
     let think_detail = format!(
-        "速览分析 · 输入 {} tok · 输出 {} tok · {} 个要点 / {} 个高能片段 / {} 个标签",
+        "速览分析 · 输入 {} tok · 输出 {} tok · {} 字摘要 / {} 个片段",
         asked.tokens_in,
         asked.tokens_out,
-        takeaways.len(),
-        highlight_count,
-        tags.len()
+        summary_chars,
+        highlight_count
     );
     let reasoning = asked.reasoning.trim();
     let thought = if !reasoning.is_empty() {
@@ -13581,8 +13642,12 @@ fn sidebar_cached_process_steps(
         .and_then(serde_json::Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let takeaways = string_items(bundle.get("takeaways"), 4, 64);
-    let tags = string_items(bundle.get("tags"), 8, 24);
+    let summary_chars = bundle
+        .get("summary")
+        .and_then(serde_json::Value::as_str)
+        .map(|text| text.trim().chars().count())
+        .unwrap_or(0);
+    let related_count = recommendations.len();
 
     let mut steps = Vec::new();
     let info_args = serde_json::json!({ "bvid": bvid, "source": "cache" });
@@ -13649,10 +13714,10 @@ fn sidebar_cached_process_steps(
         meta: model.to_string(),
         state: "ok".to_string(),
         detail: format!(
-            "速览命中缓存 · {} 个要点 / {} 个高能片段 / {} 个标签",
-            takeaways.len(),
+            "速览命中缓存 · {} 字摘要 / {} 个片段 / {} 条相关推荐",
+            summary_chars,
             highlights.len(),
-            tags.len()
+            related_count
         ),
         thinking: "命中已缓存的速览分析，本次直接复用缓存，没有重新调用模型。".to_string(),
         tool: "deepseek".to_string(),
@@ -14089,6 +14154,21 @@ impl FishEngine {
             }
             map.insert(bvid.to_string(), bundle.clone());
         }
+    }
+
+    /// Return the cached or freshly extracted 480P first-frame preview for one
+    /// AI-sidebar highlight timestamp.
+    pub async fn sidebar_preview_frame(
+        &self,
+        session: &Session,
+        bvid: &str,
+        cid: u64,
+        start_s: f64,
+    ) -> Result<serde_json::Value> {
+        let ffmpeg = self.config()?.watch.ffmpeg;
+        let frame =
+            crate::fishwatch::preview::sidebar_frame(session, &ffmpeg, bvid, cid, start_s).await?;
+        Ok(serde_json::json!(frame))
     }
 
     /// Drop a video's in-memory bundle (and any legacy disk cache file) so the
@@ -20360,7 +20440,7 @@ mod tests {
         };
         let raw = serde_json::json!({
             "verdict": "值得看",
-            "summary": "用政策和成本两条线解释了燃油车回潮，中段数据最有说服力。",
+            "summary": "第一段：用政策和成本两条线解释了燃油车回潮。\n\n- 第二段先讲补能成本改变\n2. 再讲政策补贴推动",
             "takeaways": ["补能成本改变", "政策补贴推动", "不是技术倒退"],
             "highlights": [
                 {"start_s": 90, "title": "后面重点", "reason": "成本对比"},
@@ -20377,8 +20457,12 @@ mod tests {
         })];
         let recs = vec![serde_json::json!({"bvid": "BV1Rec", "title": "相关视频"})];
         let bundle = sidebar_parse_bundle(&opened, &raw, &peaks, recs, "test-model");
-        assert_eq!(bundle["verdict"], "值得看");
-        assert_eq!(bundle["takeaways"].as_array().map(Vec::len), Some(3));
+        assert!(bundle.get("verdict").is_none(), "verdict is not part of the bundle");
+        assert!(bundle.get("takeaways").is_none(), "line-by-line takeaways are not part of the bundle");
+        assert_eq!(
+            bundle["summary"],
+            "第一段：用政策和成本两条线解释了燃油车回潮。\n\n第二段先讲补能成本改变 再讲政策补贴推动"
+        );
         let highlights = bundle["highlights"].as_array().expect("highlights");
         assert_eq!(highlights.len(), 2);
         assert_eq!(highlights[0]["start_s"].as_f64(), Some(12.0));
@@ -20410,6 +20494,7 @@ mod tests {
             "samples": ["高能", "来了"]
         })];
         let bundle = sidebar_parse_bundle(&opened, raw, &peaks, Vec::new(), "test-model");
+        assert!(!bundle["summary"].as_str().unwrap_or("").contains("信息有限"));
         let highlights = bundle["highlights"].as_array().expect("highlights");
         assert_eq!(highlights.len(), 1);
         assert_eq!(highlights[0]["start_s"].as_f64(), Some(18.0));
@@ -20417,6 +20502,44 @@ mod tests {
         let tags = bundle["tags"].as_array().expect("tags");
         assert!(tags.iter().any(|item| item == "知识"));
         assert!(tags.iter().any(|item| item == "科学科普"));
+    }
+
+    #[test]
+    fn sidebar_prompt_requests_long_prose_and_drops_disclaimers() {
+        assert!(!SIDEBAR_BUNDLE_SYSTEM.contains("\"verdict\""));
+        assert!(!SIDEBAR_BUNDLE_SYSTEM.contains("takeaways"));
+        assert!(SIDEBAR_BUNDLE_SYSTEM.contains("220–380"));
+        assert!(SIDEBAR_BUNDLE_SYSTEM.contains("不要输出 verdict"));
+        assert!(SIDEBAR_BUNDLE_SYSTEM.contains("不要提及“字幕信息有限”"));
+        let opened = OpenedVideo {
+            bvid: "BV1SidebarPrompt".to_string(),
+            title: "没有字幕的视频".to_string(),
+            duration_s: 60,
+            tname: "知识".to_string(),
+            desc: "简介说明视频讨论城市更新。".to_string(),
+            ..OpenedVideo::default()
+        };
+        let input = sidebar_analyze_input(&opened, "");
+        assert!(!input.contains("不要假装听过口播"));
+        assert!(input.contains("不要提及字幕缺失或信息有限"));
+        assert!(input.contains("不要分点或一行一条的要点"));
+        let raw = serde_json::json!({
+            "verdict": "值得看",
+            "summary": "视频先讲成本变化，再讲政策推动。字幕信息有限，无法判断全部细节。结尾给出行业走向。",
+            "takeaways": ["旧要点"]
+        })
+        .to_string();
+        let bundle = sidebar_parse_bundle(&opened, &raw, &[], Vec::new(), "test-model");
+        assert!(bundle.get("verdict").is_none());
+        assert!(bundle.get("takeaways").is_none());
+        assert_eq!(
+            bundle["summary"],
+            "视频先讲成本变化，再讲政策推动。结尾给出行业走向。"
+        );
+        let prose = sidebar_parse_bundle(&opened, "模型直接写成一段完整速览，没有 JSON。", &[], Vec::new(), "test-model");
+        assert_eq!(prose["summary"], "模型直接写成一段完整速览，没有 JSON。");
+        let empty = sidebar_parse_bundle(&opened, "{\"summary\":\"\",\"highlights\":[]}", &[], Vec::new(), "test-model");
+        assert_eq!(empty["summary"], "简介说明视频讨论城市更新。");
     }
 
     #[test]
@@ -20762,11 +20885,13 @@ mod tests {
         let step = &saved.agent.steps[7];
         assert_eq!(step.id, "side-overview");
         assert_eq!(step.kind, "assistant");
-        assert!(step.thinking.contains("速览结论：值得看"));
+        assert!(!step.thinking.contains("速览结论"));
+        assert!(!step.thinking.contains("值得看"));
+        assert!(!step.thinking.contains("要点"));
+        assert!(!step.thinking.contains("标签："));
         assert!(step.thinking.contains("测试摘要"));
-        assert!(step.thinking.contains("· 要点一"));
-        assert!(step.thinking.contains("0:35 关键论证：信息量高"));
-        assert!(step.thinking.contains("标签：标签一 · 标签二"));
+        assert!(step.thinking.contains("片段导引："));
+        assert!(step.thinking.contains("· 0:35 关键论证：信息量高"));
         assert_eq!(saved.agent.tokens_in, 300);
         assert_eq!(saved.agent.tokens_out, 80);
         assert_eq!(saved.messages.len(), 2);

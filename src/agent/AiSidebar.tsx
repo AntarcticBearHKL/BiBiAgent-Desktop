@@ -29,13 +29,25 @@ type AiBundle = {
   cover?: string;
   duration_s?: number;
   summary?: string;
-  takeaways?: string[];
   highlights?: AiHighlight[];
   tags?: string[];
   evidence?: {
     subtitle_cues?: number;
     danmaku_peaks?: number;
   };
+};
+
+type PreviewFrameResult = {
+  data_url?: string;
+  cached?: boolean;
+  source?: string;
+};
+
+type FrameState = {
+  dataUrl?: string;
+  loading?: boolean;
+  cached?: boolean;
+  error?: boolean;
 };
 
 type PlayerStatus = {
@@ -75,9 +87,13 @@ export default function AiSidebar() {
   const [analyzeError, setAnalyzeError] = useState('');
   const [rating, setRating] = useState<'like' | 'meh' | 'dislike' | ''>('');
   const [notice, setNotice] = useState('');
+  const [previewFrames, setPreviewFrames] = useState<Record<string, FrameState>>({});
 
   const activeKeyRef = useRef('');
   const noticeTimer = useRef<number | null>(null);
+  const frameEpochRef = useRef(0);
+  const requestedFramesRef = useRef<Set<string>>(new Set());
+  const frameVideoRef = useRef<string | null>(null);
 
   const showNotice = useCallback((text: string) => {
     setNotice(text);
@@ -96,6 +112,13 @@ export default function AiSidebar() {
   );
 
   // Follow the main app's light/dark theme tokens (including live switches).
+  useEffect(
+    () => () => {
+      frameEpochRef.current += 1;
+    },
+    [],
+  );
+
   useEffect(() => {
     let alive = true;
     const applyTheme = (value: any) => {
@@ -220,13 +243,66 @@ export default function AiSidebar() {
     };
   }, [ctx?.playerId]);
 
+  const videoIdentity = ctx ? `${ctx.playerId}:${ctx.bvid}:${ctx.cid}` : '';
+  useEffect(() => {
+    if (frameVideoRef.current === videoIdentity) return;
+    frameVideoRef.current = videoIdentity;
+    frameEpochRef.current += 1;
+    requestedFramesRef.current = new Set();
+    setPreviewFrames({});
+  }, [videoIdentity]);
+
+  const highlightsKey = Array.isArray(bundle?.highlights)
+    ? Array.from(
+        new Set(
+          bundle.highlights
+            .filter((item) => Number.isFinite(Number(item?.start_s)))
+            .map((item) => Math.round(Number(item.start_s) * 1000))
+            .filter((ms) => Number.isFinite(ms) && ms >= 0),
+        ),
+      ).join(',')
+    : '';
+
+  useEffect(() => {
+    if (!ctx?.bvid || !bundle || !highlightsKey) return;
+    if (bundle.bvid && bundle.bvid !== ctx.bvid) return;
+    const epoch = frameEpochRef.current;
+    const videoKey = `${ctx.playerId}:${ctx.bvid}:${ctx.cid}`;
+    const times = highlightsKey
+      .split(',')
+      .map((value) => Number(value))
+      .filter((ms) => Number.isFinite(ms) && ms >= 0);
+    for (const ms of times) {
+      const requestKey = `${videoKey}:${ms}`;
+      if (requestedFramesRef.current.has(requestKey)) continue;
+      requestedFramesRef.current.add(requestKey);
+      const frameId = String(ms);
+      setPreviewFrames((previous) => ({ ...previous, [frameId]: { loading: true } }));
+      void callRaw<PreviewFrameResult>('ai.sidebar.frame', {
+        bvid: ctx.bvid,
+        cid: ctx.cid,
+        start_s: ms / 1000,
+      })
+        .then((result) => {
+          if (frameEpochRef.current !== epoch) return;
+          if (!result?.data_url) throw new Error('没有预览图');
+          setPreviewFrames((previous) => ({
+            ...previous,
+            [frameId]: { dataUrl: result.data_url, cached: !!result.cached },
+          }));
+        })
+        .catch(() => {
+          if (frameEpochRef.current !== epoch) return;
+          requestedFramesRef.current.delete(requestKey);
+          setPreviewFrames((previous) => ({ ...previous, [frameId]: { error: true } }));
+        });
+    }
+  }, [bundle, bundle?.bvid, ctx?.playerId, ctx?.bvid, ctx?.cid, highlightsKey]);
+
   const duration = Number(status?.duration) || Number(ctx?.duration) || 0;
   const position = Number(status?.position) || Number(ctx?.position) || 0;
   const ended =
     !!status?.ended || (duration > 0 && position >= Math.max(0, duration - 2500));
-  const takeaways = Array.isArray(bundle?.takeaways)
-    ? bundle.takeaways.map((item) => String(item || '').trim()).filter(Boolean)
-    : [];
   const highlights = Array.isArray(bundle?.highlights)
     ? bundle.highlights.filter((item) => Number.isFinite(Number(item?.start_s)))
     : [];
@@ -285,13 +361,6 @@ export default function AiSidebar() {
               <section className="ai-section ai-hero">
                 <div className="ai-sec-title"><span className="ai-sec-name">视频速览</span></div>
                 {bundle.summary ? <p>{bundle.summary}</p> : null}
-                {takeaways.length ? (
-                  <ul>
-                    {takeaways.slice(0, 4).map((item, index) => (
-                      <li key={`${item}-${index}`}>{item}</li>
-                    ))}
-                  </ul>
-                ) : null}
               </section>
             ) : null}
 
@@ -323,6 +392,8 @@ export default function AiSidebar() {
                 <div className="ai-highlights">
                   {highlights.map((item, index) => {
                     const start = Number(item.start_s) || 0;
+                    const frameId = String(Math.round(start * 1000));
+                    const frame = previewFrames[frameId];
                     return (
                       <button
                         type="button"
@@ -331,9 +402,21 @@ export default function AiSidebar() {
                         onClick={() => void seekTo(start)}
                         title={item.reason || item.title || '跳转到这个时间点'}
                       >
-                        <span className="ai-hl-time">{clock(start)}</span>
+                        <span
+                          className={`ai-hl-thumb${frame?.loading ? ' loading' : ''}${frame?.error ? ' error' : ''}`}
+                          aria-hidden="true"
+                        >
+                          {frame?.dataUrl ? (
+                            <img src={frame.dataUrl} alt="" draggable={false} />
+                          ) : (
+                            <span className="ai-hl-thumb-fallback" />
+                          )}
+                        </span>
                         <span className="ai-hl-body">
-                          <span className="ai-hl-text">{item.title || '重点片段'}</span>
+                          <span className="ai-hl-head">
+                            <span className="ai-hl-time">{clock(start)}</span>
+                            <span className="ai-hl-text">{item.title || '重点片段'}</span>
+                          </span>
                           {item.reason ? <span className="ai-hl-reason">{item.reason}</span> : null}
                         </span>
                         <span className="ai-hl-arrow">›</span>

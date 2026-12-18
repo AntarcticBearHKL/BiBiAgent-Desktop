@@ -19,6 +19,7 @@ pub mod comments;
 // never drift from the engine's actual step list.
 pub mod montage;
 pub mod poster;
+pub mod preview;
 pub mod tool;
 pub use tool::{tool_catalog, ToolSpec};
 pub mod cost;

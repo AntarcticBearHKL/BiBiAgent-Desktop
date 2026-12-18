@@ -49,9 +49,17 @@
 ### AI 陪看侧栏（线字扁平，2026-12-18）
 
 - 重写 `src/agent/aiSidebar.css` 并精简 `src/agent/AiSidebar.tsx`：去掉所有卡片底色、边框、圆角、阴影和胶囊标签，改为纯扁平“线 + 字”布局；沿用主应用设计 token（暖纸 `--bg`、`--text` / `--text-dim` / `--text-faint`、蓝色 `--accent`，字体 Alibaba PuHuiTi 3.0）。
-- 侧栏结构只保留两段：去掉整个顶部视频头（封面 / 视频标题 / UP / 时间进度 / 状态与标签串）、删除「是否值得看」评级（`ai-verdict`）、删除生成的标签（`ai-tags`、看后已学标签行），并移除「一键动作」画报 / 打标工具、任务进度卡与来源依据说明；第一段标题为「视频速览」（摘要 13.5px/1.8 + 要点 12.5px/1.7），第二段标题为「片段导引」（右侧片段计数，片段行保留蓝色时间、标题、理由与箭头，可点击跳转）。看后感受评分仍在视频结束后出现，不显示标签。
+- 侧栏结构只保留两段：去掉整个顶部视频头（封面 / 视频标题 / UP / 时间进度 / 状态与标签串）、删除「是否值得看」评级（`ai-verdict`）、删除生成的标签（`ai-tags`、看后已学标签行），并移除「一键动作」画报 / 打标工具、任务进度卡与来源依据说明；第一段标题为「视频速览」（摘要 13.5px/1.8 多段自然段，无要点列表），第二段标题为「片段导引」（右侧片段计数，片段行含 76×43 首帧缩略图 + 蓝色时间、标题、理由与箭头，可点击跳转）。看后感受评分仍在视频结束后出现，不显示标签。
 - 标题清晰度提高：分节标题 15px/700 主文字色，片段标题 13.5px/600 主文字色，片段理由 12px 次级文字色，时间 12px/600 蓝色，最小字号 11px；全部区块背景透明、圆角 0、阴影 none，仅保留 1px 发丝分隔线与左侧提示色线。
 - 验证：隔离 360px WebView 浅色 / 深色截图和 DOM 校验通过；打包版 `release/win-unpacked` + mock 模型 + 真实原生播放器实测 AI WebView2（`https://bibiagent.ai/ai.html`）通过：360×600，暖纸底 `rgb(243,239,231)`，Alibaba PuHuiTi 3.0，分节标题 `15px/700`，片段标题 `13.5px/600`，顶部元素 / 评级 / 标签 / 工具 DOM 数均为 0，所有内容块背景透明、圆角 `0px`、无阴影，无横向溢出。
+
+### AI 陪看：自然段速览与高能首帧预览（2026-12-18）
+
+- 重写 `SIDEBAR_BUNDLE_SYSTEM` 与 `sidebar_analyze_input`：速览不再输出 `verdict` / `takeaways`；`summary` 要求 220–380 字、2–4 段连贯自然段，禁止分点 / 编号 / 一行一条；明确不得写“字幕信息有限 / 材料不足 / 无法判断”等免责话术，缺字幕或弹幕时直接基于现有标题、简介、分区、数据等材料写；`tags` 仅后台保留不出现在侧栏。
+- `sidebar_parse_bundle` 不再产出 `verdict` / `takeaways`，保留段落换行并把误输出的列表前缀 / 项目符号压成正文；对包含“字幕信息有限 / 信息有限 / 字幕缺失 / 材料不足 / 无官方字幕”等句子做兜底剔除；`sidebar_overview_text` 只写速览正文与「片段导引」，历史概览不再带评级、要点或标签；无字幕 / 无弹幕输入改为中性提示；后台记录的摘要改为按字数 / 片段数展示。
+- 新增引擎 RPC `ai.sidebar.frame`（`fishwatch::preview`，在 `engine/src/main.rs` 分发）：按 `bvid + cid + start_s`（毫秒取整）先查 `cache/ai_frames/v1-<bvid>-<cid>-<at_ms>.jpg`，命中直接返回 `data:image/jpeg;base64,...`（实测 0–1ms，`cached=true`）；缺失时调用 `Session::playurl` 取流，优先 `qn=32` / 480P 短边、同清晰度取最低码率，按 `Session::cached_choice` 最速 CDN 排序，用 ffmpeg `-ss` 前置快速抽首帧、缩放到 480 宽、JPEG 质量 5、`-frames:v 1`，原子写入缓存（临时文件 `.tmp.jpg`、失败清理，最多保留 400 张），`User-Agent` 拆到 `-user_agent`、Referer/Cookie 放 `-headers`。
+- `AiSidebar.tsx` 为每个高能时间点并行请求首帧：按 `playerId:bvid:cid` 与毫秒时间去重，切换视频或卸载时递增 epoch 丢弃旧响应；缩略图 76×43、7px 圆角、`object-fit: cover`，加载中显示 shimmer 占位，成功淡入，失败保留占位并允许后续重试；样式仍为扁平线字（行透明底、圆角 0、仅发丝线分隔），摘要 `white-space: pre-wrap` 保留多段。
+- 验证：`npm run typecheck`；`cargo test --release -p bibiagent-core` 338 通过、3 ignored；`scripts/package.ps1` 打包成功。隔离 profile 的打包版 `release\win-unpacked\BiBiAgent.exe` + 真实原生播放器 WebView2（`https://bibiagent.ai/ai.html`）+ mock 模型 + 真实视频 `BV1eZCfzSEZj` 实测：三自然段长摘要与两行片段导引；10s / 35s 首帧从 480P 源抽取 0.80–0.85s（两帧并发）、写入缓存 12,275 / 11,408 字节，重载后缓存命中 `cached=true` 0–1ms；缩略图均 480×360 JPEG data URL（源为 640×480 4:3 轨），点击 0:10 后播放位置 11.16s；浅/深色 360px 截图与 DOM 校验通过。安装包 `release\BiBiAgent Setup 0.1.0.exe`：248,818,339 字节，SHA-256 `3CD644FFCEF4A6D9D7B338C9A6F50CB14B72AECE0045A2E53B4492CBFA9823B6`。
 
 ### 页面
 

@@ -2538,6 +2538,41 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             ));
             Ok(json!({ "bundle": bundle }))
         }
+        "ai.sidebar.frame" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            let mut cid = unum(&params, "cid");
+            if cid == 0 && !bvid.trim().is_empty() {
+                cid = session
+                    .video_view(&bvid)
+                    .await
+                    .map(|detail| detail.cid as u64)
+                    .unwrap_or(0);
+            }
+            let start_s = params
+                .get("start_s")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let started = Instant::now();
+            let frame = engine
+                .sidebar_preview_frame(session.as_ref(), &bvid, cid, start_s)
+                .await
+                .map_err(e)?;
+            bibiagent::debug_log(&format!(
+                "ai sidebar frame bvid={bvid} cid={cid} start_s={start_s:.3} cached={} source={} ms={}",
+                frame
+                    .get("cached")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                frame
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                started.elapsed().as_millis()
+            ));
+            Ok(frame)
+        }
         "ai.sidebar.ask" => {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;
