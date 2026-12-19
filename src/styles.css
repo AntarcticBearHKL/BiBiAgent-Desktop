@@ -103,6 +103,14 @@ img { display: block; }
   overflow: hidden;
   background: var(--bg);
 }
+/* The Agent / AI surface uses the plain theme color, not the shell wallpaper. */
+.app:has(.page.page-agent),
+.page.page-agent {
+  background: var(--bg);
+}
+.app:has(.page.page-agent)::before {
+  display: none;
+}
 .app::before {
   content: '';
   position: absolute;

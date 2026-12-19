@@ -9050,7 +9050,8 @@ impl Engine {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        match crate::ai_webview::AiWebView::create(parent, &folder, tx) {
+        let dark = bibiagent::theme::resolve(bibiagent::settings::load().theme);
+        match crate::ai_webview::AiWebView::create(parent, &folder, tx, dark) {
             Ok(webview) => {
                 log::line(&format!("ai webview created folder={folder}"));
                 self.ai_webview = Some(webview);
@@ -9247,7 +9248,9 @@ impl Engine {
                 self.ai_settings_rev = revision;
                 if revision > 0 && self.ai_page_ready {
                     let theme = bibiagent::settings::load().theme;
-                    if let Some(webview) = &self.ai_webview {
+                    let dark = bibiagent::theme::resolve(theme);
+                    if let Some(webview) = self.ai_webview.as_mut() {
+                        webview.set_dark(dark);
                         webview.post_json(&json!({
                             "type": "event",
                             "name": "settingsChanged",

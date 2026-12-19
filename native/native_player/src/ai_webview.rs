@@ -88,6 +88,18 @@ pub struct AiWebView {
     webview: ICoreWebView2,
     bounds: (i32, i32),
     visible: bool,
+    dark: bool,
+}
+
+/// Opaque WebView2 default background matching the AI sidebar's theme color,
+/// so no video or transparent surface shows through before the page paints.
+/// Light paper: #f3efe7, dark ink: #0f1013.
+fn ai_background_color(dark: bool) -> COREWEBVIEW2_COLOR {
+    if dark {
+        COREWEBVIEW2_COLOR { A: 255, R: 15, G: 16, B: 19 }
+    } else {
+        COREWEBVIEW2_COLOR { A: 255, R: 243, G: 239, B: 231 }
+    }
 }
 
 impl AiWebView {
@@ -96,7 +108,7 @@ impl AiWebView {
     /// built AI sidebar page served from `https://bibiagent.ai/ai.html` via a
     /// WebView2 virtual-host mapping of `folder`. Messages from the page and
     /// navigation status are sent through `tx` to the player thread.
-    pub fn create(parent: HWND, folder: &str, tx: Sender<Value>) -> Result<Self> {
+    pub fn create(parent: HWND, folder: &str, tx: Sender<Value>, dark: bool) -> Result<Self> {
         unsafe {
             let mut client = RECT::default();
             let _ = GetClientRect(parent, &mut client);
@@ -163,13 +175,7 @@ impl AiWebView {
                 .map_err(|error| anyhow!("WebView2 CoreWebView2: {error}"))?;
 
             if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
-                let transparent = COREWEBVIEW2_COLOR {
-                    A: 0,
-                    R: 0,
-                    G: 0,
-                    B: 0,
-                };
-                let _ = controller2.SetDefaultBackgroundColor(transparent);
+                let _ = controller2.SetDefaultBackgroundColor(ai_background_color(dark));
             }
 
             if let Ok(settings) = webview.Settings() {
@@ -262,12 +268,26 @@ impl AiWebView {
                 webview,
                 bounds: (width, height),
                 visible: true,
+                dark,
             })
         }
     }
 
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// Keep the WebView2 default background on the active theme's solid color.
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark == dark {
+            return;
+        }
+        self.dark = dark;
+        if let Ok(controller2) = self.controller.cast::<ICoreWebView2Controller2>() {
+            let _ = unsafe {
+                controller2.SetDefaultBackgroundColor(ai_background_color(dark))
+            };
+        }
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -334,4 +354,17 @@ pub fn resolve_ai_folder() -> Option<String> {
         return Some(dev.to_string_lossy().to_string());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_background_is_solid_theme_color() {
+        let light = ai_background_color(false);
+        assert_eq!((light.A, light.R, light.G, light.B), (255, 243, 239, 231));
+        let dark = ai_background_color(true);
+        assert_eq!((dark.A, dark.R, dark.G, dark.B), (255, 15, 16, 19));
+    }
 }

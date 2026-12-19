@@ -48,6 +48,13 @@
   color-scheme: light;
 }
 
+html,
+body,
+#root {
+  background: var(--bg);
+  color: var(--text);
+  color-scheme: light;
+}
 [data-theme='dark'] {
   --text: #f1eee6;
   --text-dim: #b3afa6;
