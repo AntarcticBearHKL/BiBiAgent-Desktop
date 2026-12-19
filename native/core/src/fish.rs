@@ -3184,38 +3184,54 @@ impl FishEngine {
         };
         let mut saved: SavedChat = serde_json::from_str(&data).context("读取对话失败")?;
         // Older sidebar history entries only carried the overview step; fill
-        // in the evidence/tool rows from the cached bundle when it is present
-        // so opening history shows the whole process, not just the answer.
-        if saved.id.starts_with("sidebar-")
-            && !saved
+        // in the evidence/tool rows and recover the first quick-draft round
+        // from the cached bundle / raw quick response when possible.
+        if saved.id.starts_with("sidebar-") {
+            let has_process = saved
                 .agent
                 .steps
                 .iter()
-                .any(|step| is_sidebar_process_step(&step.id))
-        {
-            let bvid = saved.agent.bvid.trim().to_string();
-            let bvid = if bvid.is_empty() {
-                saved.id.trim_start_matches("sidebar-").to_string()
-            } else {
-                bvid
-            };
-            if let Some(bundle) = self.sidebar_bundle_get(&bvid) {
-                let fallback = saved.agent.model.clone();
-                let model = bundle
-                    .get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&fallback);
-                if let Some(updated) = apply_sidebar_overview(
-                    Some(saved.clone()),
-                    &bundle,
-                    model,
-                    None,
-                    None,
-                    0,
-                    now_ms(),
-                ) {
-                    if self.persist_sidebar_chat(&updated).is_ok() {
-                        saved = updated;
+                .any(|step| is_sidebar_process_step(&step.id));
+            let has_draft = saved
+                .agent
+                .steps
+                .iter()
+                .any(|step| step.id == "side-draft");
+            let has_overview = saved
+                .agent
+                .steps
+                .iter()
+                .any(|step| step.id == "side-overview");
+            let can_recover_draft =
+                !has_draft && has_overview && sidebar_legacy_draft_text(&saved.agent.steps).is_some();
+            if has_overview && (!has_process || can_recover_draft) {
+                let bvid = saved.agent.bvid.trim().to_string();
+                let bvid = if bvid.is_empty() {
+                    saved.id.trim_start_matches("sidebar-").to_string()
+                } else {
+                    bvid
+                };
+                let bundle = self
+                    .sidebar_bundle_get(&bvid)
+                    .or_else(|| sidebar_bundle_from_saved(&saved, &bvid));
+                if let Some(bundle) = bundle {
+                    let fallback = saved.agent.model.clone();
+                    let model = bundle
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&fallback);
+                    if let Some(updated) = apply_sidebar_overview(
+                        Some(saved.clone()),
+                        &bundle,
+                        model,
+                        None,
+                        None,
+                        0,
+                        now_ms(),
+                    ) {
+                        if self.persist_sidebar_chat(&updated).is_ok() {
+                            saved = updated;
+                        }
                     }
                 }
             }
@@ -14467,6 +14483,9 @@ fn sidebar_bundle_from_saved(saved: &SavedChat, bvid: &str) -> Option<serde_json
             saved
                 .messages
                 .get(1)
+                .filter(|message| {
+                    message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+                })
                 .and_then(|message| message.get("content"))
                 .and_then(serde_json::Value::as_str)
         })
@@ -14920,10 +14939,83 @@ fn sidebar_cached_process_steps(
     steps
 }
 
+/// Recover the quick-draft answer from the raw model response saved on the
+/// quick process row. Older history entries overwrote their only overview
+/// step with the enriched result, which lost the first simple version; this
+/// reconstructs it for the two-round transcript.
+fn sidebar_legacy_draft_text(steps: &[AgentStepView]) -> Option<String> {
+    let raw = steps
+        .iter()
+        .find(|step| step.id == "side-think-analyze")?
+        .output
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let response: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let content = response
+        .pointer("/choices/0/message/content")?
+        .as_str()?
+        .trim();
+    if let Some(parsed) = extract_json_object(content)
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+    {
+        if let Some(object) = parsed.as_object() {
+            let summary = sidebar_strip_disclaimers(&sidebar_clean_summary(
+                object
+                    .get("summary")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+            ));
+            let mut highlights = object
+                .get("highlights")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            highlights.truncate(SIDEBAR_QUICK_MAX_CLIPS);
+            if !summary.trim().is_empty() || !highlights.is_empty() {
+                let render = serde_json::json!({
+                    "summary": clip(&summary, 1_600),
+                    "highlights": highlights,
+                });
+                let rendered = sidebar_overview_text(&render);
+                if !rendered.trim().is_empty() {
+                    return Some(rendered);
+                }
+            }
+        }
+    }
+    let fallback = sidebar_strip_disclaimers(&sidebar_clean_summary(content));
+    if fallback.trim().is_empty() {
+        None
+    } else {
+        Some(clip(&fallback, 1_800))
+    }
+}
+
+/// Compare persisted steps while ignoring the `at` timestamp on the overview
+/// and draft assistant rows: every mutation refresh rebuilds those rows, but
+/// an unchanged refresh should stay read-only.
+fn sidebar_steps_same_for_history(left: &[AgentStepView], right: &[AgentStepView]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter().zip(right).all(|(a, b)| {
+        let mut a = a.clone();
+        let mut b = b.clone();
+        if a.id == "side-overview" || a.id == "side-draft" {
+            a.at = 0;
+            b.at = 0;
+        }
+        a == b
+    })
+}
+
 /// Insert or refresh the auto overview in a video's `生成-<视频名>` history
-/// conversation. Returns `None` when the persisted entry already carries the
-/// same overview/process steps and no new model usage arrived, so cached reads
-/// stay read-only.
+/// conversation. New generated histories keep the quick draft as a fixed
+/// first assistant round (`side-draft`) and the Agent Loop result as the
+/// second assistant round (`side-overview`). Returns `None` when nothing in
+/// the persisted entry changed and no new model usage arrived.
 fn apply_sidebar_overview(
     previous: Option<SavedChat>,
     bundle: &serde_json::Value,
@@ -14945,53 +15037,283 @@ fn apply_sidebar_overview(
     if overview.is_empty() {
         return None;
     }
-    let step_text = clip(&overview, 12_000);
-    let previous_step = previous
+    let final_text = clip(&overview, 12_000);
+    let fresh = fresh_steps.is_some();
+
+    let prev_steps: Vec<AgentStepView> = previous
         .as_ref()
-        .and_then(|saved| {
-            saved
-                .agent
-                .steps
-                .iter()
-                .find(|step| step.id == "side-overview")
-        })
+        .map(|saved| saved.agent.steps.clone())
+        .unwrap_or_default();
+    let old_draft_step = prev_steps
+        .iter()
+        .find(|step| step.id == "side-draft")
         .cloned();
-    let overview_changed = previous_step
+    let old_overview_step = prev_steps
+        .iter()
+        .find(|step| step.id == "side-overview")
+        .cloned();
+    let old_quick_think = prev_steps
+        .iter()
+        .find(|step| step.id == "side-think-analyze")
+        .cloned();
+    let old_process_all: Vec<AgentStepView> = prev_steps
+        .iter()
+        .filter(|step| is_sidebar_process_step(&step.id))
+        .cloned()
+        .collect();
+    let rest_steps: Vec<AgentStepView> = prev_steps
+        .iter()
+        .filter(|step| {
+            !is_sidebar_process_step(&step.id)
+                && step.id != "side-draft"
+                && step.id != "side-overview"
+        })
+        .cloned()
+        .collect();
+
+    let mut was_old_draft_only = false;
+    let (quick_process, enrich_process, draft_text) = if let Some(fresh_process) = fresh_steps {
+        (fresh_process, Vec::new(), Some(final_text.clone()))
+    } else {
+        let mut quick_process: Vec<AgentStepView> = old_process_all
+            .iter()
+            .filter(|step| !step.id.starts_with("side-enrich-"))
+            .cloned()
+            .collect();
+        let enrich_process: Vec<AgentStepView> = old_process_all
+            .iter()
+            .filter(|step| step.id.starts_with("side-enrich-"))
+            .cloned()
+            .collect();
+        if quick_process.is_empty() {
+            quick_process = sidebar_cached_process_steps(bundle, fallback_model, at_ms);
+        }
+        let previous_phase = previous
+            .as_ref()
+            .and_then(|saved| saved.sidebar_bundle.as_ref())
+            .and_then(|saved| saved.get("phase"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if let Some(draft) = old_draft_step.as_ref() {
+            let text = draft.thinking.trim();
+            (
+                quick_process,
+                enrich_process,
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(draft.thinking.clone())
+                },
+            )
+        } else if let Some(old_final) = old_overview_step.as_ref() {
+            let legacy_draft = sidebar_legacy_draft_text(&prev_steps);
+            if previous_phase == "draft" && enrich_process.is_empty() {
+                was_old_draft_only = true;
+                (quick_process, enrich_process, Some(old_final.thinking.clone()))
+            } else if let Some(text) = legacy_draft {
+                if enrich_process.is_empty() && text.trim() == final_text.trim() {
+                    was_old_draft_only = true;
+                }
+                (quick_process, enrich_process, Some(text))
+            } else {
+                (quick_process, enrich_process, None)
+            }
+        } else {
+            (quick_process, enrich_process, None)
+        }
+    };
+    let draft_text = draft_text
+        .map(|text| clip(&text, 12_000))
+        .filter(|text| !text.trim().is_empty());
+
+    let has_mutation_step = enrich_process.iter().any(|step| {
+        step.kind == "tool_call"
+            && matches!(
+                step.tool.as_str(),
+                "overview_add"
+                    | "overview_update"
+                    | "overview_remove"
+                    | "clip_add"
+                    | "clip_update"
+                    | "clip_remove"
+            )
+    });
+    let include_final = match draft_text.as_deref() {
+        None => true,
+        Some(_) if fresh => false,
+        Some(_) if was_old_draft_only && enrich_process.is_empty() => false,
+        Some(draft) => {
+            old_overview_step.is_some()
+                || draft.trim() != final_text.trim()
+                || has_mutation_step
+        }
+    };
+
+    let draft_step: Option<AgentStepView> = draft_text.as_deref().map(|text| {
+        if !fresh {
+            if let Some(mut existing) = old_draft_step.clone() {
+                existing.id = "side-draft".to_string();
+                existing.kind = "assistant".to_string();
+                existing.title = "Agent 初稿".to_string();
+                existing.state = "ok".to_string();
+                existing.detail = clip(&collapse_ws(text), 180);
+                existing.thinking = text.to_string();
+                existing.tool = "assistant".to_string();
+                return existing;
+            }
+        }
+        let (draft_ms, draft_tokens, draft_at) = if fresh {
+            (
+                elapsed_ms,
+                asked
+                    .map(|asked| asked.tokens_in.saturating_add(asked.tokens_out))
+                    .unwrap_or(0),
+                at_ms,
+            )
+        } else {
+            (
+                old_quick_think
+                    .as_ref()
+                    .map(|step| step.ms)
+                    .unwrap_or(0),
+                old_quick_think
+                    .as_ref()
+                    .map(|step| step.tokens)
+                    .unwrap_or(0),
+                old_quick_think
+                    .as_ref()
+                    .map(|step| step.at.saturating_add(1))
+                    .unwrap_or(at_ms),
+            )
+        };
+        AgentStepView {
+            id: "side-draft".to_string(),
+            at: draft_at,
+            kind: "assistant".to_string(),
+            title: "Agent 初稿".to_string(),
+            state: "ok".to_string(),
+            detail: clip(&collapse_ws(text), 180),
+            thinking: text.to_string(),
+            tool: "assistant".to_string(),
+            ms: draft_ms,
+            tokens: draft_tokens,
+            ..AgentStepView::default()
+        }
+    });
+
+    let final_step: Option<AgentStepView> = if include_final {
+        let enrich_ms = enrich_process
+            .iter()
+            .filter(|step| step.kind == "thinking")
+            .map(|step| step.ms)
+            .sum::<u64>();
+        let enrich_tokens = enrich_process
+            .iter()
+            .filter(|step| step.kind == "thinking")
+            .map(|step| step.tokens)
+            .sum::<u64>();
+        let fallback_ms = if asked.is_some() {
+            elapsed_ms
+        } else {
+            old_overview_step
+                .as_ref()
+                .map(|step| step.ms)
+                .unwrap_or(0)
+        };
+        let fallback_tokens = if let Some(asked) = asked {
+            asked.tokens_in.saturating_add(asked.tokens_out)
+        } else {
+            old_overview_step
+                .as_ref()
+                .map(|step| step.tokens)
+                .unwrap_or(0)
+        };
+        let (step_ms, step_tokens) = if enrich_ms > 0 || enrich_tokens > 0 {
+            (enrich_ms, enrich_tokens)
+        } else {
+            (fallback_ms, fallback_tokens)
+        };
+        Some(AgentStepView {
+            id: "side-overview".to_string(),
+            at: at_ms,
+            kind: "assistant".to_string(),
+            title: if draft_text.is_some() {
+                "Agent 定稿".to_string()
+            } else {
+                "Agent".to_string()
+            },
+            state: "ok".to_string(),
+            detail: clip(&collapse_ws(&overview), 180),
+            thinking: final_text.clone(),
+            tool: "assistant".to_string(),
+            ms: step_ms,
+            tokens: step_tokens,
+            ..AgentStepView::default()
+        })
+    } else {
+        None
+    };
+
+    let mut new_steps = quick_process;
+    if let Some(step) = draft_step {
+        new_steps.push(step);
+    }
+    new_steps.extend(enrich_process);
+    if let Some(step) = final_step {
+        new_steps.push(step);
+    }
+    new_steps.extend(rest_steps);
+
+    let system_message = previous
         .as_ref()
-        .map(|step| step.thinking != step_text)
-        .unwrap_or(true);
-    let previous_overview_message = previous
-        .as_ref()
-        .and_then(|saved| saved.messages.get(1))
+        .and_then(|saved| saved.messages.first())
         .filter(|message| {
-            message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+            message.get("role").and_then(serde_json::Value::as_str) == Some("system")
+        })
+        .cloned()
+        .unwrap_or_else(|| {
+            serde_json::json!({ "role": "system", "content": SIDEBAR_ASK_SYSTEM })
         });
-    let message_changed = previous_overview_message
-        .and_then(|message| message.get("content").and_then(serde_json::Value::as_str))
-        .map(|content| content != overview)
-        .unwrap_or(true);
-    let has_existing_process = previous
+    let qa_messages: Vec<serde_json::Value> = previous
         .as_ref()
         .map(|saved| {
             saved
-                .agent
-                .steps
+                .messages
                 .iter()
-                .any(|step| is_sidebar_process_step(&step.id))
+                .skip(1)
+                .skip_while(|message| {
+                    message.get("role").and_then(serde_json::Value::as_str) != Some("user")
+                })
+                .cloned()
+                .collect()
         })
-        .unwrap_or(false);
-    let fresh_process = fresh_steps;
-    let process_changed = fresh_process.is_some() || !has_existing_process;
+        .unwrap_or_default();
+    let mut new_messages = vec![system_message];
+    if let Some(draft) = draft_text.as_deref() {
+        new_messages.push(serde_json::json!({ "role": "assistant", "content": draft }));
+    }
+    if include_final {
+        new_messages.push(serde_json::json!({ "role": "assistant", "content": overview }));
+    }
+    new_messages.extend(qa_messages);
+
     let mut snapshot = bundle.clone();
     sidebar_ensure_structured(&mut snapshot);
+    let steps_changed = previous
+        .as_ref()
+        .map(|saved| !sidebar_steps_same_for_history(&saved.agent.steps, &new_steps))
+        .unwrap_or(true);
+    let messages_changed = previous
+        .as_ref()
+        .map(|saved| saved.messages != new_messages)
+        .unwrap_or(true);
     let bundle_changed = previous
         .as_ref()
         .and_then(|saved| saved.sidebar_bundle.as_ref())
         .map(|saved| saved != &snapshot)
         .unwrap_or(true);
-    if !overview_changed
-        && !message_changed
-        && !process_changed
+    if !steps_changed
+        && !messages_changed
         && !bundle_changed
         && asked.is_none()
         && previous.is_some()
@@ -15084,54 +15406,7 @@ fn apply_sidebar_overview(
         if agent.system_prompt.trim().is_empty() {
             agent.system_prompt = SIDEBAR_ASK_SYSTEM.to_string();
         }
-        let previous_index = agent.steps.iter().position(|step| step.id == "side-overview");
-        let step_ms = if asked.is_some() {
-            elapsed_ms
-        } else {
-            previous_index.map(|index| agent.steps[index].ms).unwrap_or(0)
-        };
-        let step_tokens = if let Some(asked) = asked {
-            asked.tokens_in.saturating_add(asked.tokens_out)
-        } else {
-            previous_index
-                .map(|index| agent.steps[index].tokens)
-                .unwrap_or(0)
-        };
-        let step = AgentStepView {
-            id: "side-overview".to_string(),
-            at: at_ms,
-            kind: "assistant".to_string(),
-            title: "Agent".to_string(),
-            state: "ok".to_string(),
-            detail: clip(&collapse_ws(&overview), 180),
-            thinking: step_text,
-            tool: "assistant".to_string(),
-            ms: step_ms,
-            tokens: step_tokens,
-            ..AgentStepView::default()
-        };
-        let old_steps = std::mem::take(&mut agent.steps);
-        let existing_process: Vec<AgentStepView> = old_steps
-            .iter()
-            .filter(|step| is_sidebar_process_step(&step.id))
-            .cloned()
-            .collect();
-        let mut rest: Vec<AgentStepView> = old_steps
-            .into_iter()
-            .filter(|step| !is_sidebar_process_step(&step.id) && step.id != "side-overview")
-            .collect();
-        let fresh_process = fresh_process.unwrap_or_default();
-        let process = if !fresh_process.is_empty() {
-            fresh_process
-        } else if has_existing_process {
-            existing_process
-        } else {
-            sidebar_cached_process_steps(bundle, model, at_ms)
-        };
-        let mut steps = process;
-        steps.push(step);
-        steps.append(&mut rest);
-        agent.steps = steps;
+        agent.steps = new_steps;
         agent.state = "idle".to_string();
         let turns = agent
             .steps
@@ -15140,6 +15415,8 @@ fn apply_sidebar_overview(
             .count();
         agent.note = if turns > 0 {
             format!("AI 陪看 · 速览 + {turns} 轮问答")
+        } else if !include_final && draft_text.is_some() {
+            "AI 陪看 · 快速初稿".to_string()
         } else {
             "AI 陪看 · 速览".to_string()
         };
@@ -15158,32 +15435,7 @@ fn apply_sidebar_overview(
         }
         agent.updated_at = now();
     }
-
-    let has_system = saved
-        .messages
-        .first()
-        .and_then(|message| message.get("role"))
-        .and_then(serde_json::Value::as_str)
-        == Some("system");
-    if !has_system {
-        saved.messages.insert(
-            0,
-            serde_json::json!({ "role": "system", "content": SIDEBAR_ASK_SYSTEM }),
-        );
-    }
-    let overview_message = serde_json::json!({ "role": "assistant", "content": overview });
-    let overview_at_one = saved
-        .messages
-        .get(1)
-        .and_then(|message| message.get("role"))
-        .and_then(serde_json::Value::as_str)
-        == Some("assistant");
-    if overview_at_one {
-        saved.messages[1] = overview_message;
-    } else {
-        let at = 1.min(saved.messages.len());
-        saved.messages.insert(at, overview_message);
-    }
+    saved.messages = new_messages;
     saved.tokens_in = saved.agent.tokens_in;
     saved.tokens_out = saved.agent.tokens_out;
     saved.tokens_cached = saved.agent.tokens_cached;
@@ -15192,7 +15444,6 @@ fn apply_sidebar_overview(
     saved.sidebar_bundle = Some(snapshot);
     Some(saved)
 }
-
 fn sidebar_content_type(opened: &OpenedVideo) -> &'static str {
     let text = format!("{} {}", opened.tname, opened.title);
     if ["菜谱", "美食", "烹饪", "食谱"].iter().any(|key| text.contains(key)) {
@@ -23100,6 +23351,360 @@ mod tests {
         if !saved.work_dir.trim().is_empty() {
             let _ = std::fs::remove_dir_all(&saved.work_dir);
         }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_history_shows_quick_draft_then_agent_loop_result() {
+        let path = temp_db("sidebar-two-rounds");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarTwoRounds";
+        let quick_bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": "两轮测试视频",
+            "up_name": "测试UP",
+            "cover": "",
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 1,
+            "phase": "draft",
+            "overview": [{"id": "s1", "text": "这是最快的简易初稿，只说了主题。"}],
+            "clips": [{"id": "c10000", "start_s": 10.0, "title": "开场", "reason": "先看开场"}],
+            "summary": "",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        let quick_asked = Asked {
+            content: "{}".to_string(),
+            reasoning: String::new(),
+            tokens_in: 400,
+            tokens_out: 60,
+            tokens_cached: 0,
+            cost_cny: 0.001,
+            response: String::new(),
+        };
+        let quick_process = vec![AgentStepView {
+            id: "side-think-analyze".to_string(),
+            at: 1,
+            kind: "thinking".to_string(),
+            title: "思考".to_string(),
+            meta: "test-model".to_string(),
+            state: "ok".to_string(),
+            detail: "快速初稿 · 输入 400 tok · 输出 60 tok · 1 个片段".to_string(),
+            thinking: "模型用少量材料直接生成了快速初稿。".to_string(),
+            tool: "deepseek".to_string(),
+            ms: 1_200,
+            tokens: 460,
+            ..AgentStepView::default()
+        }];
+        let draft_saved = apply_sidebar_overview(
+            None,
+            &quick_bundle,
+            "test-model",
+            Some(quick_process),
+            Some(&quick_asked),
+            1_200,
+            1_100,
+        )
+        .expect("quick draft history");
+        let draft_ids: Vec<&str> = draft_saved
+            .agent
+            .steps
+            .iter()
+            .map(|step| step.id.as_str())
+            .collect();
+        assert_eq!(draft_ids, vec!["side-think-analyze", "side-draft"]);
+        let draft_step = draft_saved.agent.steps.last().expect("draft step");
+        assert_eq!(draft_step.title, "Agent 初稿");
+        assert!(draft_step.thinking.contains("这是最快的简易初稿"));
+        assert_eq!(draft_step.ms, 1_200);
+        assert_eq!(draft_step.tokens, 460);
+        assert_eq!(draft_saved.messages.len(), 2);
+        assert_eq!(draft_saved.messages[1]["role"].as_str(), Some("assistant"));
+        assert_eq!(
+            draft_saved.messages[1]["content"].as_str(),
+            Some(draft_step.thinking.as_str())
+        );
+        engine
+            .persist_sidebar_chat(&draft_saved)
+            .expect("persist draft history");
+
+        let enrich_think = AgentStepView {
+            id: "side-enrich-2-1-t1-think".to_string(),
+            at: 2_000,
+            kind: "thinking".to_string(),
+            title: "思考".to_string(),
+            meta: "test-model".to_string(),
+            state: "ok".to_string(),
+            detail: "Agent 编辑 · 第 1 轮 · 输入 500 tok · 输出 100 tok · 1 个工具调用"
+                .to_string(),
+            thinking: "第 1 轮直接通过工具更新右侧 JSON：overview_update".to_string(),
+            tool: "deepseek".to_string(),
+            ms: 2_400,
+            tokens: 600,
+            ..AgentStepView::default()
+        };
+        engine
+            .sidebar_append_process_steps(
+                bvid,
+                &[enrich_think],
+                Some((500, 100, 0, 0.0012, 2_400)),
+            )
+            .expect("append enrich thinking");
+        let args = serde_json::json!({
+            "id": "s1",
+            "text": "这是 Agent Loop 完善后的最终速览，补充了关键内容。"
+        });
+        let payload = serde_json::json!({
+            "ok": true,
+            "revision": 2,
+            "result": {"action": "overview_update", "id": "s1"},
+            "state": {}
+        });
+        let tool_steps = sidebar_tool_steps(
+            "side-enrich-2-1-t1-c0",
+            "细化速览段落",
+            "overview_update",
+            &args,
+            &payload,
+            "s1 · 24 字 · 这是 Agent Loop 完善后的最终速览",
+            8,
+            2_500,
+        );
+        engine
+            .sidebar_append_process_steps(bvid, &tool_steps, None)
+            .expect("append enrich tool");
+
+        let final_bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": "两轮测试视频",
+            "up_name": "测试UP",
+            "cover": "",
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 2,
+            "phase": "enriching",
+            "overview": [
+                {"id": "s1", "text": "这是 Agent Loop 完善后的最终速览，补充了关键内容。"},
+                {"id": "s2", "text": "第二段补上结尾和结论。"}
+            ],
+            "clips": [
+                {"id": "c10000", "start_s": 10.0, "title": "开场", "reason": "先看开场"},
+                {"id": "c30000", "start_s": 30.0, "title": "关键反转", "reason": "补充论证"}
+            ],
+            "summary": "",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        assert!(engine
+            .record_sidebar_overview(&final_bundle, "test-model", None, None, 0)
+            .expect("persist final round"));
+        let saved: SavedChat = serde_json::from_str(
+            &engine
+                .db
+                .lock()
+                .expect("db lock")
+                .query_row(
+                    "SELECT data FROM chats WHERE id = 'sidebar-BV1SidebarTwoRounds'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .expect("saved chat"),
+        )
+        .expect("parse saved chat");
+        let ids: Vec<&str> = saved
+            .agent
+            .steps
+            .iter()
+            .map(|step| step.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "side-think-analyze",
+                "side-draft",
+                "side-enrich-2-1-t1-think",
+                "side-enrich-2-1-t1-c0-call",
+                "side-enrich-2-1-t1-c0-result",
+                "side-overview",
+            ]
+        );
+        let saved_draft = &saved.agent.steps[1];
+        assert_eq!(saved_draft.title, "Agent 初稿");
+        assert!(saved_draft.thinking.contains("这是最快的简易初稿"));
+        assert!(!saved_draft.thinking.contains("Agent Loop 完善后的最终速览"));
+        let saved_final = saved.agent.steps.last().expect("final step");
+        assert_eq!(saved_final.id, "side-overview");
+        assert_eq!(saved_final.title, "Agent 定稿");
+        assert!(saved_final.thinking.contains("这是 Agent Loop 完善后的最终速览"));
+        assert!(saved_final.thinking.contains("第二段补上结尾和结论"));
+        assert!(!saved_final.thinking.contains("这是最快的简易初稿"));
+        assert_eq!(saved_final.ms, 2_400);
+        assert_eq!(saved_final.tokens, 600);
+        assert_eq!(saved.messages.len(), 3);
+        assert_eq!(saved.messages[0]["role"].as_str(), Some("system"));
+        assert_eq!(saved.messages[1]["role"].as_str(), Some("assistant"));
+        assert_eq!(saved.messages[2]["role"].as_str(), Some("assistant"));
+        assert_eq!(
+            saved.messages[1]["content"].as_str(),
+            Some(saved_draft.thinking.as_str())
+        );
+        assert_eq!(
+            saved.messages[2]["content"].as_str(),
+            Some(saved_final.thinking.as_str())
+        );
+        assert_eq!(saved.agent.tokens_in, 900);
+        assert_eq!(saved.agent.tokens_out, 160);
+        assert_eq!(saved.agent.model_ms, 3_600);
+
+        engine
+            .select_chat("sidebar-BV1SidebarTwoRounds")
+            .expect("select two-round chat");
+        let live = engine
+            .agent
+            .lock()
+            .expect("agent lock")
+            .as_ref()
+            .cloned()
+            .expect("live agent");
+        assert_eq!(live.steps.len(), 6);
+        assert_eq!(live.steps[1].id, "side-draft");
+        assert_eq!(live.steps[1].title, "Agent 初稿");
+        assert_eq!(live.steps[5].id, "side-overview");
+        assert_eq!(live.steps[5].title, "Agent 定稿");
+        if !saved.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&saved.work_dir);
+        }
+        drop(live);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_legacy_history_recovers_quick_draft_round() {
+        let path = temp_db("sidebar-legacy-two-rounds");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarLegacyTwoRound";
+        let quick_content = serde_json::json!({
+            "summary": "旧版快速初稿只说了主题。",
+            "highlights": [{"start_s": 5, "title": "开头", "reason": "理由朴素"}]
+        })
+        .to_string();
+        let quick_response = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": quick_content},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20}
+        })
+        .to_string();
+        let final_rendered = "最终速览第一段。\n\n最终速览第二段。\n\n片段导引：\n· 0:30 最终片段：完整理由";
+        let work_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-two-rounds");
+        let _ = std::fs::create_dir_all(&work_dir);
+        let mut agent = AgentView::begin_chat("test-model");
+        agent.set_video(bvid, "旧版两轮视频", "测试UP", "", 120);
+        agent.steps = vec![
+            AgentStepView {
+                id: "side-think-analyze".to_string(),
+                at: 1,
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: "test-model".to_string(),
+                state: "ok".to_string(),
+                detail: "快速初稿".to_string(),
+                thinking: "快速初稿".to_string(),
+                output: quick_response.clone(),
+                tool: "deepseek".to_string(),
+                ms: 900,
+                tokens: 120,
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-overview".to_string(),
+                at: 2,
+                kind: "assistant".to_string(),
+                title: "Agent".to_string(),
+                state: "ok".to_string(),
+                detail: final_rendered.to_string(),
+                thinking: final_rendered.to_string(),
+                tool: "assistant".to_string(),
+                ..AgentStepView::default()
+            },
+        ];
+        let legacy = SavedChat {
+            id: format!("sidebar-{bvid}"),
+            title: "生成-旧版两轮视频".to_string(),
+            agent,
+            messages: vec![
+                serde_json::json!({"role": "system", "content": "system"}),
+                serde_json::json!({"role": "assistant", "content": final_rendered}),
+            ],
+            work_dir: work_dir.to_string_lossy().to_string(),
+            session: "test-session".to_string(),
+            ..SavedChat::default()
+        };
+        engine
+            .persist_sidebar_chat(&legacy)
+            .expect("persist legacy entry");
+        engine
+            .select_chat(&format!("sidebar-{bvid}"))
+            .expect("migrate legacy entry on select");
+        let live = engine
+            .agent
+            .lock()
+            .expect("agent lock")
+            .as_ref()
+            .cloned()
+            .expect("live agent");
+        let ids: Vec<&str> = live.steps.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(ids, vec!["side-think-analyze", "side-draft", "side-overview"]);
+        let draft = &live.steps[1];
+        assert_eq!(draft.title, "Agent 初稿");
+        assert!(draft.thinking.contains("旧版快速初稿只说了主题。"));
+        assert!(draft.thinking.contains("· 0:05 开头：理由朴素"));
+        assert_eq!(draft.ms, 900);
+        assert_eq!(draft.tokens, 120);
+        let final_step = live.steps.last().expect("final step");
+        assert_eq!(final_step.title, "Agent 定稿");
+        assert!(final_step.thinking.contains("最终速览第一段"));
+        assert_eq!(live.steps[0].output.len(), quick_response.len());
+        let stored: SavedChat = serde_json::from_str(
+            &engine
+                .db
+                .lock()
+                .expect("db lock")
+                .query_row(
+                    "SELECT data FROM chats WHERE id = ?1",
+                    params![format!("sidebar-{bvid}")],
+                    |row| row.get::<_, String>(0),
+                )
+                .expect("stored migrated chat"),
+        )
+        .expect("parse migrated chat");
+        assert_eq!(stored.messages.len(), 3);
+        assert_eq!(
+            stored.messages[1]["content"].as_str(),
+            Some(draft.thinking.as_str())
+        );
+        assert_eq!(
+            stored.messages[2]["content"].as_str(),
+            Some(final_step.thinking.as_str())
+        );
+        assert!(stored.sidebar_bundle.is_some());
+        let _ = std::fs::remove_dir_all(&work_dir);
+        drop(live);
         drop(engine);
         cleanup(&path);
     }

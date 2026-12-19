@@ -659,7 +659,7 @@ function AgentReplyFold({
         onClick={() => setOpen((value) => !value)}
       >
         <span className={`agent-fold-dot${running ? ' running' : ''}`} />
-        <span className="agent-fold-title">Agent</span>
+        <span className="agent-fold-title">{step.title || 'Agent'}</span>
         {running ? <span className="agent-fold-state">正在生成</span> : null}
         <span className="agent-fold-meta">{text.length} 字符</span>
         {step.ms ? <span className="agent-timing" title="花费时间">{formatMs(step.ms)}</span> : null}
@@ -910,9 +910,19 @@ function AgentProcessGroup({
     (row) => row.step.state === 'failed' || row.step.kind === 'error',
   );
   const running = rows.some((row) => row.step.state === 'running');
+  const quickDraft = rows.some(
+    (row) => row.step.id === 'side-think-analyze' || row.step.id.startsWith('side-tool-'),
+  );
+  const agentLoop = rows.some((row) => row.step.id.startsWith('side-enrich-'));
+  const title =
+    quickDraft && !agentLoop
+      ? '快速初稿 · 思考与工具调用'
+      : agentLoop && !quickDraft
+        ? 'Agent Loop · 思考与工具调用'
+        : '思考和工具调用';
   return (
     <AgentFold
-      title="思考和工具调用"
+      title={title}
       meta={`${rows.length} 项${totalMs > 0 ? ` · ${formatMs(totalMs)}` : ''}`}
       className={`agent-process-group${running ? ' running' : ''}${failed ? ' failed' : ''}`}
     >
@@ -1105,12 +1115,14 @@ export function AgentTrace({
             );
           }
           const { key, step, index } = block.row;
+          const generatedRound =
+            step.title === 'Agent 初稿' || step.title === 'Agent 定稿';
           return step.kind === 'user' || step.kind === 'assistant' ? (
             <ChatMessage
               key={key}
               step={step}
               index={index}
-              defaultOpen={foldAll ? false : index === lastAssistant}
+              defaultOpen={foldAll ? false : generatedRound || index === lastAssistant}
               foldAll={foldAll}
             />
           ) : (
