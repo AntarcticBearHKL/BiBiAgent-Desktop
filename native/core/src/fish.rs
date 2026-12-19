@@ -12684,9 +12684,9 @@ JSON 格式：
 - 不要输出 verdict、是否值得看、推荐指数、评分、要点列表或标签。
 - 这是初稿，写得简短、直接、可用即可。"#;
 
-const SIDEBAR_AGENT_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”编辑 Agent，负责把当前视频的快速初稿逐步完善成完整、好读的速览，并实时维护右侧 JSON 数据。用户只看右侧由工具调用直接写入的 JSON，不需要你的自然语言回复。
+const SIDEBAR_AGENT_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”编辑 Agent，也是用户正常的 Bilibili Agent 对话：你和主 Agent 对话使用同一套完整工具（video_keywords、watch_clip、open_video、make_poster、知识库、收藏夹、私信、搜索、工作区等全部可用），同时负责把当前视频的速览和片段实时维护到右侧 JSON。
 工作方式：
-- 初始 JSON 和视频材料已经给出。第一轮必须直接调用修改工具更新 JSON，让用户马上看到更完整的速览和片段，不要先只调用读取工具。
+- 初始 JSON 和视频材料已经给出。第一轮必须直接调用修改工具更新 JSON，让用户马上看到更完整的速览和片段，不要先只调用读取工具。需要查关键词、看画面、做画报或使用任何其他工具时直接调用，不要因为没有专用说明就放弃。
 - 用 overview_add / overview_update / overview_remove 维护速览自然段，用 clip_add / clip_update / clip_remove 维护片段导引：通常保留 2–4 个最值得跳转的时间点，若确有更多独立高能点可继续用 clip_add 添加，不设数量上限，也不要凑数或重复同一时间点。保留初始 JSON 里仍然正确的 id 和内容，直接扩写、细化、增删。
 - 初始材料已包含视频信息、简介、官方字幕节选和弹幕高能段。只有确实缺少某段字幕、弹幕、评论细节时才调用读取工具（subtitles / danmaku / comments / video_peaks）；不要重复读取已经给出的内容。
 - 每次回复都尽量直接附带修改工具调用，可以一次连续调用多个工具；每次修改工具返回里的 state 是最新 JSON。不要只在回复正文里写 JSON，必须通过工具修改。
@@ -13526,64 +13526,16 @@ fn sidebar_followup_input(
 }
 
 fn sidebar_agent_tool_definitions() -> serde_json::Value {
+    let mut tools = agent_tools::chat_tool_definitions();
+    let extra = sidebar_mutation_tool_definitions();
+    if let (Some(items), Some(extra)) = (tools.as_array_mut(), extra.as_array()) {
+        items.extend(extra.iter().cloned());
+    }
+    tools
+}
+
+fn sidebar_mutation_tool_definitions() -> serde_json::Value {
     serde_json::json!([
-        {
-            "type": "function",
-            "function": {
-                "name": "subtitles",
-                "description": "读取当前视频某一时间段内的官方字幕节选（按时间顺序）。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "start_s": { "type": "number", "description": "开始秒数，默认 0" },
-                        "window_s": { "type": "number", "description": "窗口长度秒数，默认 120，最大 300" }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "danmaku",
-                "description": "读取当前视频某一时间段内的弹幕样本，用来确认高能片段和观众反应。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "start_s": { "type": "number", "description": "开始秒数，默认 0" },
-                        "window_s": { "type": "number", "description": "窗口长度秒数，默认 120，最大 300" },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "最多返回条数，默认 80" }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "comments",
-                "description": "读取当前视频的热门评论，了解观众关注点。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 40, "description": "最多返回条数，默认 20" }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "video_peaks",
-                "description": "统计当前视频弹幕最密集的时间段（30 秒一桶），返回高能时间点和样本。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": []
-                }
-            }
-        },
         {
             "type": "function",
             "function": {
@@ -13689,7 +13641,7 @@ fn sidebar_agent_request(
         "tools": tools,
         "tool_choice": "auto",
         "temperature": 0.3,
-        "max_tokens": 2_000,
+        "max_tokens": 16_000,
         "thinking": { "type": "disabled" },
         "stream": false,
     })
@@ -16151,128 +16103,149 @@ impl FishEngine {
         Err(last_error.unwrap_or_else(|| anyhow!("模型调用失败")))
     }
 
-    fn sidebar_tool_window(opened: &OpenedVideo, args: &serde_json::Value) -> (f64, f64) {
-        let duration = opened.duration_s.max(1) as f64;
-        let start = args
-            .get("start_s")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0)
-            .clamp(0.0, duration);
-        let window = args
-            .get("window_s")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(120.0)
-            .clamp(10.0, 300.0);
-        (start, (start + window).min(duration))
-    }
-
-    fn sidebar_tool_subtitles(
-        opened: &OpenedVideo,
-        args: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let (start_s, end_s) = Self::sidebar_tool_window(opened, args);
-        let local: Vec<crate::fishwatch::transcript::Segment> = opened
-            .cues
-            .iter()
-            .filter(|cue| cue.end_s >= start_s && cue.start_s <= end_s)
-            .cloned()
-            .collect();
-        let text = sidebar_cue_lines(&local, 60, 5_000);
-        Ok(serde_json::json!({
-            "ok": true,
-            "start_s": start_s,
-            "end_s": end_s,
-            "total": local.len(),
-            "text": text,
-        }))
-    }
-
-    async fn sidebar_tool_danmaku(
-        session: Option<&Arc<Session>>,
-        opened: &OpenedVideo,
-        args: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let session = session.ok_or_else(|| anyhow!("读取弹幕需要在线会话"))?;
-        let (start_s, end_s) = Self::sidebar_tool_window(opened, args);
-        let limit = args
-            .get("limit")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(80)
-            .clamp(1, 200) as usize;
-        let rows = session
-            .danmaku_range(opened.cid, start_s.floor() as u64, end_s.ceil() as u64)
-            .await;
-        let total = rows.len();
-        let items: Vec<serde_json::Value> = agent_tools::sample_danmaku(&rows, limit)
-            .into_iter()
-            .filter_map(|item| {
-                let text = clip(item.text.trim(), 80);
-                if text.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::json!({
-                        "at_s": (item.progress_ms as f64 / 1000.0 * 10.0).round() / 10.0,
-                        "text": text,
-                    }))
-                }
+    fn sidebar_chat_work_dir(&self, bvid: &str) -> PathBuf {
+        let entry_id = format!("sidebar-{}", sidebar_safe_id(bvid));
+        let saved_dir = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT data FROM chats WHERE id = ?1",
+                    params![entry_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
             })
-            .collect();
-        Ok(serde_json::json!({
-            "ok": true,
-            "start_s": start_s,
-            "end_s": end_s,
-            "total": total,
-            "items": items,
-        }))
+            .and_then(|data| serde_json::from_str::<SavedChat>(&data).ok())
+            .map(|saved| saved.work_dir.trim().to_string())
+            .filter(|dir| !dir.is_empty());
+        match saved_dir {
+            Some(dir) => PathBuf::from(dir),
+            None => std::env::temp_dir()
+                .join("bibiagent-fish-chat")
+                .join(format!("chat-{entry_id}")),
+        }
     }
 
-    async fn sidebar_tool_comments(
-        session: Option<&Arc<Session>>,
-        opened: &OpenedVideo,
-        args: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let session = session.ok_or_else(|| anyhow!("读取评论需要在线会话"))?;
-        let limit = args
-            .get("limit")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(20)
-            .clamp(1, 40) as usize;
-        let (rows, total) = agent_tools::fetch_comments(session.as_ref(), opened.aid, true, limit)
-            .await?;
-        let items: Vec<serde_json::Value> = rows
-            .into_iter()
-            .take(limit)
-            .map(|comment| {
-                serde_json::json!({
-                    "user": clip(comment.user.trim(), 24),
-                    "like": comment.like,
-                    "text": clip(comment.text.trim(), 240),
-                })
-            })
-            .collect();
-        Ok(serde_json::json!({
-            "ok": true,
-            "total": total,
-            "items": items,
-        }))
-    }
-
-    async fn sidebar_tool_peaks(
-        session: Option<&Arc<Session>>,
-        opened: &OpenedVideo,
-    ) -> Result<serde_json::Value> {
-        let session = session.ok_or_else(|| anyhow!("统计弹幕高能段需要在线会话"))?;
-        let (_, items) = Self::sidebar_peaks(session.as_ref(), opened).await;
-        Ok(serde_json::json!({
-            "ok": true,
-            "peaks": items,
-        }))
-    }
-
-    async fn sidebar_run_agent_tool(
+    /// Tool state for a sidebar Agent Loop. It starts with the current video
+    /// already opened, so every tool that accepts an optional bvid defaults to
+    /// the video being watched, and keeps a per-run folder for clip sheets.
+    fn sidebar_agent_state(
         &self,
-        session: Option<&Arc<Session>>,
         opened: &OpenedVideo,
+        run_tag: &str,
+    ) -> Option<AgentRunState> {
+        let work_dir = self
+            .sidebar_chat_work_dir(&opened.bvid)
+            .join("tools")
+            .join(run_tag);
+        if let Err(error) = std::fs::create_dir_all(&work_dir) {
+            crate::debug_log(&format!(
+                "sidebar tool work dir failed bvid={}: {error:#}",
+                opened.bvid
+            ));
+            return None;
+        }
+        Some(AgentRunState {
+            opened: Some(opened.clone()),
+            movie: None,
+            movie_bvid: String::new(),
+            work_dir,
+            clip_count: 0,
+            clips: Vec::new(),
+            network_bytes: 0,
+            system_prompt: SIDEBAR_AGENT_SYSTEM.to_string(),
+            user_prompt: String::new(),
+            total_in: 0,
+            total_out: 0,
+            rate: None,
+            no_candidates: false,
+            chat: true,
+        })
+    }
+
+    /// Run any main-chat tool (video_keywords, watch_clip, make_poster,
+    /// knowledge, favorites, search, workspace, …) with the same executor the
+    /// normal Agent conversation uses. The sync executor runs on a plain OS
+    /// thread so its internal `runtime().block_on` never nests inside the
+    /// async sidebar task.
+    async fn sidebar_execute_general_tool(
+        self: &Arc<Self>,
+        session: Option<&Arc<Session>>,
+        config: &EngineConfig,
+        state: &mut Option<AgentRunState>,
+        call: &AgentToolCall,
+        step_id: &str,
+    ) -> Result<AgentToolOutcome> {
+        let session = session
+            .ok_or_else(|| {
+                anyhow!(
+                    "{} 需要在线会话",
+                    agent_tools::tool_label(&call.name)
+                )
+            })?
+            .clone();
+        let mut tool_state = state
+            .take()
+            .ok_or_else(|| anyhow!("工具运行状态不可用"))?;
+        let engine = self.clone();
+        let config = config.clone();
+        let call = call.clone();
+        let step_id = step_id.to_string();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.execute_agent_tool_with_retry(
+                    &config,
+                    &session,
+                    &mut tool_state,
+                    &call,
+                    &step_id,
+                )
+            }));
+            let outcome = match outcome {
+                Ok(result) => result,
+                Err(_) => Err(anyhow!("工具调用线程异常终止")),
+            };
+            let _ = tx.send((tool_state, outcome));
+        });
+        let (tool_state, outcome) = rx
+            .await
+            .map_err(|_| anyhow!("工具调用线程已终止"))?;
+        *state = Some(tool_state);
+        outcome
+    }
+
+    /// Keep the file paths behind image keys produced by watch_clip/its
+    /// contact sheets inside the persisted sidebar history entry.
+    fn sidebar_capture_images(&self, saved: &mut SavedChat) {
+        let keys: Vec<String> = saved
+            .agent
+            .steps
+            .iter()
+            .flat_map(|step| step.images.iter().map(|image| image.key.clone()))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let Ok(map) = self.agent_images.lock() else {
+            return;
+        };
+        for key in keys {
+            if let Some(path) = map.get(&key) {
+                saved
+                    .images
+                    .entry(key)
+                    .or_insert_with(|| path.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    async fn sidebar_run_mutation_tool(
+        &self,
         bvid: &str,
         generation: u64,
         call: &AgentToolCall,
@@ -16291,12 +16264,20 @@ impl FishEngine {
             | "clip_update" | "clip_remove" => {
                 self.sidebar_mutate_bundle(bvid, generation, &call.name, &args)
             }
-            "subtitles" => Self::sidebar_tool_subtitles(opened, &args),
-            "danmaku" => Self::sidebar_tool_danmaku(session, opened, &args).await,
-            "comments" => Self::sidebar_tool_comments(session, opened, &args).await,
-            "video_peaks" => Self::sidebar_tool_peaks(session, opened).await,
-            other => bail!("未知工具：{other}"),
+            other => bail!("未知编辑工具：{other}"),
         }
+    }
+
+    fn sidebar_tool_is_mutation(name: &str) -> bool {
+        matches!(
+            name,
+            "overview_add"
+                | "overview_update"
+                | "overview_remove"
+                | "clip_add"
+                | "clip_update"
+                | "clip_remove"
+        )
     }
 
     /// Persist one or more process steps into the video's generated history
@@ -16396,6 +16377,7 @@ impl FishEngine {
         }
         saved.agent.updated_at = now();
         let changed_id = saved.id.clone();
+        self.sidebar_capture_images(&mut saved);
         self.persist_sidebar_chat(&saved)?;
         let is_current = self
             .chat
@@ -16450,6 +16432,7 @@ impl FishEngine {
         }));
         saved.agent.updated_at = now();
         let changed_id = saved.id.clone();
+        self.sidebar_capture_images(&mut saved);
         self.persist_sidebar_chat(&saved)?;
         let is_current = self
             .chat
@@ -16527,15 +16510,15 @@ impl FishEngine {
         });
     }
 
-    /// Run the conversational tool-calling loop for one sidebar round. Each
+    /// Run the conversational tool-calling loop for one sidebar round. Every
+    /// main-chat tool is available here, plus the sidebar JSON edit tools. Each
     /// model request and each tool call is written to history first as a
     /// running row, then updated in place with its result so the history page
     /// shows the process happening instead of receiving a finished dump.
     #[allow(clippy::too_many_arguments)]
     async fn sidebar_run_agent_turns(
-        &self,
+        self: &Arc<Self>,
         session: Option<&Arc<Session>>,
-        opened: &OpenedVideo,
         bvid: &str,
         generation: u64,
         config: &EngineConfig,
@@ -16547,6 +16530,7 @@ impl FishEngine {
         turn_offset: usize,
         max_turns: usize,
         before_overview: bool,
+        agent_state: &mut Option<AgentRunState>,
     ) -> (usize, bool, Vec<String>, String) {
         let mut turns = 0usize;
         let mut mutated = false;
@@ -16635,7 +16619,7 @@ impl FishEngine {
             } else if names.is_empty() {
                 "模型没有继续调用工具，结束编辑。".to_string()
             } else {
-                format!("第 {round} 轮直接通过工具写入右侧 JSON：{tool_summary}")
+                format!("第 {round} 轮通过工具继续：{tool_summary}")
             };
             let think_step = AgentStepView {
                 id: think_id,
@@ -16703,6 +16687,8 @@ impl FishEngine {
                     .collect(),
             );
             messages.push(assistant);
+            compact_image_messages(messages);
+            let mut image_messages: Vec<serde_json::Value> = Vec::new();
             for (index, call) in asked.tool_calls.iter().enumerate() {
                 if !self.sidebar_generation_current(bvid, generation) {
                     return (turns, mutated, turn_log, last_content);
@@ -16715,15 +16701,21 @@ impl FishEngine {
                 };
                 let prefix = format!("{step_prefix}-{run_tag}-t{round}-c{index}");
                 let args_pretty = clip(&pretty_json(&args_value), 12_000);
+                let is_mutation = Self::sidebar_tool_is_mutation(&call.name);
+                let label = if is_mutation {
+                    sidebar_tool_title(&call.name).to_string()
+                } else {
+                    agent_tools::tool_label(&call.name).to_string()
+                };
                 let running_call = AgentStepView {
                     id: format!("{prefix}-call"),
                     at: now_ms(),
                     kind: "tool_call".to_string(),
-                    title: sidebar_tool_title(&call.name).to_string(),
+                    title: label.clone(),
                     meta: call.name.clone(),
                     state: "running".to_string(),
                     detail: clip(&collapse_ws(&args_pretty), 180),
-                    arguments: args_pretty,
+                    arguments: args_pretty.clone(),
                     tool: call.name.clone(),
                     ..AgentStepView::default()
                 };
@@ -16742,72 +16734,178 @@ impl FishEngine {
                     return (turns, mutated, turn_log, last_content);
                 }
                 let tool_started = Instant::now();
-                let result = self
-                    .sidebar_run_agent_tool(session, opened, bvid, generation, call)
-                    .await;
-                let tool_ms = tool_started
-                    .elapsed()
-                    .as_millis()
-                    .min(u64::MAX as u128) as u64;
-                if !self.sidebar_generation_current(bvid, generation) {
-                    return (turns, mutated, turn_log, last_content);
-                }
-                let is_mutation = matches!(
-                    call.name.as_str(),
-                    "overview_add"
-                        | "overview_update"
-                        | "overview_remove"
-                        | "clip_add"
-                        | "clip_update"
-                        | "clip_remove"
-                );
                 if is_mutation {
-                    mutated = true;
+                    let result = self
+                        .sidebar_run_mutation_tool(bvid, generation, call)
+                        .await;
+                    let tool_ms = tool_started
+                        .elapsed()
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64;
+                    if !self.sidebar_generation_current(bvid, generation) {
+                        return (turns, mutated, turn_log, last_content);
+                    }
+                    let ok = result.is_ok();
+                    if ok {
+                        mutated = true;
+                    }
+                    let payload = match result {
+                        Ok(value) => value,
+                        Err(error) => serde_json::json!({
+                            "ok": false,
+                            "error": format!("{error:#}"),
+                        }),
+                    };
+                    let detail = sidebar_tool_result_detail(&call.name, &args_value, &payload);
+                    let mut steps = sidebar_tool_steps(
+                        &prefix,
+                        &label,
+                        &call.name,
+                        &args_value,
+                        &payload,
+                        &detail,
+                        tool_ms,
+                        now_ms(),
+                    );
+                    if payload.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+                        steps[0].state = "failed".to_string();
+                        steps[1].state = "failed".to_string();
+                    }
+                    if let Err(error) = self.sidebar_upsert_process_steps(
+                        bvid,
+                        &steps,
+                        None,
+                        before_overview,
+                    ) {
+                        crate::debug_log(&format!(
+                            "sidebar enrich step persist failed bvid={bvid}: {error:#}"
+                        ));
+                    }
+                    let text = clip(
+                        &serde_json::to_string(&payload)
+                            .unwrap_or_else(|_| "{\"ok\":false}".to_string()),
+                        16_000,
+                    );
+                    messages.push(serde_json::json!({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": text,
+                    }));
+                } else {
+                    let outcome = self
+                        .sidebar_execute_general_tool(
+                            session,
+                            config,
+                            agent_state,
+                            call,
+                            &format!("{prefix}-call"),
+                        )
+                        .await;
+                    let tool_ms = tool_started
+                        .elapsed()
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64;
+                    if !self.sidebar_generation_current(bvid, generation) {
+                        return (turns, mutated, turn_log, last_content);
+                    }
+                    let (state_text, detail, output, images, bytes, tool_content) = match outcome
+                    {
+                        Ok(out) => (
+                            "ok".to_string(),
+                            out.summary.clone(),
+                            clip(&out.output, 20_000),
+                            out.images.clone(),
+                            out.bytes,
+                            clip(&out.content, 20_000),
+                        ),
+                        Err(error) => {
+                            let message = format!("{error:#}");
+                            let error_json = pretty_json(&serde_json::json!({
+                                "ok": false,
+                                "error": message,
+                            }));
+                            (
+                                "failed".to_string(),
+                                clip(&message, 240),
+                                clip(&error_json, 8_000),
+                                Vec::new(),
+                                0,
+                                error_json,
+                            )
+                        }
+                    };
+                    let result_at = now_ms();
+                    let call_step = AgentStepView {
+                        id: format!("{prefix}-call"),
+                        at: result_at,
+                        kind: "tool_call".to_string(),
+                        title: label.clone(),
+                        meta: call.name.clone(),
+                        state: state_text.clone(),
+                        detail: clip(&collapse_ws(&args_pretty), 180),
+                        arguments: args_pretty.clone(),
+                        tool: call.name.clone(),
+                        ..AgentStepView::default()
+                    };
+                    let result_step = AgentStepView {
+                        id: format!("{prefix}-result"),
+                        at: result_at.saturating_add(1),
+                        kind: "tool_result".to_string(),
+                        title: label.clone(),
+                        meta: call.name.clone(),
+                        state: state_text,
+                        detail,
+                        arguments: args_pretty.clone(),
+                        output,
+                        tool: call.name.clone(),
+                        images: images.clone(),
+                        ms: tool_ms,
+                        bytes,
+                        ..AgentStepView::default()
+                    };
+                    if let Err(error) = self.sidebar_upsert_process_steps(
+                        bvid,
+                        &[call_step, result_step],
+                        None,
+                        before_overview,
+                    ) {
+                        crate::debug_log(&format!(
+                            "sidebar enrich step persist failed bvid={bvid}: {error:#}"
+                        ));
+                    }
+                    messages.push(serde_json::json!({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": tool_content,
+                    }));
+                    if !images.is_empty() {
+                        let mut parts = vec![serde_json::json!({
+                            "type": "text",
+                            "text": format!(
+                                "{} 的画面拼图（{} 张，按时间顺序，左上角是时间戳）。",
+                                label,
+                                images.len()
+                            ),
+                        })];
+                        for image in &images {
+                            if let Ok(data) = self.agent_image_data_url(&image.key) {
+                                parts.push(serde_json::json!({
+                                    "type": "image_url",
+                                    "image_url": { "url": data, "detail": "high" }
+                                }));
+                            }
+                        }
+                        if parts.len() > 1 {
+                            image_messages.push(serde_json::json!({
+                                "role": "user",
+                                "content": parts,
+                            }));
+                        }
+                    }
                 }
-                let payload = match result {
-                    Ok(value) => value,
-                    Err(error) => serde_json::json!({
-                        "ok": false,
-                        "error": format!("{error:#}"),
-                    }),
-                };
-                let detail = sidebar_tool_result_detail(&call.name, &args_value, &payload);
-                let mut steps = sidebar_tool_steps(
-                    &prefix,
-                    sidebar_tool_title(&call.name),
-                    &call.name,
-                    &args_value,
-                    &payload,
-                    &detail,
-                    tool_ms,
-                    now_ms(),
-                );
-                if payload.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-                    steps[0].state = "failed".to_string();
-                    steps[1].state = "failed".to_string();
-                }
-                if let Err(error) = self.sidebar_upsert_process_steps(
-                    bvid,
-                    &steps,
-                    None,
-                    before_overview,
-                ) {
-                    crate::debug_log(&format!(
-                        "sidebar enrich step persist failed bvid={bvid}: {error:#}"
-                    ));
-                }
-                let text = clip(
-                    &serde_json::to_string(&payload)
-                        .unwrap_or_else(|_| "{\"ok\":false}".to_string()),
-                    16_000,
-                );
-                messages.push(serde_json::json!({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": text,
-                }));
                 tokio::time::sleep(Duration::from_millis(70)).await;
             }
+            messages.extend(image_messages);
         }
         (turns, mutated, turn_log, last_content)
     }
@@ -16854,10 +16952,10 @@ impl FishEngine {
         ];
         let session_id = opencode_session("sidebar_agent");
         let run_tag = format!("{}-{}", generation, now_ms());
+        let mut agent_state = self.sidebar_agent_state(&opened, &format!("enrich-{run_tag}"));
         let (turns, mutated, turn_log, _last_content) = self
             .sidebar_run_agent_turns(
                 session.as_ref(),
-                &opened,
                 &bvid,
                 generation,
                 &config,
@@ -16869,6 +16967,7 @@ impl FishEngine {
                 0,
                 SIDEBAR_AGENT_MAX_TURNS,
                 true,
+                &mut agent_state,
             )
             .await;
         if !self.sidebar_generation_current(&bvid, generation) {
@@ -16914,7 +17013,7 @@ impl FishEngine {
     /// as real follow-up rounds: tool calls update JSON live, then the agent's
     /// short conversational reply is appended to the history transcript.
     async fn sidebar_run_pending_followups(
-        &self,
+        self: &Arc<Self>,
         session: Option<&Arc<Session>>,
         opened: &OpenedVideo,
         bvid: &str,
@@ -16963,10 +17062,10 @@ impl FishEngine {
                     serde_json::json!({ "role": "user", "content": follow_input }),
                 ];
                 let session_id = opencode_session("sidebar_agent");
+                let mut agent_state = self.sidebar_agent_state(opened, &format!("follow-{follow_tag}"));
                 let (turns, mutated, turn_log, last_content) = self
                     .sidebar_run_agent_turns(
                         session,
-                        opened,
                         bvid,
                         generation,
                         config,
@@ -16978,6 +17077,7 @@ impl FishEngine {
                         0,
                         SIDEBAR_FOLLOWUP_MAX_TURNS,
                         false,
+                        &mut agent_state,
                     )
                     .await;
                 if !self.sidebar_generation_current(bvid, generation) {
@@ -23829,6 +23929,194 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_agent_exposes_all_chat_tools_and_runs_general_tools() {
+        let opened = OpenedVideo {
+            bvid: "BV1SidebarAllTools".to_string(),
+            title: "完整工具测试".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            tname: "知识".to_string(),
+            ..OpenedVideo::default()
+        };
+        let chat_names: Vec<String> = agent_tools::chat_tool_definitions()
+            .as_array()
+            .expect("chat tools")
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        let sidebar = sidebar_agent_tool_definitions();
+        let sidebar_names: Vec<String> = sidebar
+            .as_array()
+            .expect("sidebar tools")
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        for name in &chat_names {
+            assert!(
+                sidebar_names.iter().any(|item| item == name),
+                "sidebar is missing chat tool {name}"
+            );
+        }
+        for required in [
+            "video_keywords",
+            "make_poster",
+            "watch_clip",
+            "search_in_video",
+            "profile_knowledge_add",
+            "workspace_list",
+        ] {
+            assert!(
+                sidebar_names.iter().any(|name| name == required),
+                "missing general tool {required}"
+            );
+        }
+        for extra in [
+            "overview_add",
+            "overview_update",
+            "overview_remove",
+            "clip_add",
+            "clip_update",
+            "clip_remove",
+        ] {
+            assert!(
+                sidebar_names.iter().any(|name| name == extra),
+                "missing sidebar edit tool {extra}"
+            );
+        }
+        assert_eq!(
+            sidebar_names
+                .iter()
+                .filter(|name| name.as_str() == "subtitles")
+                .count(),
+            1,
+            "tool names must stay unique"
+        );
+        assert!(SIDEBAR_AGENT_SYSTEM.contains("video_keywords"));
+        assert!(SIDEBAR_AGENT_SYSTEM.contains("完整工具"));
+
+        let tool_reply = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_wait",
+                        "type": "function",
+                        "function": {
+                            "name": "wait",
+                            "arguments": "{\"seconds\":1}"
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 10}
+        })
+        .to_string();
+        let final_reply = serde_json::json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "完成"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 2}
+        })
+        .to_string();
+        let server = MockServer::start_seq(vec![tool_reply, final_reply]);
+        let path = temp_db("sidebar-all-tools");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarAllTools";
+        let draft = serde_json::json!({
+            "bvid": bvid,
+            "title": opened.title,
+            "up_name": opened.up_name,
+            "duration_s": opened.duration_s,
+            "tname": opened.tname,
+            "model": "test-model",
+            "revision": 1,
+            "phase": "draft",
+            "overview": [{"id": "s1", "text": "初稿。"}],
+            "clips": [{"id": "c10000", "start_s": 10, "title": "开场", "reason": "理由"}],
+            "summary": "初稿。",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        engine.sidebar_bundle_put(bvid, &draft);
+        engine
+            .record_sidebar_overview(&draft, "test-model", None, None, 0)
+            .expect("seed draft");
+        let generation = engine.sidebar_next_generation(bvid);
+        let config = EngineConfig {
+            endpoint: server.endpoint(),
+            ..test_engine_config(&server.endpoint())
+        };
+        let session = Arc::new(runtime().block_on(Session::new()).expect("session"));
+        runtime().block_on(engine.clone().sidebar_enrich_loop(
+            Some(session),
+            bvid.to_string(),
+            opened,
+            generation,
+            config,
+            Some(String::new()),
+        ));
+        let body_one = server.request_body();
+        let parsed_one: serde_json::Value =
+            serde_json::from_str(&body_one).expect("first request json");
+        let sent_names: Vec<&str> = parsed_one["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        for required in ["wait", "video_keywords", "make_poster", "watch_clip", "overview_update", "clip_add"] {
+            assert!(sent_names.contains(&required), "missing sent tool {required}");
+        }
+        assert_eq!(parsed_one["max_tokens"], 16_000);
+        let body_two = server.request_body();
+        let parsed_two: serde_json::Value =
+            serde_json::from_str(&body_two).expect("second request json");
+        let tool_message = parsed_two["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["role"].as_str() == Some("tool"))
+            .expect("tool result message");
+        assert_eq!(tool_message["tool_call_id"], "call_wait");
+        assert!(tool_message["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("waited_s"));
+
+        let saved = read_sidebar_saved(&engine, "sidebar-BV1SidebarAllTools")
+            .expect("saved sidebar chat");
+        let call = saved
+            .agent
+            .steps
+            .iter()
+            .find(|step| step.id.ends_with("-t1-c0-call"))
+            .expect("wait call step");
+        assert_eq!(call.tool, "wait");
+        assert_eq!(call.state, "ok");
+        let result = saved
+            .agent
+            .steps
+            .iter()
+            .find(|step| step.id.ends_with("-t1-c0-result"))
+            .expect("wait result step");
+        assert_eq!(result.tool, "wait");
+        assert_eq!(result.state, "ok");
+        assert_eq!(result.detail, "已等待 1 秒");
+        assert!(result.output.contains("waited_s"));
+        if !saved.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&saved.work_dir);
+        }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
     fn sidebar_mutations_edit_json_with_ids_and_keep_compat_fields() {
         let opened = OpenedVideo {
             bvid: "BV1SidebarMutate".to_string(),
@@ -24213,7 +24501,7 @@ mod tests {
         ] {
             assert!(tool_names.iter().any(|name| name == expected), "missing tool {expected}");
         }
-        assert_eq!(parsed_one["max_tokens"], 2_000);
+        assert_eq!(parsed_one["max_tokens"], 16_000);
         assert!(parsed_one["messages"][0]["content"]
             .as_str()
             .unwrap_or("")
