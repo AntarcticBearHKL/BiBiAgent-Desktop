@@ -990,6 +990,9 @@ pub type SnapshotHook = Arc<dyn Fn(FishSnapshot) + Send + Sync>;
 /// frames). Fired on the engine worker thread; the snapshot's `progress`
 /// field carries the same data for polling UIs.
 pub type StepHook = Arc<dyn Fn(FishProgressView) + Send + Sync>;
+/// Push-style notification when one persisted conversation changes. Receives
+/// the chat id (e.g. `sidebar-<bvid>`) and a monotonic history revision.
+pub type HistoryHook = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
 // ---------------------------------------------------------------------------
 // Engine internals
@@ -1817,6 +1820,10 @@ pub struct FishEngine {
     signals: Mutex<Option<Signals>>,
     hook: Mutex<Option<SnapshotHook>>,
     step_hook: Mutex<Option<StepHook>>,
+    /// Monotonic counter bumped whenever a saved conversation changes.
+    history_revision: AtomicU64,
+    /// Push-style notification for saved conversation changes (entry id, seq).
+    history_hook: Mutex<Option<HistoryHook>>,
     conclusion_gate: Arc<ConclusionGate>,
     paused: AtomicBool,
     /// Set by [`FishEngine::pause`]: finish the current video, take no new one.
@@ -1954,6 +1961,8 @@ impl FishEngine {
             signals: Mutex::new(None),
             hook: Mutex::new(None),
             step_hook: Mutex::new(None),
+            history_revision: AtomicU64::new(0),
+            history_hook: Mutex::new(None),
             conclusion_gate: Arc::new(ConclusionGate::default()),
             paused: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
@@ -2298,6 +2307,32 @@ impl FishEngine {
     pub fn set_step_hook(&self, hook: Option<StepHook>) {
         if let Ok(mut slot) = self.step_hook.lock() {
             *slot = hook;
+        }
+    }
+
+    /// Optional push-style notification for saved history changes.
+    pub fn set_history_hook(&self, hook: Option<HistoryHook>) {
+        if let Ok(mut slot) = self.history_hook.lock() {
+            *slot = hook;
+        }
+    }
+
+    pub fn history_revision(&self) -> u64 {
+        self.history_revision.load(Ordering::SeqCst)
+    }
+
+    fn notify_history(&self, entry_id: &str) {
+        let revision = self
+            .history_revision
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
+        let hook = self
+            .history_hook
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        if let Some(hook) = hook {
+            hook(entry_id, revision);
         }
     }
 
@@ -3157,7 +3192,11 @@ impl FishEngine {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(serde_json::json!({ "current": current, "items": items }))
+        Ok(serde_json::json!({
+            "current": current,
+            "items": items,
+            "revision": self.history_revision()
+        }))
     }
 
     /// Restore one persisted conversation into the live chat slot.
@@ -16105,6 +16144,7 @@ impl FishEngine {
             saved.model_ms = agent.model_ms;
         }
         saved.agent.updated_at = now();
+        let changed_id = saved.id.clone();
         self.persist_sidebar_chat(&saved)?;
         let is_current = self
             .chat
@@ -16116,6 +16156,7 @@ impl FishEngine {
         if is_current && !self.chat_busy.load(Ordering::SeqCst) {
             self.install_saved_chat(saved)?;
         }
+        self.notify_history(&changed_id);
         Ok(())
     }
 
@@ -16936,6 +16977,7 @@ impl FishEngine {
             return Ok(false);
         };
         self.persist_sidebar_chat(&saved)?;
+        let changed_id = saved.id.clone();
         let is_current = self
             .chat
             .lock()
@@ -16946,6 +16988,7 @@ impl FishEngine {
         if is_current && !self.chat_busy.load(Ordering::SeqCst) {
             self.install_saved_chat(saved)?;
         }
+        self.notify_history(&changed_id);
         Ok(true)
     }
 
@@ -16986,6 +17029,7 @@ impl FishEngine {
             now_ms(),
         );
         self.persist_sidebar_chat(&saved)?;
+        let changed_id = saved.id.clone();
         let is_current = self
             .chat
             .lock()
@@ -16996,6 +17040,7 @@ impl FishEngine {
         if is_current && !self.chat_busy.load(Ordering::SeqCst) {
             self.install_saved_chat(saved)?;
         }
+        self.notify_history(&changed_id);
         Ok(())
     }
 
@@ -23705,6 +23750,117 @@ mod tests {
         assert!(stored.sidebar_bundle.is_some());
         let _ = std::fs::remove_dir_all(&work_dir);
         drop(live);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn history_hook_reports_each_proactive_add() {
+        let path = temp_db("sidebar-history-hook");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let events: Arc<Mutex<Vec<(String, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        engine.set_history_hook(Some(Arc::new(move |entry_id, revision| {
+            captured
+                .lock()
+                .expect("events lock")
+                .push((entry_id.to_string(), revision));
+        })));
+        let bvid = "BV1SidebarHistoryHook";
+        let quick_bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": "主动添加测试",
+            "up_name": "测试UP",
+            "cover": "",
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 1,
+            "phase": "draft",
+            "overview": [{"id": "s1", "text": "快速初稿内容。"}],
+            "clips": [{"id": "c10000", "start_s": 10.0, "title": "开场", "reason": "开场理由"}],
+            "summary": "",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        let asked = Asked {
+            content: "{}".to_string(),
+            reasoning: String::new(),
+            tokens_in: 100,
+            tokens_out: 20,
+            tokens_cached: 0,
+            cost_cny: 0.001,
+            response: String::new(),
+        };
+        assert!(engine
+            .record_sidebar_overview(
+                &quick_bundle,
+                "test-model",
+                Some(Vec::new()),
+                Some(&asked),
+                900,
+            )
+            .expect("quick draft persisted"));
+        let thought = AgentStepView {
+            id: "side-enrich-2-1-t1-think".to_string(),
+            at: 2,
+            kind: "thinking".to_string(),
+            title: "思考".to_string(),
+            meta: "test-model".to_string(),
+            state: "ok".to_string(),
+            detail: "Agent 编辑 · 第 1 轮".to_string(),
+            thinking: "第 1 轮直接通过工具更新右侧 JSON".to_string(),
+            tool: "deepseek".to_string(),
+            ms: 500,
+            tokens: 80,
+            ..AgentStepView::default()
+        };
+        engine
+            .sidebar_append_process_steps(bvid, &[thought], None)
+            .expect("loop step persisted");
+        let final_bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": "主动添加测试",
+            "up_name": "测试UP",
+            "cover": "",
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 2,
+            "phase": "enriching",
+            "overview": [
+                {"id": "s1", "text": "快速初稿内容。"},
+                {"id": "s2", "text": "Agent Loop 主动追加的新段落。"}
+            ],
+            "clips": [{"id": "c10000", "start_s": 10.0, "title": "开场", "reason": "开场理由"}],
+            "summary": "",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        assert!(engine
+            .record_sidebar_overview(&final_bundle, "test-model", None, None, 0)
+            .expect("final round persisted"));
+        let captured = events.lock().expect("events lock").clone();
+        let expected = format!("sidebar-{bvid}");
+        assert_eq!(
+            captured.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            vec![expected.as_str(), expected.as_str(), expected.as_str()]
+        );
+        let revisions: Vec<u64> = captured.iter().map(|(_, revision)| *revision).collect();
+        assert!(revisions.windows(2).all(|pair| pair[1] > pair[0]), "{revisions:?}");
+        let list = engine.chat_list().expect("chat list");
+        assert_eq!(
+            list["revision"].as_u64(),
+            Some(engine.history_revision())
+        );
+        assert!(engine.history_revision() >= 3);
         drop(engine);
         cleanup(&path);
     }

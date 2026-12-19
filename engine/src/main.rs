@@ -3200,6 +3200,13 @@ async fn fish_engine(app: &Arc<App>) -> Rpc<Arc<FishEngine>> {
         return Ok(engine.clone());
     }
     let engine = FishEngine::open().map_err(e)?;
+    let emitter = app.clone();
+    engine.set_history_hook(Some(Arc::new(move |entry_id, revision| {
+        emitter.emit(
+            "fish.history",
+            json!({ "id": entry_id, "revision": revision }),
+        );
+    })));
     *guard = Some(engine.clone());
     Ok(engine)
 }

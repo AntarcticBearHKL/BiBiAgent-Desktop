@@ -800,6 +800,14 @@ function AgentChat() {
   const [posterId, setPosterId] = useState('');
   const autoSelected = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const currentChatIdRef = useRef(currentChatId);
+  const modeRef = useRef(mode);
+  useEffect(() => {
+    currentChatIdRef.current = currentChatId;
+  }, [currentChatId]);
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
 
   // The player's right-strip AI sidebar can hand a finished poster back to
   // the main Agent window. Whether this page was already mounted or is being
@@ -861,11 +869,14 @@ function AgentChat() {
     try {
       const data = await call<FishChatList>('fish.agent.chats');
       const items = Array.isArray(data?.items) ? data.items : [];
+      const nextCurrent = String(data?.current || '');
+      currentChatIdRef.current = nextCurrent;
       setChats(items);
-      setCurrentChatId(String(data?.current || ''));
+      setCurrentChatId(nextCurrent);
       if (!data?.current && items.length > 0 && !autoSelected.current) {
         autoSelected.current = true;
         await call('fish.agent.chat.select', { id: items[0].id });
+        currentChatIdRef.current = items[0].id;
         await load(true);
         setCurrentChatId(items[0].id);
       }
@@ -906,6 +917,71 @@ function AgentChat() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [mode, loadChats]);
+
+  // The engine pushes `fish:history` after every saved history change: the
+  // quick draft, each Agent Loop thinking / tool row, and the final overview.
+  // The history list and the live conversation update immediately without
+  // clicking 刷新. While the conversation view is showing a generated history
+  // entry, follow a newly generated sidebar entry and stream its additions.
+  useEffect(() => {
+    let disposed = false;
+    let busy = false;
+    let timer = 0;
+    let pendingId = '';
+    const schedule = () => {
+      if (disposed) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = 0;
+        void flush();
+      }, 40);
+    };
+    const flush = async () => {
+      if (disposed || busy) return;
+      busy = true;
+      const targetId = pendingId;
+      pendingId = '';
+      try {
+        await loadChats();
+        if (disposed) return;
+        const current = currentChatIdRef.current;
+        if (targetId && targetId === current) {
+          await load(true);
+          return;
+        }
+        if (
+          targetId.startsWith('sidebar-') &&
+          modeRef.current === 'chat' &&
+          (current ? current.startsWith('sidebar-') : !autoSelected.current)
+        ) {
+          const previous = current;
+          currentChatIdRef.current = targetId;
+          try {
+            await call('fish.agent.chat.select', { id: targetId });
+            if (disposed) return;
+            setCurrentChatId(targetId);
+            await load(true);
+          } catch {
+            if (!disposed) currentChatIdRef.current = previous;
+          }
+        }
+      } catch {
+        /* engine may be restarting; the next event / poll retries */
+      } finally {
+        busy = false;
+        if (!disposed && pendingId) schedule();
+      }
+    };
+    const off = window.bibiagent?.fish?.onHistory?.((payload: any) => {
+      pendingId = String(payload?.id || '');
+      schedule();
+    });
+    return () => {
+      disposed = true;
+      if (timer) window.clearTimeout(timer);
+      if (typeof off === 'function') off();
+    };
+  }, [load, loadChats]);
 
   // The engine is spawned in parallel, so wait for its socket instead of
   // flashing the connection error for the first second.

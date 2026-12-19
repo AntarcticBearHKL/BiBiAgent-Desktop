@@ -103,4 +103,7 @@ contextBridge.exposeInMainWorld('bibiagent', {
   accountChanged: (callback) => on('account:changed', callback),
   settingsChanged: (callback) => on('settings:changed', callback),
   engineStatusChanged: (callback) => on('engine:status', callback),
+  fish: {
+    onHistory: (callback) => on('fish:history', callback),
+  },
 });

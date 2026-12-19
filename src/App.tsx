@@ -49,7 +49,9 @@ function parseRoute(): Route {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [path, queryText = ''] = raw.split('?');
   const segments = path.split('/').filter(Boolean);
-  if (segments.length === 0) return { name: 'home', id: '', query: new URLSearchParams(queryText) };
+  // The Agent history conversation is the home surface now: an empty hash
+  // opens the latest generated history directly; 推荐 lives at `#/home`.
+  if (segments.length === 0) return { name: 'fish', id: '', query: new URLSearchParams(queryText) };
   return {
     name: segments[0] || 'home',
     id: segments[1] || '',

@@ -767,6 +767,8 @@ function handleEngineEvent(message) {
     broadcast('account:changed', message.data);
   } else if (message.event === 'settings.changed') {
     broadcast('settings:changed', message.data);
+  } else if (message.event === 'fish.history') {
+    broadcast('fish:history', message.data);
   }
 }
 
