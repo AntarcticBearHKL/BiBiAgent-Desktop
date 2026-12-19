@@ -1275,7 +1275,7 @@ function AgentChat() {
                 </div>
               ) : state ? (
                 <>
-                  <AgentTrace key={`agent-${currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} rawTools foldAll />
+                  <AgentTrace key={`agent-${currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} rawTools />
                   {errorText ? (
                     <div className="agent-dev-error">
                       <span>{errorText}</span>

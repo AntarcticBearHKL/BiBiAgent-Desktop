@@ -1053,8 +1053,6 @@ struct Engine {
     ai_analyzed_bvid: String,
     ai_context_key: String,
     ai_page_ready: bool,
-    ai_reset_pending: Option<PendingAiReset>,
-    ai_deferred_rpcs: VecDeque<AiRpcRequest>,
     ai_internal_id: i64,
     ai_settings_rev: u64,
 
@@ -1063,11 +1061,6 @@ struct Engine {
     qa_index: usize,
     auto_exit: Option<Duration>,
     started_at: Instant,
-}
-
-struct PendingAiReset {
-    id: i64,
-    bvid: String,
 }
 
 struct QaAction {
@@ -1864,8 +1857,6 @@ impl Engine {
             ai_analyzed_bvid: String::new(),
             ai_context_key: String::new(),
             ai_page_ready: false,
-            ai_reset_pending: None,
-            ai_deferred_rpcs: VecDeque::new(),
             ai_internal_id: 0,
             ai_settings_rev: 0,
             qa,
@@ -8991,29 +8982,24 @@ impl Engine {
         }
     }
 
-    /// Queue a fresh background analysis for a video being entered. The
-    /// engine sidecar drains the bridge queue even when no AI WebView exists,
-    /// so the overview and history entry are produced whether or not the AI
-    /// panel is open. The forget round-trip clears any previous in-memory
-    /// bundle before the analyze request is sent.
+    /// Queue a background analysis for a video being entered. The engine sidecar
+    /// drains the bridge queue even when no AI WebView exists, so the overview
+    /// and history entry are available whether or not the AI panel is open.
+    /// Saved bundles are reused immediately; only a video without a saved
+    /// bundle (or one left as a draft) runs the model.
     fn ai_begin_refresh(&mut self, bvid: &str) {
-        self.ai_reset_pending = None;
-        self.ai_deferred_rpcs.clear();
         let bvid = bvid.trim().to_string();
         if bvid.is_empty() {
             return;
         }
         self.ai_internal_id = self.ai_internal_id.wrapping_sub(1);
         let id = self.ai_internal_id;
-        self.ai_reset_pending = Some(PendingAiReset {
-            id,
-            bvid: bvid.clone(),
-        });
         self.ai_queue_bridge_request(AiRpcRequest {
             id,
-            method: "ai.sidebar.forget".to_string(),
-            params: json!({ "bvid": bvid }),
+            method: "ai.sidebar.analyze".to_string(),
+            params: json!({ "bvid": bvid, "force": false }),
         });
+        log::line(&format!("ai background analyze queued bvid={bvid}"));
     }
 
     /// Start auto analysis for the given video (new player or replacement).
@@ -9169,11 +9155,7 @@ impl Engine {
                     method,
                     params,
                 };
-                if self.ai_reset_pending.is_some() {
-                    self.ai_deferred_rpcs.push_back(request);
-                } else {
-                    self.ai_queue_bridge_request(request);
-                }
+                self.ai_queue_bridge_request(request);
             }
         }
     }
@@ -9230,46 +9212,9 @@ impl Engine {
         for message in responses {
             let id = message.get("id").and_then(Value::as_i64).unwrap_or(0);
             if id < 0 {
-                let matches = self
-                    .ai_reset_pending
-                    .as_ref()
-                    .map(|reset| reset.id == id)
-                    .unwrap_or(false);
-                if matches {
-                    if let Some(reset) = self.ai_reset_pending.take() {
-                        if message.get("ok").and_then(Value::as_bool) != Some(true) {
-                            let error = message
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .unwrap_or("unknown");
-                            log::line(&format!(
-                                "ai sidebar forget failed bvid={} error={error}",
-                                reset.bvid
-                            ));
-                        }
-                        // Start the fresh analysis regardless of whether the AI
-                        // sidebar/WebView is currently open. Negative-id
-                        // responses are internal and never forwarded to the page.
-                        self.ai_internal_id = self.ai_internal_id.wrapping_sub(1);
-                        let analyze_id = self.ai_internal_id;
-                        self.ai_queue_bridge_request(AiRpcRequest {
-                            id: analyze_id,
-                            method: "ai.sidebar.analyze".to_string(),
-                            params: json!({ "bvid": reset.bvid, "force": false }),
-                        });
-                        log::line(&format!(
-                            "ai background analyze queued bvid={}",
-                            reset.bvid
-                        ));
-                    }
-                    self.ai_context_key.clear();
-                    self.ai_push_context(true);
-                    let deferred: Vec<AiRpcRequest> =
-                        self.ai_deferred_rpcs.drain(..).collect();
-                    for request in deferred {
-                        self.ai_queue_bridge_request(request);
-                    }
-                } else if message.get("ok").and_then(Value::as_bool) != Some(true) {
+                // Negative-id responses belong to background jobs and are
+                // never forwarded to the page.
+                if message.get("ok").and_then(Value::as_bool) != Some(true) {
                     let error = message
                         .get("error")
                         .and_then(Value::as_str)

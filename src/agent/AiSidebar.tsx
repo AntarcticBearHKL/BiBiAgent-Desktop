@@ -276,7 +276,7 @@ export default function AiSidebar() {
 
   useEffect(() => {
     if (!ctx) return;
-    const key = `${ctx.playerId}:${ctx.bvid}:${ctx.cid}:${Number(ctx.revision) || 0}`;
+    const key = `${ctx.playerId}:${ctx.bvid}:${ctx.cid}`;
     activeKeyRef.current = key;
     setBundle(null);
     setBundleLoaded(false);
@@ -302,10 +302,17 @@ export default function AiSidebar() {
         bvid: ctx.bvid,
       }).catch(() => ({ bundle: null }));
       if (cancelled || activeKeyRef.current !== key) return;
-      setBundleLoaded(true);
       if (bundleRes?.bundle) {
         acceptBundle(bundleRes.bundle);
+        setBundleLoaded(true);
+        const phase = String(bundleRes.bundle.phase || '');
+        if (phase === 'draft' || phase === 'enriching') {
+          // A saved draft/enriching bundle wakes the backend loop; a ready
+          // bundle stays as the saved history conversation with no model call.
+          void runAnalyze(ctx.bvid, false);
+        }
       } else {
+        setBundleLoaded(true);
         void runAnalyze(ctx.bvid, false);
       }
     };
@@ -313,10 +320,10 @@ export default function AiSidebar() {
     return () => {
       cancelled = true;
     };
-  }, [ctx?.playerId, ctx?.bvid, ctx?.cid, ctx?.revision, acceptBundle, runAnalyze]);
+  }, [ctx?.playerId, ctx?.bvid, ctx?.cid, acceptBundle, runAnalyze]);
 
   // While the agent loop is enriching the JSON, poll the revision and merge
-  // partial updates into the view. Stops as soon as the phase becomes ready.
+  // tool-call updates into the view. Stops as soon as the phase becomes ready.
   const bundlePhase = bundle?.phase;
   const shouldPollBundle =
     !!ctx?.bvid && !!bundle && (bundlePhase === 'draft' || bundlePhase === 'enriching');
@@ -334,9 +341,10 @@ export default function AiSidebar() {
         /* keep the last rendered JSON */
       }
     };
+    void pull();
     const timer = window.setInterval(() => {
       void pull();
-    }, 350);
+    }, 250);
     return () => {
       alive = false;
       window.clearInterval(timer);
@@ -556,7 +564,7 @@ export default function AiSidebar() {
               </section>
             ) : null}
 
-            {ctx.bvid && !bundle && !(bundleLoaded && analyzeError && !analyzing) ? (
+            {ctx.bvid && !bundle && bundleLoaded && !(analyzeError && !analyzing) ? (
               <section className="ai-card ai-skeleton-card" aria-busy="true">
                 <div className="ai-sec-title"><span className="ai-sec-name">视频速览</span></div>
                 <div className="ai-skeleton-line" />
