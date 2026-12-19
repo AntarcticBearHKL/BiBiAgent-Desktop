@@ -12680,20 +12680,20 @@ JSON 格式：
 规则：
 - 有什么材料就根据什么材料写（标题、简介、分区、播放数据、字幕节选、弹幕高能片段等）；不要提及“字幕信息有限”“材料不足”“无法判断内容”之类的话，也不要输出免责声明。
 - 只写材料支持的内容，不要编造视频里没有的信息。
-- highlights 给 1–2 个最明确的粗略时间点，start_s 使用数字秒数，必须在视频时长范围内，按时间升序。
+- highlights 给 1–2 个最明确的粗略时间点，start_s 使用视频总秒数（纯数字），例如字幕 6:32 要写 392，不能写成 632；必须在视频时长范围内，按时间升序。
 - 不要输出 verdict、是否值得看、推荐指数、评分、要点列表或标签。
 - 这是初稿，写得简短、直接、可用即可。"#;
 
 const SIDEBAR_AGENT_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”编辑 Agent，负责把当前视频的快速初稿逐步完善成完整、好读的速览，并实时维护右侧 JSON 数据。用户只看右侧由工具调用直接写入的 JSON，不需要你的自然语言回复。
 工作方式：
 - 初始 JSON 和视频材料已经给出。第一轮必须直接调用修改工具更新 JSON，让用户马上看到更完整的速览和片段，不要先只调用读取工具。
-- 用 overview_add / overview_update / overview_remove 维护速览自然段，用 clip_add / clip_update / clip_remove 维护片段导引（最终 2–4 个最值得跳转的时间点）。保留初始 JSON 里仍然正确的 id 和内容，直接扩写、细化、增删。
+- 用 overview_add / overview_update / overview_remove 维护速览自然段，用 clip_add / clip_update / clip_remove 维护片段导引：通常保留 2–4 个最值得跳转的时间点，若确有更多独立高能点可继续用 clip_add 添加，不设数量上限，也不要凑数或重复同一时间点。保留初始 JSON 里仍然正确的 id 和内容，直接扩写、细化、增删。
 - 初始材料已包含视频信息、简介、官方字幕节选和弹幕高能段。只有确实缺少某段字幕、弹幕、评论细节时才调用读取工具（subtitles / danmaku / comments / video_peaks）；不要重复读取已经给出的内容。
 - 每次回复都尽量直接附带修改工具调用，可以一次连续调用多个工具；每次修改工具返回里的 state 是最新 JSON。不要只在回复正文里写 JSON，必须通过工具修改。
 - 修改完一轮后如仍需补充，再查缺补漏并继续修改；达到完整程度后不要再调用工具，只回复“完成”（这段文字不会展示给用户）。
 内容要求：
 - overview 最终 2–4 段连贯自然段、合计约 220–380 字（最多 6 段），写清视频主题、展开思路、关键内容、亮点和结尾；禁止分点、编号、一行一条要点。
-- clips 最终 2–4 个，start_s 落在真实内容附近，标题具体，理由简短说明这个片段讲了什么或为什么值得看。
+- clips 通常 2–4 个最值得跳转的片段；如果确有更多独立、有价值的时间点，继续用 clip_add 添加，不设上限，但不要凑数或重复。start_s 是视频总秒数（纯数字），必须把 mm:ss 换算成秒：字幕 6:32 要写 392，不能写成 632；标题具体，理由简短说明这个片段讲了什么或为什么值得看。旧片段的时间或内容不对时，用 clip_update 改到正确秒数，或 clip_remove 后重加，不要为了绕过限制而硬改别的片段。
 - 只写材料支持的内容，不要编造；不要提及“字幕信息有限”“材料不足”“无法判断”等免责声明；不要输出是否值得看、评级、评分、推荐指数或标签。
 - 段落在完整表达的同时尽量精炼；同一时间点不要重复添加片段。"#;
 
@@ -13033,7 +13033,6 @@ fn sidebar_parse_highlights(
 }
 
 const SIDEBAR_MAX_OVERVIEW_BLOCKS: usize = 6;
-const SIDEBAR_MAX_CLIPS: usize = 4;
 const SIDEBAR_QUICK_MAX_CLIPS: usize = 2;
 const SIDEBAR_AGENT_MAX_TURNS: usize = 10;
 const SIDEBAR_FOLLOWUP_MAX_TURNS: usize = 6;
@@ -13245,7 +13244,6 @@ fn sidebar_ensure_structured(bundle: &mut serde_json::Value) {
             )
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    clips.truncate(SIDEBAR_MAX_CLIPS);
     let mut used_clips = HashSet::new();
     for item in &mut clips {
         let ms = sidebar_round_ms(
@@ -13358,7 +13356,7 @@ fn sidebar_parse_bundle(
         peaks,
         recommendations,
         model,
-        SIDEBAR_MAX_CLIPS,
+        usize::MAX,
     )
 }
 
@@ -13385,9 +13383,11 @@ fn sidebar_cue_lines(
         if text.is_empty() {
             continue;
         }
+        let start_s = cue.start_s.max(0.0) as u64;
         let line = format!(
-            "[{}] {}\n",
-            mmss(cue.start_s.max(0.0) as u64),
+            "[{} = {}s] {}\n",
+            mmss(start_s),
+            start_s,
             clip(&text, 180)
         );
         chars += line.chars().count();
@@ -13434,7 +13434,7 @@ fn sidebar_quick_input(opened: &OpenedVideo, peaks: &str) -> String {
     } else {
         user.push_str("\n## 弹幕高能片段\n（当前没有弹幕高能片段，请使用其他现有材料写简短初稿，不要提及材料不足。）\n");
     }
-    user.push_str("\n请快速输出初稿 JSON：summary 60–150 字，1–2 个粗略片段；不要输出评级、标签、要点列表或免责声明。");
+    user.push_str("\n请快速输出初稿 JSON：summary 60–150 字，1–2 个粗略片段，start_s 用视频总秒数（例如 6:32 写 392，不要写 632）；不要输出评级、标签、要点列表或免责声明。");
     user
 }
 
@@ -13493,7 +13493,7 @@ fn sidebar_enrich_input(
     }
     user.push_str("\n## 当前初始 JSON（在此基础上增量修改）\n");
     user.push_str(&pretty_json(&state));
-    user.push_str("\n\n## 任务\n第一轮必须先直接调用修改工具，把当前 JSON 扩写成更完整、可读的速览并补足片段，让用户立刻看到变化；只有确实缺少某段字幕、弹幕或评论细节时才调用读取工具，不要重复读取上面已给出的材料。每完成一轮修改就继续下一轮，直到 overview 为 2–4 段、合计约 220–380 字，clips 为 2–4 个；完成后不要再调用工具，只回复“完成”。");
+    user.push_str("\n\n## 任务\n第一轮必须先直接调用修改工具，把当前 JSON 扩写成更完整、可读的速览并补足片段，让用户立刻看到变化；只有确实缺少某段字幕、弹幕或评论细节时才调用读取工具，不要重复读取上面已给出的材料。每完成一轮修改就继续下一轮，直到 overview 为 2–4 段、合计约 220–380 字，clips 至少 2–4 个最值得跳转的片段（确有更多独立高能点可继续添加，不设数量上限）。start_s 必须用视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；旧片段时间或内容不对时用 clip_update 改到正确秒数，或 clip_remove 删除后重新添加，不要硬改错锚点。完成后不要再调用工具，只回复“完成”。");
     user
 }
 
@@ -13632,11 +13632,11 @@ fn sidebar_agent_tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "clip_add",
-                "description": "在片段导引中增加一个高能时间点。最终保持 2–4 个最值得跳转的片段。",
+                "description": "在片段导引中增加一个值得跳转的时间点。不设数量上限，按实际内容添加，不要凑数或重复。start_s 是视频总秒数（纯数字），必须把 mm:ss 换算成秒：字幕 6:32 写 392，不能写成 632。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "start_s": { "type": "number", "description": "片段开始秒数" },
+                        "start_s": { "type": "number", "description": "片段开始的总秒数（纯数字），例如 6:32 写 392，不要写 632" },
                         "title": { "type": "string", "description": "片段标题，4–12 字" },
                         "reason": { "type": "string", "description": "简短理由，8–24 字" }
                     },
@@ -13648,12 +13648,12 @@ fn sidebar_agent_tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "clip_update",
-                "description": "修改已有片段的时间、标题或理由。只需传要修改的字段。",
+                "description": "修改已有片段的时间、标题或理由。只需传要修改的字段。start_s 是视频总秒数（纯数字），不是 mm:ss：把字幕 6:32 改到正确位置要传 392，不能传 632；若旧片段时间本来就不对，应直接改成正确秒数或删除重加，不要硬改其他片段来凑数。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "id": { "type": "string", "description": "要修改的片段 id，例如 c10000" },
-                        "start_s": { "type": "number", "description": "新的开始秒数" },
+                        "start_s": { "type": "number", "description": "新的开始总秒数（纯数字），例如 6:32 写 392，不要写 632" },
                         "title": { "type": "string", "description": "新的片段标题" },
                         "reason": { "type": "string", "description": "新的简短理由" }
                     },
@@ -13843,10 +13843,7 @@ fn sidebar_apply_mutation(
                 .get_mut("clips")
                 .and_then(serde_json::Value::as_array_mut)
                 .ok_or_else(|| anyhow!("clips 数据损坏"))?;
-            if clips.len() >= SIDEBAR_MAX_CLIPS {
-                bail!("片段最多 {} 个，请先删除或合并", SIDEBAR_MAX_CLIPS);
-            }
-            if clips.iter().any(|item| {
+            if let Some(existing) = clips.iter().find(|item| {
                 (item
                     .get("start_s")
                     .and_then(serde_json::Value::as_f64)
@@ -13855,7 +13852,13 @@ fn sidebar_apply_mutation(
                     .abs()
                     < 1.5
             }) {
-                bail!("该时间点附近已有片段，请用 clip_update 修改已有片段");
+                let existing_id = existing
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("已有片段");
+                bail!(
+                    "该时间点附近已有片段 {existing_id}，请用 clip_update 修改该片段，或换成真正不同的时间点；不要为了绕开限制去改错其他片段的 start_s"
+                );
             }
             let mut used = clips
                 .iter()
@@ -13916,17 +13919,25 @@ fn sidebar_apply_mutation(
                     .and_then(serde_json::Value::as_f64)
                     .unwrap_or(0.0)
             };
-            if clips.iter().enumerate().any(|(index, item)| {
-                index != pos
+            if let Some(other) = clips.iter().enumerate().find_map(|(index, item)| {
+                (index != pos
                     && (item
                         .get("start_s")
                         .and_then(serde_json::Value::as_f64)
                         .unwrap_or(0.0)
                         - start_s)
                         .abs()
-                        < 1.5
+                        < 1.5)
+                    .then(|| {
+                        item.get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("已有片段")
+                            .to_string()
+                    })
             }) {
-                bail!("新的 start_s 与已有片段太近");
+                bail!(
+                    "新的 start_s 与已有片段 {other} 太近；请改成真正不同的时间点，或直接修改/删除目标片段，不要硬改错锚点"
+                );
             }
             let title = if args.get("title").is_some() {
                 let value = sidebar_clean_block(
@@ -14837,7 +14848,7 @@ fn sidebar_enrich_fallback_prompt(bundle: &serde_json::Value) -> String {
         "clips": bundle.get("clips").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
     });
     format!(
-        "## 当前视频\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并补齐 2–4 个片段。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / clip_* 工具写入 JSON。达到完整度后不再调用工具，只回复“完成”。",
+        "## 当前视频\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并补齐片段（通常 2–4 个，确有更多独立高能点可继续添加，不设数量上限）。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / clip_* 工具写入 JSON。start_s 使用视频总秒数（例如 6:32 写 392，不能写 632）。达到完整度后不再调用工具，只回复“完成”。",
         duration_s,
         pretty_json(&state)
     )
@@ -17315,10 +17326,13 @@ impl FishEngine {
             .iter()
             .map(|(bucket, count, samples)| {
                 let start = bucket * window_s;
+                let end = (start + window_s).min(opened.duration_s);
                 format!(
-                    "- {}–{}（{} 条）：{}\n",
+                    "- {}–{}（{}–{}s，{} 条）：{}\n",
                     mmss(start),
-                    mmss((start + window_s).min(opened.duration_s)),
+                    mmss(end),
+                    start,
+                    end,
                     count,
                     samples.join(" / ")
                 )
@@ -23631,6 +23645,10 @@ mod tests {
         assert!(SIDEBAR_AGENT_SYSTEM.contains("overview_add"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("clip_update"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("220–380"));
+        assert!(SIDEBAR_QUICK_SYSTEM.contains("6:32 要写 392"));
+        assert!(SIDEBAR_AGENT_SYSTEM.contains("不设数量上限"));
+        assert!(SIDEBAR_AGENT_SYSTEM.contains("字幕 6:32 要写 392"));
+        assert!(SIDEBAR_AGENT_SYSTEM.contains("不能写成 632"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("第一轮必须直接调用修改工具"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("不要提及“字幕信息有限”"));
         assert!(!SIDEBAR_AGENT_SYSTEM.contains("\"verdict\""));
@@ -23702,6 +23720,112 @@ mod tests {
             SIDEBAR_QUICK_MAX_CLIPS,
         );
         assert_eq!(quick["clips"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn sidebar_clip_tools_use_total_seconds_and_have_no_count_limit() {
+        let opened = OpenedVideo {
+            bvid: "BV1SidebarClipSeconds".to_string(),
+            title: "时间与片段数量测试".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 764,
+            tname: "知识".to_string(),
+            cues: vec![
+                crate::fishwatch::transcript::Segment {
+                    start_s: 392.0,
+                    end_s: 395.0,
+                    text: "这个关门换景的微缩书屋也是3D打印出来的".to_string(),
+                },
+                crate::fishwatch::transcript::Segment {
+                    start_s: 632.0,
+                    end_s: 635.0,
+                    text: "然后这个手臂的这些全都是3D打印的".to_string(),
+                },
+            ],
+            ..OpenedVideo::default()
+        };
+        let quick = sidebar_quick_input(&opened, "");
+        assert!(quick.contains("[6:32 = 392s] 这个关门换景的微缩书屋"));
+        assert!(quick.contains("[10:32 = 632s] 然后这个手臂"));
+        assert!(quick.contains("6:32 写 392"));
+
+        let draft = serde_json::json!({
+            "revision": 1,
+            "phase": "draft",
+            "overview": [{"id": "s1", "text": "初稿。"}],
+            "clips": [{"id": "c630000", "start_s": 630, "title": "旧片段", "reason": "旧理由"}]
+        });
+        let enrich = sidebar_enrich_input(
+            &opened,
+            &draft,
+            "- 6:30–7:00（390–420s，280 条）：高能 / 来了",
+        );
+        assert!(enrich.contains("[6:32 = 392s] 这个关门换景的微缩书屋"));
+        assert!(enrich.contains("[10:32 = 632s] 然后这个手臂"));
+        assert!(enrich.contains("不设数量上限"));
+        assert!(enrich.contains("6:32 = 392"));
+        assert!(enrich.contains("不能写成 632"));
+
+        let tools = sidebar_agent_tool_definitions();
+        let functions = tools.as_array().expect("tool definitions");
+        let clip_add = functions
+            .iter()
+            .find(|tool| tool["function"]["name"].as_str() == Some("clip_add"))
+            .expect("clip_add tool");
+        let clip_update = functions
+            .iter()
+            .find(|tool| tool["function"]["name"].as_str() == Some("clip_update"))
+            .expect("clip_update tool");
+        assert!(clip_add["function"]["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("不设数量上限"));
+        assert!(clip_add["function"]["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("392"));
+        assert!(clip_add["function"]["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("不能写成 632"));
+        assert!(clip_update["function"]["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("不能传 632"));
+
+        let raw = serde_json::json!({
+            "summary": "初稿。",
+            "highlights": [{"start_s": 5, "title": "开场", "reason": "理由"}]
+        })
+        .to_string();
+        let mut bundle = sidebar_parse_bundle(&opened, &raw, &[], Vec::new(), "test-model");
+        for index in 0..6 {
+            let start_s = 30 + index * 30;
+            sidebar_apply_mutation(
+                &mut bundle,
+                "clip_add",
+                &serde_json::json!({
+                    "start_s": start_s,
+                    "title": format!("片段{index}"),
+                    "reason": "独立高能点"
+                }),
+            )
+            .expect("clip_add has no count limit");
+        }
+        let clips = bundle["clips"].as_array().expect("clips");
+        assert_eq!(clips.len(), 7, "clips beyond four must be preserved");
+        assert_eq!(bundle["highlights"].as_array().map(Vec::len), Some(7));
+        sidebar_ensure_structured(&mut bundle);
+        assert_eq!(bundle["clips"].as_array().map(Vec::len), Some(7));
+        let conflict = sidebar_apply_mutation(
+            &mut bundle,
+            "clip_add",
+            &serde_json::json!({"start_s": 31, "title": "重复", "reason": "太近"}),
+        )
+        .expect_err("near duplicate must fail")
+        .to_string();
+        assert!(conflict.contains("附近已有片段"));
+        assert!(conflict.contains("不要为了绕开限制"));
     }
 
     #[test]
