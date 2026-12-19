@@ -1866,6 +1866,10 @@ pub struct FishEngine {
     /// its generation. Reopening a draft/enriching bundle resumes only when no
     /// loop is already running for that video.
     sidebar_enriching: Mutex<HashMap<String, u64>>,
+    /// User messages typed into the history page while a sidebar loop is
+    /// active; consumed as the next conversational round once the current round
+    /// settles.
+    sidebar_pending_says: Mutex<HashMap<String, Vec<String>>>,
 }
 
 /// Drop guard for `FishEngine::sidebar_inflight`.
@@ -1983,6 +1987,7 @@ impl FishEngine {
             sidebar_generations: Mutex::new(HashMap::new()),
             sidebar_generation_seq: AtomicU64::new(1),
             sidebar_enriching: Mutex::new(HashMap::new()),
+            sidebar_pending_says: Mutex::new(HashMap::new()),
         });
         if let Ok(mut slot) = engine.self_ref.lock() {
             *slot = Arc::downgrade(&engine);
@@ -3243,7 +3248,24 @@ impl FishEngine {
                 .any(|step| step.id == "side-overview");
             let can_recover_draft =
                 !has_draft && has_overview && sidebar_legacy_draft_text(&saved.agent.steps).is_some();
-            if has_overview && (!has_process || can_recover_draft) {
+            let has_quick_prompt = saved
+                .agent
+                .steps
+                .iter()
+                .any(|step| step.id == "side-prompt-quick");
+            let has_enrich_prompt = saved
+                .agent
+                .steps
+                .iter()
+                .any(|step| step.id == "side-prompt-enrich");
+            let has_enrich_process = saved
+                .agent
+                .steps
+                .iter()
+                .any(|step| step.id.starts_with("side-enrich-"));
+            let needs_prompt_backfill = !has_quick_prompt
+                || (has_enrich_process && !has_enrich_prompt);
+            if has_overview && (!has_process || can_recover_draft || needs_prompt_backfill) {
                 let bvid = saved.agent.bvid.trim().to_string();
                 let bvid = if bvid.is_empty() {
                     saved.id.trim_start_matches("sidebar-").to_string()
@@ -13014,6 +13036,10 @@ const SIDEBAR_MAX_OVERVIEW_BLOCKS: usize = 6;
 const SIDEBAR_MAX_CLIPS: usize = 4;
 const SIDEBAR_QUICK_MAX_CLIPS: usize = 2;
 const SIDEBAR_AGENT_MAX_TURNS: usize = 10;
+const SIDEBAR_FOLLOWUP_MAX_TURNS: usize = 6;
+/// Tiny delay between a running tool row and its result so the history page
+/// paints each call/result transition instead of receiving one finished batch.
+const SIDEBAR_STEP_PAUSE_MS: u64 = 130;
 
 fn sidebar_choose_id(base: &str, used: &mut HashSet<String>) -> String {
     if used.insert(base.to_string()) {
@@ -13468,6 +13494,34 @@ fn sidebar_enrich_input(
     user.push_str("\n## 当前初始 JSON（在此基础上增量修改）\n");
     user.push_str(&pretty_json(&state));
     user.push_str("\n\n## 任务\n第一轮必须先直接调用修改工具，把当前 JSON 扩写成更完整、可读的速览并补足片段，让用户立刻看到变化；只有确实缺少某段字幕、弹幕或评论细节时才调用读取工具，不要重复读取上面已给出的材料。每完成一轮修改就继续下一轮，直到 overview 为 2–4 段、合计约 220–380 字，clips 为 2–4 个；完成后不要再调用工具，只回复“完成”。");
+    user
+}
+
+fn sidebar_followup_input(
+    opened: &OpenedVideo,
+    bundle: &serde_json::Value,
+    text: &str,
+) -> String {
+    let state = serde_json::json!({
+        "revision": bundle.get("revision").and_then(serde_json::Value::as_u64).unwrap_or(1),
+        "phase": bundle.get("phase").and_then(serde_json::Value::as_str).unwrap_or("ready"),
+        "overview": bundle.get("overview").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
+        "clips": bundle.get("clips").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
+    });
+    let mut user = String::new();
+    user.push_str("## 当前视频\n");
+    user.push_str(&format!("标题：{}\n", opened.title));
+    user.push_str(&format!("UP：{}\n", opened.up_name));
+    user.push_str(&format!(
+        "分区：{} · 时长：{}\n",
+        opened.tname,
+        mmss(opened.duration_s)
+    ));
+    user.push_str("\n## 当前 JSON（右侧正在显示的内容）\n");
+    user.push_str(&pretty_json(&state));
+    user.push_str("\n\n## 用户在观看过程中插话\n");
+    user.push_str(text.trim());
+    user.push_str("\n\n## 任务\n这是真实对话中的用户补充：\n- 如果用户要求修改速览或片段，立刻用 overview_* / clip_* 工具修改当前 JSON，让右侧实时更新；\n- 如果需要核实内容，可以调用字幕、弹幕、评论、弹幕高能段读取工具；\n- 不需要修改 JSON 时也可以直接回答用户；\n- 最后用 1–3 句简短中文直接回复用户，不要只回复“完成”。");
     user
 }
 
@@ -14653,8 +14707,34 @@ fn sidebar_tool_result_detail(tool: &str, args: &serde_json::Value, payload: &se
     }
 }
 
+fn is_sidebar_quick_process_step(id: &str) -> bool {
+    id.starts_with("side-tool-") || id == "side-prompt-quick" || id == "side-think-analyze"
+}
+
+fn is_sidebar_enrich_process_step(id: &str) -> bool {
+    id.starts_with("side-enrich-") || id == "side-prompt-enrich"
+}
+
 fn is_sidebar_process_step(id: &str) -> bool {
-    id.starts_with("side-tool-") || id.starts_with("side-enrich-") || id == "side-think-analyze"
+    is_sidebar_quick_process_step(id) || is_sidebar_enrich_process_step(id)
+}
+
+/// Build the prompt row for one user interjection handled by a follow-up
+/// Agent Loop round. It carries the exact message the model receives (video
+/// context, current JSON state, the user's words and the tool instructions).
+fn sidebar_prompt_step_followup(id: &str, user_prompt: &str, at_ms: i64) -> AgentStepView {
+    AgentStepView {
+        id: id.to_string(),
+        at: at_ms,
+        kind: "prompt".to_string(),
+        title: "输入提示词 · 插话跟进".to_string(),
+        meta: "用户 + 当前 JSON → 编辑模型".to_string(),
+        state: "ok".to_string(),
+        detail: clip(&collapse_ws(user_prompt), 180),
+        thinking: clip(user_prompt, 24_000),
+        tool: "prompt".to_string(),
+        ..AgentStepView::default()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -14703,6 +14783,66 @@ fn sidebar_tool_steps(
 /// Build the process transcript for a fresh sidebar analysis: one tool
 /// call/result pair per evidence channel (video + subtitles, danmaku peaks,
 /// related videos) followed by the model thinking row and the final overview.
+fn sidebar_prompt_step_quick(user_prompt: &str, at_ms: i64) -> AgentStepView {
+    let full = format!(
+        "【系统提示词 · 快速初稿】\n{}\n\n【用户提示词】\n{}",
+        SIDEBAR_QUICK_SYSTEM, user_prompt
+    );
+    AgentStepView {
+        id: "side-prompt-quick".to_string(),
+        at: at_ms,
+        kind: "prompt".to_string(),
+        title: "输入提示词 · 快速初稿".to_string(),
+        meta: "系统 + 用户".to_string(),
+        state: "ok".to_string(),
+        detail: clip(&collapse_ws(user_prompt), 180),
+        thinking: clip(&full, 24_000),
+        tool: "prompt".to_string(),
+        ..AgentStepView::default()
+    }
+}
+
+fn sidebar_prompt_step_enrich(user_prompt: &str, at_ms: i64) -> AgentStepView {
+    AgentStepView {
+        id: "side-prompt-enrich".to_string(),
+        at: at_ms,
+        kind: "prompt".to_string(),
+        title: "输入提示词 · Agent Loop 完善初稿".to_string(),
+        meta: "用户 → 编辑模型".to_string(),
+        state: "ok".to_string(),
+        detail: clip(&collapse_ws(user_prompt), 180),
+        thinking: clip(user_prompt, 24_000),
+        tool: "prompt".to_string(),
+        ..AgentStepView::default()
+    }
+}
+
+fn sidebar_enrich_fallback_prompt(bundle: &serde_json::Value) -> String {
+    let title = bundle
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let up_name = bundle
+        .get("up_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let duration_s = bundle
+        .get("duration_s")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let state = serde_json::json!({
+        "overview": bundle.get("overview").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
+        "clips": bundle.get("clips").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
+    });
+    format!(
+        "## 当前视频\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并补齐 2–4 个片段。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / clip_* 工具写入 JSON。达到完整度后不再调用工具，只回复“完成”。",
+        duration_s,
+        pretty_json(&state)
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sidebar_fresh_process_steps(
     opened: &OpenedVideo,
@@ -14717,7 +14857,7 @@ fn sidebar_fresh_process_steps(
     prompt: &str,
     at_ms: i64,
 ) -> Vec<AgentStepView> {
-    let mut steps = Vec::new();
+    let mut steps = vec![sidebar_prompt_step_quick(prompt, at_ms)];
     let cue_count = opened.cues.len();
     let info_args = serde_json::json!({ "bvid": opened.bvid, "cid": opened.cid });
     let info_out = serde_json::json!({
@@ -14804,7 +14944,7 @@ fn sidebar_fresh_process_steps(
         .map(Vec::len)
         .unwrap_or(0);
     let think_detail = format!(
-        "速览分析 · 输入 {} tok · 输出 {} tok · {} 字摘要 / {} 个片段",
+        "快速初稿模型调用 · 输入 {} tok · 输出 {} tok · {} 字摘要 / {} 个片段",
         asked.tokens_in,
         asked.tokens_out,
         summary_chars,
@@ -14815,7 +14955,7 @@ fn sidebar_fresh_process_steps(
         clip(reasoning, 12_000)
     } else {
         format!(
-            "模型没有返回单独的思考文本，直接读取视频信息（{} 条字幕）、{} 个弹幕高能段和 {} 条相关推荐后生成了速览。\n耗时：{} ms\n输入：{} tok（缓存命中 {}）· 输出：{} tok\n输出：{} 字符",
+            "模型没有返回单独的思考文本：应用侧先预取了视频信息（{} 条字幕）、{} 个弹幕高能段和 {} 条相关推荐，再交给模型直接输出初稿 JSON。\n耗时：{} ms\n输入：{} tok（缓存命中 {}）· 输出：{} tok\n输出：{} 字符",
             cue_count,
             peak_items.len(),
             recommendations.len(),
@@ -14830,7 +14970,7 @@ fn sidebar_fresh_process_steps(
         id: "side-think-analyze".to_string(),
         at: at_ms.saturating_add(6),
         kind: "thinking".to_string(),
-        title: "思考".to_string(),
+        title: "快速初稿 · 模型输出 JSON".to_string(),
         meta: model.to_string(),
         state: "ok".to_string(),
         detail: think_detail,
@@ -15111,17 +15251,17 @@ fn apply_sidebar_overview(
         .collect();
 
     let mut was_old_draft_only = false;
-    let (quick_process, enrich_process, draft_text) = if let Some(fresh_process) = fresh_steps {
+    let (mut quick_process, mut enrich_process, draft_text) = if let Some(fresh_process) = fresh_steps {
         (fresh_process, Vec::new(), Some(final_text.clone()))
     } else {
         let mut quick_process: Vec<AgentStepView> = old_process_all
             .iter()
-            .filter(|step| !step.id.starts_with("side-enrich-"))
+            .filter(|step| is_sidebar_quick_process_step(&step.id))
             .cloned()
             .collect();
         let enrich_process: Vec<AgentStepView> = old_process_all
             .iter()
-            .filter(|step| step.id.starts_with("side-enrich-"))
+            .filter(|step| is_sidebar_enrich_process_step(&step.id))
             .cloned()
             .collect();
         if quick_process.is_empty() {
@@ -15164,6 +15304,38 @@ fn apply_sidebar_overview(
     let draft_text = draft_text
         .map(|text| clip(&text, 12_000))
         .filter(|text| !text.trim().is_empty());
+    if draft_text.is_some() && !fresh {
+        if !quick_process
+            .iter()
+            .any(|step| step.id == "side-prompt-quick")
+        {
+            if let Some(arguments) = old_quick_think
+                .as_ref()
+                .map(|step| step.arguments.trim())
+                .filter(|text| !text.is_empty())
+            {
+                let prompt_at = old_quick_think
+                    .as_ref()
+                    .map(|step| step.at)
+                    .unwrap_or(at_ms);
+                quick_process.insert(0, sidebar_prompt_step_quick(arguments, prompt_at));
+            }
+        }
+        if old_overview_step.is_some()
+            && !was_old_draft_only
+            && !enrich_process.is_empty()
+            && !enrich_process
+                .iter()
+                .any(|step| step.id == "side-prompt-enrich")
+        {
+            let prompt = sidebar_enrich_fallback_prompt(bundle);
+            let prompt_at = old_overview_step
+                .as_ref()
+                .map(|step| step.at.saturating_add(1))
+                .unwrap_or(at_ms);
+            enrich_process.insert(0, sidebar_prompt_step_enrich(&prompt, prompt_at));
+        }
+    }
 
     let has_mutation_step = enrich_process.iter().any(|step| {
         step.kind == "tool_call"
@@ -15303,7 +15475,7 @@ fn apply_sidebar_overview(
     }
     new_steps.extend(rest_steps);
 
-    let system_message = previous
+    let mut system_message = previous
         .as_ref()
         .and_then(|saved| saved.messages.first())
         .filter(|message| {
@@ -15311,8 +15483,16 @@ fn apply_sidebar_overview(
         })
         .cloned()
         .unwrap_or_else(|| {
-            serde_json::json!({ "role": "system", "content": SIDEBAR_ASK_SYSTEM })
+            serde_json::json!({ "role": "system", "content": SIDEBAR_AGENT_SYSTEM })
         });
+    if system_message
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .map(|text| text.trim().is_empty() || text.trim() == SIDEBAR_ASK_SYSTEM.trim())
+        .unwrap_or(true)
+    {
+        system_message["content"] = serde_json::Value::String(SIDEBAR_AGENT_SYSTEM.to_string());
+    }
     let qa_messages: Vec<serde_json::Value> = previous
         .as_ref()
         .map(|saved| {
@@ -15442,8 +15622,10 @@ fn apply_sidebar_overview(
             agent.model = model.to_string();
         }
         agent.set_video(bvid, &video_title, &video_up, &video_cover, duration_s);
-        if agent.system_prompt.trim().is_empty() {
-            agent.system_prompt = SIDEBAR_ASK_SYSTEM.to_string();
+        if agent.system_prompt.trim().is_empty()
+            || agent.system_prompt.trim() == SIDEBAR_ASK_SYSTEM.trim()
+        {
+            agent.system_prompt = SIDEBAR_AGENT_SYSTEM.to_string();
         }
         agent.steps = new_steps;
         agent.state = "idle".to_string();
@@ -15774,6 +15956,33 @@ impl FishEngine {
         }
     }
 
+    fn sidebar_loop_active(&self, bvid: &str) -> bool {
+        self.sidebar_enriching
+            .lock()
+            .ok()
+            .map(|map| map.contains_key(bvid.trim()))
+            .unwrap_or(false)
+    }
+
+    fn sidebar_queue_pending_say(&self, bvid: &str, text: &str) {
+        if let Ok(mut map) = self.sidebar_pending_says.lock() {
+            if map.len() >= 64 && !map.contains_key(bvid.trim()) {
+                map.clear();
+            }
+            map.entry(bvid.trim().to_string())
+                .or_default()
+                .push(text.trim().to_string());
+        }
+    }
+
+    fn sidebar_take_pending_says(&self, bvid: &str) -> Vec<String> {
+        self.sidebar_pending_says
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(bvid.trim()))
+            .unwrap_or_default()
+    }
+
     fn sidebar_self_arc(&self) -> Option<Arc<FishEngine>> {
         self.self_ref
             .lock()
@@ -16088,6 +16297,20 @@ impl FishEngine {
         steps: &[AgentStepView],
         usage: Option<(u64, u64, u64, f64, u64)>,
     ) -> Result<()> {
+        self.sidebar_upsert_process_steps(bvid, steps, usage, true)
+    }
+
+    /// Insert new process steps before the overview (or append them at the
+    /// tail for a later conversational round) and update existing rows by id
+    /// in place. This lets a running step turn into its completed reply
+    /// without adding a duplicate row and pushes each transition immediately.
+    fn sidebar_upsert_process_steps(
+        &self,
+        bvid: &str,
+        steps: &[AgentStepView],
+        usage: Option<(u64, u64, u64, f64, u64)>,
+        before_overview: bool,
+    ) -> Result<()> {
         if steps.is_empty() && usage.is_none() {
             return Ok(());
         }
@@ -16105,24 +16328,41 @@ impl FishEngine {
             return Ok(());
         };
         let mut saved: SavedChat = serde_json::from_str(&data).context("读取侧栏历史失败")?;
-        let mut known: HashSet<String> = saved.agent.steps.iter().map(|step| step.id.clone()).collect();
-        let fresh: Vec<AgentStepView> = steps
-            .iter()
-            .filter(|step| known.insert(step.id.clone()))
-            .cloned()
-            .collect();
-        if fresh.is_empty() && usage.is_none() {
+        let mut touched = false;
+        let mut new_steps: Vec<AgentStepView> = Vec::new();
+        for step in steps {
+            if let Some(position) = saved
+                .agent
+                .steps
+                .iter()
+                .position(|existing| existing.id == step.id)
+            {
+                if saved.agent.steps[position] != *step {
+                    saved.agent.steps[position] = step.clone();
+                    touched = true;
+                }
+            } else {
+                new_steps.push(step.clone());
+            }
+        }
+        if new_steps.is_empty() && !touched && usage.is_none() {
             return Ok(());
         }
-        let mut insert_at = saved
-            .agent
-            .steps
-            .iter()
-            .position(|step| step.id == "side-overview")
-            .unwrap_or(saved.agent.steps.len());
-        for step in fresh {
-            saved.agent.steps.insert(insert_at, step);
-            insert_at += 1;
+        if !new_steps.is_empty() {
+            if before_overview {
+                let mut insert_at = saved
+                    .agent
+                    .steps
+                    .iter()
+                    .position(|step| step.id == "side-overview")
+                    .unwrap_or(saved.agent.steps.len());
+                for step in new_steps {
+                    saved.agent.steps.insert(insert_at, step);
+                    insert_at += 1;
+                }
+            } else {
+                saved.agent.steps.extend(new_steps);
+            }
         }
         if let Some((tokens_in, tokens_out, tokens_cached, cost_cny, elapsed_ms)) = usage {
             let agent = &mut saved.agent;
@@ -16143,6 +16383,60 @@ impl FishEngine {
             saved.cost_cny = agent.cost_cny;
             saved.model_ms = agent.model_ms;
         }
+        saved.agent.updated_at = now();
+        let changed_id = saved.id.clone();
+        self.persist_sidebar_chat(&saved)?;
+        let is_current = self
+            .chat
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()))
+            .as_deref()
+            == Some(saved.id.as_str());
+        if is_current && !self.chat_busy.load(Ordering::SeqCst) {
+            self.install_saved_chat(saved)?;
+        }
+        self.notify_history(&changed_id);
+        Ok(())
+    }
+
+    /// Append one conversational user / assistant bubble and its API message
+    /// at the tail of the video's history entry (used by live interjections
+    /// and the agent's spoken follow-up reply).
+    fn sidebar_append_conversation_message(
+        &self,
+        bvid: &str,
+        step: &AgentStepView,
+        role: &str,
+    ) -> Result<()> {
+        let entry_id = format!("sidebar-{}", sidebar_safe_id(bvid));
+        let existing = {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            db.query_row(
+                "SELECT data FROM chats WHERE id = ?1",
+                params![entry_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        };
+        let Some(data) = existing else {
+            return Ok(());
+        };
+        let mut saved: SavedChat = serde_json::from_str(&data).context("读取侧栏历史失败")?;
+        if let Some(position) = saved
+            .agent
+            .steps
+            .iter()
+            .position(|existing| existing.id == step.id)
+        {
+            saved.agent.steps[position] = step.clone();
+        } else {
+            saved.agent.steps.push(step.clone());
+        }
+        saved.messages.push(serde_json::json!({
+            "role": role,
+            "content": step.thinking,
+        }));
         saved.agent.updated_at = now();
         let changed_id = saved.id.clone();
         self.persist_sidebar_chat(&saved)?;
@@ -16222,6 +16516,291 @@ impl FishEngine {
         });
     }
 
+    /// Run the conversational tool-calling loop for one sidebar round. Each
+    /// model request and each tool call is written to history first as a
+    /// running row, then updated in place with its result so the history page
+    /// shows the process happening instead of receiving a finished dump.
+    #[allow(clippy::too_many_arguments)]
+    async fn sidebar_run_agent_turns(
+        &self,
+        session: Option<&Arc<Session>>,
+        opened: &OpenedVideo,
+        bvid: &str,
+        generation: u64,
+        config: &EngineConfig,
+        messages: &mut Vec<serde_json::Value>,
+        tools: &serde_json::Value,
+        session_id: &str,
+        step_prefix: &str,
+        run_tag: &str,
+        turn_offset: usize,
+        max_turns: usize,
+        before_overview: bool,
+    ) -> (usize, bool, Vec<String>, String) {
+        let mut turns = 0usize;
+        let mut mutated = false;
+        let mut turn_log: Vec<String> = Vec::new();
+        let mut last_content = String::new();
+        while turns < max_turns {
+            if !self.sidebar_generation_current(bvid, generation) {
+                return (turns, mutated, turn_log, last_content);
+            }
+            let round = turn_offset + turns + 1;
+            let think_id = format!("{step_prefix}-{run_tag}-t{round}-think");
+            let running_think = AgentStepView {
+                id: think_id.clone(),
+                at: now_ms(),
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: config.model.clone(),
+                state: "running".to_string(),
+                detail: format!(
+                    "Agent 编辑 · 第 {round} 轮 · 正在调用 {} 等待回复…",
+                    config.model
+                ),
+                thinking: "正在等待模型响应…".to_string(),
+                tool: "deepseek".to_string(),
+                ..AgentStepView::default()
+            };
+            if let Err(error) =
+                self.sidebar_upsert_process_steps(bvid, &[running_think], None, before_overview)
+            {
+                crate::debug_log(&format!(
+                    "sidebar enrich running step persist failed bvid={bvid}: {error:#}"
+                ));
+            }
+            let call_started = Instant::now();
+            let asked = match self
+                .ask_sidebar_agent_with_retry(config, messages, tools, session_id)
+                .await
+            {
+                Ok(asked) => asked,
+                Err(error) => {
+                    crate::debug_log(&format!(
+                        "sidebar enrich model failed bvid={bvid}: {error:#}"
+                    ));
+                    let failed = AgentStepView {
+                        id: think_id,
+                        at: now_ms(),
+                        kind: "thinking".to_string(),
+                        title: "思考".to_string(),
+                        meta: config.model.clone(),
+                        state: "failed".to_string(),
+                        detail: clip(&format!("模型调用失败：{error:#}"), 180),
+                        thinking: format!("模型调用失败：{error:#}"),
+                        tool: "deepseek".to_string(),
+                        ..AgentStepView::default()
+                    };
+                    let _ = self.sidebar_upsert_process_steps(
+                        bvid,
+                        &[failed],
+                        None,
+                        before_overview,
+                    );
+                    break;
+                }
+            };
+            let call_ms = call_started
+                .elapsed()
+                .as_millis()
+                .min(u64::MAX as u128) as u64;
+            if !self.sidebar_generation_current(bvid, generation) {
+                return (turns, mutated, turn_log, last_content);
+            }
+            turns += 1;
+            let names: Vec<&str> = asked
+                .tool_calls
+                .iter()
+                .map(|call| call.name.as_str())
+                .collect();
+            let tool_summary = if names.is_empty() {
+                "未调用工具".to_string()
+            } else {
+                names.join("、")
+            };
+            let reasoning = asked.reasoning.trim();
+            let thought = if !reasoning.is_empty() {
+                clip(reasoning, 1_200)
+            } else if names.is_empty() {
+                "模型没有继续调用工具，结束编辑。".to_string()
+            } else {
+                format!("第 {round} 轮直接通过工具写入右侧 JSON：{tool_summary}")
+            };
+            let think_step = AgentStepView {
+                id: think_id,
+                at: now_ms(),
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: config.model.clone(),
+                state: "ok".to_string(),
+                detail: format!(
+                    "Agent 编辑 · 第 {} 轮 · 输入 {} tok · 输出 {} tok · {}",
+                    round,
+                    asked.tokens_in,
+                    asked.tokens_out,
+                    if names.is_empty() {
+                        "结束编辑".to_string()
+                    } else {
+                        format!("{} 个工具调用", names.len())
+                    }
+                ),
+                thinking: thought,
+                tool: "deepseek".to_string(),
+                ms: call_ms,
+                tokens: asked.tokens_in.saturating_add(asked.tokens_out),
+                ..AgentStepView::default()
+            };
+            if let Err(error) = self.sidebar_upsert_process_steps(
+                bvid,
+                &[think_step],
+                Some((
+                    asked.tokens_in,
+                    asked.tokens_out,
+                    asked.tokens_cached,
+                    asked.cost_cny,
+                    call_ms,
+                )),
+                before_overview,
+            ) {
+                crate::debug_log(&format!(
+                    "sidebar enrich step persist failed bvid={bvid}: {error:#}"
+                ));
+            }
+            turn_log.push(tool_summary);
+            if asked.tool_calls.is_empty() {
+                last_content = asked.content.trim().to_string();
+                break;
+            }
+            let mut assistant = serde_json::json!({
+                "role": "assistant",
+                "content": asked.content,
+            });
+            assistant["tool_calls"] = serde_json::Value::Array(
+                asked
+                    .tool_calls
+                    .iter()
+                    .map(|call| {
+                        serde_json::json!({
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": call.arguments,
+                            }
+                        })
+                    })
+                    .collect(),
+            );
+            messages.push(assistant);
+            for (index, call) in asked.tool_calls.iter().enumerate() {
+                if !self.sidebar_generation_current(bvid, generation) {
+                    return (turns, mutated, turn_log, last_content);
+                }
+                let args_value = if call.arguments.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_str::<serde_json::Value>(&call.arguments)
+                        .unwrap_or_else(|_| serde_json::json!({ "raw": call.arguments }))
+                };
+                let prefix = format!("{step_prefix}-{run_tag}-t{round}-c{index}");
+                let args_pretty = clip(&pretty_json(&args_value), 12_000);
+                let running_call = AgentStepView {
+                    id: format!("{prefix}-call"),
+                    at: now_ms(),
+                    kind: "tool_call".to_string(),
+                    title: sidebar_tool_title(&call.name).to_string(),
+                    meta: call.name.clone(),
+                    state: "running".to_string(),
+                    detail: clip(&collapse_ws(&args_pretty), 180),
+                    arguments: args_pretty,
+                    tool: call.name.clone(),
+                    ..AgentStepView::default()
+                };
+                if let Err(error) = self.sidebar_upsert_process_steps(
+                    bvid,
+                    &[running_call],
+                    None,
+                    before_overview,
+                ) {
+                    crate::debug_log(&format!(
+                        "sidebar enrich running call persist failed bvid={bvid}: {error:#}"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(SIDEBAR_STEP_PAUSE_MS)).await;
+                if !self.sidebar_generation_current(bvid, generation) {
+                    return (turns, mutated, turn_log, last_content);
+                }
+                let tool_started = Instant::now();
+                let result = self
+                    .sidebar_run_agent_tool(session, opened, bvid, generation, call)
+                    .await;
+                let tool_ms = tool_started
+                    .elapsed()
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64;
+                if !self.sidebar_generation_current(bvid, generation) {
+                    return (turns, mutated, turn_log, last_content);
+                }
+                let is_mutation = matches!(
+                    call.name.as_str(),
+                    "overview_add"
+                        | "overview_update"
+                        | "overview_remove"
+                        | "clip_add"
+                        | "clip_update"
+                        | "clip_remove"
+                );
+                if is_mutation {
+                    mutated = true;
+                }
+                let payload = match result {
+                    Ok(value) => value,
+                    Err(error) => serde_json::json!({
+                        "ok": false,
+                        "error": format!("{error:#}"),
+                    }),
+                };
+                let detail = sidebar_tool_result_detail(&call.name, &args_value, &payload);
+                let mut steps = sidebar_tool_steps(
+                    &prefix,
+                    sidebar_tool_title(&call.name),
+                    &call.name,
+                    &args_value,
+                    &payload,
+                    &detail,
+                    tool_ms,
+                    now_ms(),
+                );
+                if payload.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+                    steps[0].state = "failed".to_string();
+                    steps[1].state = "failed".to_string();
+                }
+                if let Err(error) = self.sidebar_upsert_process_steps(
+                    bvid,
+                    &steps,
+                    None,
+                    before_overview,
+                ) {
+                    crate::debug_log(&format!(
+                        "sidebar enrich step persist failed bvid={bvid}: {error:#}"
+                    ));
+                }
+                let text = clip(
+                    &serde_json::to_string(&payload)
+                        .unwrap_or_else(|_| "{\"ok\":false}".to_string()),
+                    16_000,
+                );
+                messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": text,
+                }));
+                tokio::time::sleep(Duration::from_millis(70)).await;
+            }
+        }
+        (turns, mutated, turn_log, last_content)
+    }
+
     /// Background agent loop that enriches the quick draft via JSON patch
     /// tools. One mutation is applied immediately per tool call so pollers see
     /// new content while the loop is still running, and every model turn plus
@@ -16249,194 +16828,38 @@ impl FishEngine {
             "sidebar enrich start bvid={bvid} generation={generation}"
         ));
         let tools = sidebar_agent_tool_definitions();
+        let enrich_input = sidebar_enrich_input(&opened, &bundle, &peaks_text);
+        let prompt_step = sidebar_prompt_step_enrich(&enrich_input, now_ms());
+        if let Err(error) =
+            self.sidebar_upsert_process_steps(&bvid, &[prompt_step], None, true)
+        {
+            crate::debug_log(&format!(
+                "sidebar enrich prompt persist failed bvid={bvid}: {error:#}"
+            ));
+        }
         let mut messages = vec![
             serde_json::json!({ "role": "system", "content": SIDEBAR_AGENT_SYSTEM }),
-            serde_json::json!({
-                "role": "user",
-                "content": sidebar_enrich_input(&opened, &bundle, &peaks_text),
-            }),
+            serde_json::json!({ "role": "user", "content": enrich_input }),
         ];
         let session_id = opencode_session("sidebar_agent");
         let run_tag = format!("{}-{}", generation, now_ms());
-        let mut turns = 0usize;
-        let mut mutated = false;
-        let mut turn_log: Vec<String> = Vec::new();
-        while turns < SIDEBAR_AGENT_MAX_TURNS {
-            if !self.sidebar_generation_current(&bvid, generation) {
-                return;
-            }
-            let call_started = Instant::now();
-            let asked = match self
-                .ask_sidebar_agent_with_retry(&config, &messages, &tools, &session_id)
-                .await
-            {
-                Ok(asked) => asked,
-                Err(error) => {
-                    crate::debug_log(&format!(
-                        "sidebar enrich model failed bvid={bvid}: {error:#}"
-                    ));
-                    break;
-                }
-            };
-            let call_ms = call_started
-                .elapsed()
-                .as_millis()
-                .min(u64::MAX as u128) as u64;
-            if !self.sidebar_generation_current(&bvid, generation) {
-                return;
-            }
-            turns += 1;
-            let names: Vec<&str> = asked
-                .tool_calls
-                .iter()
-                .map(|call| call.name.as_str())
-                .collect();
-            let tool_summary = if names.is_empty() {
-                "未调用工具".to_string()
-            } else {
-                names.join("、")
-            };
-            let reasoning = asked.reasoning.trim();
-            let thought = if !reasoning.is_empty() {
-                clip(reasoning, 1_200)
-            } else if names.is_empty() {
-                "模型没有继续调用工具，结束编辑。".to_string()
-            } else {
-                format!("第 {turns} 轮直接通过工具写入右侧 JSON：{tool_summary}")
-            };
-            let think_step = AgentStepView {
-                id: format!("side-enrich-{run_tag}-t{turns}-think"),
-                at: now_ms(),
-                kind: "thinking".to_string(),
-                title: "思考".to_string(),
-                meta: config.model.clone(),
-                state: "ok".to_string(),
-                detail: format!(
-                    "Agent 编辑 · 第 {} 轮 · 输入 {} tok · 输出 {} tok · {}",
-                    turns,
-                    asked.tokens_in,
-                    asked.tokens_out,
-                    if names.is_empty() {
-                        "结束编辑".to_string()
-                    } else {
-                        format!("{} 个工具调用", names.len())
-                    }
-                ),
-                thinking: thought,
-                tool: "deepseek".to_string(),
-                ms: call_ms,
-                tokens: asked.tokens_in.saturating_add(asked.tokens_out),
-                ..AgentStepView::default()
-            };
-            if let Err(error) = self.sidebar_append_process_steps(
+        let (turns, mutated, turn_log, _last_content) = self
+            .sidebar_run_agent_turns(
+                session.as_ref(),
+                &opened,
                 &bvid,
-                &[think_step],
-                Some((
-                    asked.tokens_in,
-                    asked.tokens_out,
-                    asked.tokens_cached,
-                    asked.cost_cny,
-                    call_ms,
-                )),
-            ) {
-                crate::debug_log(&format!(
-                    "sidebar enrich step persist failed bvid={bvid}: {error:#}"
-                ));
-            }
-            turn_log.push(tool_summary);
-            if asked.tool_calls.is_empty() {
-                break;
-            }
-            let mut assistant = serde_json::json!({
-                "role": "assistant",
-                "content": asked.content,
-            });
-            assistant["tool_calls"] = serde_json::Value::Array(
-                asked
-                    .tool_calls
-                    .iter()
-                    .map(|call| {
-                        serde_json::json!({
-                            "id": call.id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": call.arguments,
-                            }
-                        })
-                    })
-                    .collect(),
-            );
-            messages.push(assistant);
-            for (index, call) in asked.tool_calls.iter().enumerate() {
-                if !self.sidebar_generation_current(&bvid, generation) {
-                    return;
-                }
-                let args_value = if call.arguments.trim().is_empty() {
-                    serde_json::json!({})
-                } else {
-                    serde_json::from_str::<serde_json::Value>(&call.arguments)
-                        .unwrap_or_else(|_| serde_json::json!({ "raw": call.arguments }))
-                };
-                let tool_started = Instant::now();
-                let result = self
-                    .sidebar_run_agent_tool(session.as_ref(), &opened, &bvid, generation, call)
-                    .await;
-                let tool_ms = tool_started
-                    .elapsed()
-                    .as_millis()
-                    .min(u64::MAX as u128) as u64;
-                if !self.sidebar_generation_current(&bvid, generation) {
-                    return;
-                }
-                let is_mutation = matches!(
-                    call.name.as_str(),
-                    "overview_add"
-                        | "overview_update"
-                        | "overview_remove"
-                        | "clip_add"
-                        | "clip_update"
-                        | "clip_remove"
-                );
-                if is_mutation {
-                    mutated = true;
-                }
-                let payload = match result {
-                    Ok(value) => value,
-                    Err(error) => serde_json::json!({
-                        "ok": false,
-                        "error": format!("{error:#}"),
-                    }),
-                };
-                let detail = sidebar_tool_result_detail(&call.name, &args_value, &payload);
-                let prefix = format!("side-enrich-{run_tag}-t{turns}-c{index}");
-                let steps = sidebar_tool_steps(
-                    &prefix,
-                    sidebar_tool_title(&call.name),
-                    &call.name,
-                    &args_value,
-                    &payload,
-                    &detail,
-                    tool_ms,
-                    now_ms(),
-                );
-                if let Err(error) = self.sidebar_append_process_steps(&bvid, &steps, None) {
-                    crate::debug_log(&format!(
-                        "sidebar enrich step persist failed bvid={bvid}: {error:#}"
-                    ));
-                }
-                let text = clip(
-                    &serde_json::to_string(&payload)
-                        .unwrap_or_else(|_| "{\"ok\":false}".to_string()),
-                    16_000,
-                );
-                messages.push(serde_json::json!({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": text,
-                }));
-            }
-        }
+                generation,
+                &config,
+                &mut messages,
+                &tools,
+                &session_id,
+                "side-enrich",
+                &run_tag,
+                0,
+                SIDEBAR_AGENT_MAX_TURNS,
+                true,
+            )
+            .await;
         if !self.sidebar_generation_current(&bvid, generation) {
             return;
         }
@@ -16466,6 +16889,290 @@ impl FishEngine {
             "sidebar enrich done bvid={bvid} turns={turns} revision={revision} mutated={mutated} calls={}",
             turn_log.join(" | ")
         ));
+        self.sidebar_run_pending_followups(
+            session.as_ref(),
+            &opened,
+            &bvid,
+            generation,
+            &config,
+        )
+        .await;
+    }
+
+    /// Drain user messages that arrived while a loop was running and run them
+    /// as real follow-up rounds: tool calls update JSON live, then the agent's
+    /// short conversational reply is appended to the history transcript.
+    async fn sidebar_run_pending_followups(
+        &self,
+        session: Option<&Arc<Session>>,
+        opened: &OpenedVideo,
+        bvid: &str,
+        generation: u64,
+        config: &EngineConfig,
+    ) {
+        loop {
+            if !self.sidebar_generation_current(bvid, generation) {
+                return;
+            }
+            let pending = self.sidebar_take_pending_says(bvid);
+            if pending.is_empty() {
+                break;
+            }
+            for text in pending {
+                if !self.sidebar_generation_current(bvid, generation) {
+                    return;
+                }
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                let Some(bundle) = self.sidebar_set_phase(bvid, generation, "enriching") else {
+                    return;
+                };
+                let tools = sidebar_agent_tool_definitions();
+                let follow_input = sidebar_followup_input(opened, &bundle, &text);
+                let follow_tag = format!("{}-{}", generation, now_ms());
+                let prompt_step = sidebar_prompt_step_followup(
+                    &format!("side-follow-{follow_tag}-prompt"),
+                    &follow_input,
+                    now_ms(),
+                );
+                if let Err(error) = self.sidebar_upsert_process_steps(
+                    bvid,
+                    &[prompt_step],
+                    None,
+                    false,
+                ) {
+                    crate::debug_log(&format!(
+                        "sidebar followup prompt persist failed bvid={bvid}: {error:#}"
+                    ));
+                }
+                let mut messages = vec![
+                    serde_json::json!({ "role": "system", "content": SIDEBAR_AGENT_SYSTEM }),
+                    serde_json::json!({ "role": "user", "content": follow_input }),
+                ];
+                let session_id = opencode_session("sidebar_agent");
+                let (turns, mutated, turn_log, last_content) = self
+                    .sidebar_run_agent_turns(
+                        session,
+                        opened,
+                        bvid,
+                        generation,
+                        config,
+                        &mut messages,
+                        &tools,
+                        &session_id,
+                        "side-follow",
+                        &follow_tag,
+                        0,
+                        SIDEBAR_FOLLOWUP_MAX_TURNS,
+                        false,
+                    )
+                    .await;
+                if !self.sidebar_generation_current(bvid, generation) {
+                    return;
+                }
+                let trimmed = last_content.trim();
+                let reply_text = if !trimmed.is_empty() && trimmed != "完成" {
+                    trimmed.to_string()
+                } else if mutated {
+                    "已按你的补充更新速览。".to_string()
+                } else {
+                    "收到。".to_string()
+                };
+                let reply_step = AgentStepView {
+                    id: format!("side-reply-{follow_tag}-{}", now_ms()),
+                    at: now_ms(),
+                    kind: "assistant".to_string(),
+                    title: "Agent".to_string(),
+                    state: "ok".to_string(),
+                    detail: clip(&collapse_ws(&reply_text), 180),
+                    thinking: clip(&reply_text, 12_000),
+                    tool: "assistant".to_string(),
+                    ..AgentStepView::default()
+                };
+                if let Err(error) =
+                    self.sidebar_append_conversation_message(bvid, &reply_step, "assistant")
+                {
+                    crate::debug_log(&format!(
+                        "sidebar followup reply persist failed bvid={bvid}: {error:#}"
+                    ));
+                }
+                let updated = self.sidebar_set_phase(bvid, generation, "ready");
+                if let Some(updated) = updated.as_ref() {
+                    self.sidebar_persist_bundle(bvid, updated);
+                    let model = updated
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&config.model)
+                        .to_string();
+                    if let Err(error) =
+                        self.record_sidebar_overview(updated, &model, None, None, 0)
+                    {
+                        crate::debug_log(&format!(
+                            "sidebar overview persist failed: {error:#}"
+                        ));
+                    }
+                }
+                crate::debug_log(&format!(
+                    "sidebar followup done bvid={bvid} turns={turns} mutated={mutated} replyChars={} calls={}",
+                    trimmed.chars().count(),
+                    turn_log.join(" | ")
+                ));
+            }
+        }
+    }
+
+    /// Spawn a follow-up conversation task for an interjection typed after
+    /// the previous round finished.
+    fn sidebar_start_followup_task(
+        self: &Arc<Self>,
+        session: Option<Arc<Session>>,
+        bvid: String,
+        generation: u64,
+        config: EngineConfig,
+    ) {
+        struct SidebarFollowupGuard {
+            engine: Arc<FishEngine>,
+            bvid: String,
+            generation: u64,
+        }
+        impl Drop for SidebarFollowupGuard {
+            fn drop(&mut self) {
+                self.engine
+                    .sidebar_release_enrichment(&self.bvid, self.generation);
+            }
+        }
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _guard = SidebarFollowupGuard {
+                engine: engine.clone(),
+                bvid: bvid.clone(),
+                generation,
+            };
+            let opened = match session.as_ref() {
+                Some(session_ref) => match engine.sidebar_opened_or_open(session_ref, &bvid).await {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        crate::debug_log(&format!(
+                            "sidebar followup open failed bvid={bvid}: {error:#}"
+                        ));
+                        return;
+                    }
+                },
+                None => match engine.sidebar_opened_get(&bvid) {
+                    Some(opened) => opened,
+                    None => {
+                        crate::debug_log(&format!(
+                            "sidebar followup missing opened video bvid={bvid}"
+                        ));
+                        return;
+                    }
+                },
+            };
+            engine
+                .sidebar_run_pending_followups(
+                    session.as_ref(),
+                    &opened,
+                    &bvid,
+                    generation,
+                    &config,
+                )
+                .await;
+        });
+    }
+
+    /// Safety net for the tiny race where a message arrives just as the
+    /// previous task exits: once no loop is active, adopt any pending text.
+    fn sidebar_schedule_pending_watch(
+        self: &Arc<Self>,
+        session: Option<Arc<Session>>,
+        bvid: String,
+        config: EngineConfig,
+    ) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            for _ in 0..2_400u32 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if engine.sidebar_loop_active(&bvid) {
+                    continue;
+                }
+                let has_pending = engine
+                    .sidebar_pending_says
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(bvid.trim()).map(|items| !items.is_empty()))
+                    .unwrap_or(false);
+                if has_pending {
+                    if let Some(generation) = engine.sidebar_claim_resumed_enrichment(&bvid) {
+                        engine.sidebar_start_followup_task(
+                            session,
+                            bvid,
+                            generation,
+                            config,
+                        );
+                    }
+                }
+                break;
+            }
+        });
+    }
+
+    /// Interject a user message into a video's history conversation. The
+    /// bubble is persisted and pushed immediately; an active loop picks it up
+    /// when its current round completes, and an idle conversation starts a
+    /// follow-up agent round that can answer and patch JSON via tools.
+    pub async fn sidebar_say(
+        self: &Arc<Self>,
+        session: Option<Arc<Session>>,
+        bvid: &str,
+        text: &str,
+    ) -> Result<serde_json::Value> {
+        let bvid = bvid.trim();
+        let text = text.trim();
+        if bvid.is_empty() {
+            bail!("缺少视频 bvid");
+        }
+        if text.is_empty() {
+            bail!("请输入内容");
+        }
+        let config = self.config()?;
+        if config.key.trim().is_empty() {
+            bail!("还没有配置模型 API Key，先在主窗口 Agent 设置里填写");
+        }
+        if self.sidebar_cached_bundle(bvid).is_none() {
+            bail!("当前视频还没有 AI 陪看记录");
+        }
+        let seq = self.agent_step_seq.fetch_add(1, Ordering::SeqCst);
+        let user_step = AgentStepView {
+            id: format!("side-user-{}-{}", now_ms(), seq),
+            at: now_ms(),
+            kind: "user".to_string(),
+            title: "你".to_string(),
+            state: "ok".to_string(),
+            detail: clip(&collapse_ws(text), 180),
+            thinking: text.to_string(),
+            tool: "user".to_string(),
+            ..AgentStepView::default()
+        };
+        self.sidebar_append_conversation_message(bvid, &user_step, "user")?;
+        self.sidebar_queue_pending_say(bvid, text);
+        if self.sidebar_loop_active(bvid) {
+            self.sidebar_schedule_pending_watch(session, bvid.to_string(), config);
+            return Ok(serde_json::json!({ "ok": true, "queued": true, "active": true }));
+        }
+        if let Some(generation) = self.sidebar_claim_resumed_enrichment(bvid) {
+            self.sidebar_start_followup_task(
+                session,
+                bvid.to_string(),
+                generation,
+                config,
+            );
+            Ok(serde_json::json!({ "ok": true, "queued": true, "active": true }))
+        } else {
+            self.sidebar_schedule_pending_watch(session, bvid.to_string(), config);
+            Ok(serde_json::json!({ "ok": true, "queued": true, "active": true }))
+        }
     }
 
     /// Return the cached or freshly extracted 480P first-frame preview for one
@@ -23251,6 +23958,38 @@ mod tests {
             endpoint: server.endpoint(),
             ..test_engine_config(&server.endpoint())
         };
+        let snapshots: Arc<Mutex<Vec<Vec<(String, String, String)>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let captured = snapshots.clone();
+        let observer = engine.clone();
+        engine.set_history_hook(Some(Arc::new(move |entry_id, _revision| {
+            if entry_id != "sidebar-BV1SidebarEnrich" {
+                return;
+            }
+            let data: Option<String> = observer
+                .db
+                .lock()
+                .ok()
+                .and_then(|db| {
+                    db.query_row(
+                        "SELECT data FROM chats WHERE id = ?1",
+                        params![entry_id],
+                        |row| row.get(0),
+                    )
+                    .ok()
+                });
+            if let Some(data) = data {
+                if let Ok(saved) = serde_json::from_str::<SavedChat>(&data) {
+                    let snapshot = saved
+                        .agent
+                        .steps
+                        .iter()
+                        .map(|step| (step.id.clone(), step.kind.clone(), step.state.clone()))
+                        .collect();
+                    captured.lock().expect("snapshots lock").push(snapshot);
+                }
+            }
+        })));
         runtime().block_on(engine.clone().sidebar_enrich_loop(
             None,
             bvid.to_string(),
@@ -23259,6 +23998,75 @@ mod tests {
             config,
             None,
         ));
+        let snapshots = snapshots.lock().expect("snapshots lock").clone();
+        assert!(
+            snapshots.iter().any(|snapshot| {
+                let prompt_at = snapshot
+                    .iter()
+                    .position(|(id, kind, _)| id == "side-prompt-enrich" && kind == "prompt");
+                let loop_at = snapshot
+                    .iter()
+                    .position(|(id, kind, _)| id.starts_with("side-enrich-") && kind == "thinking");
+                match (prompt_at, loop_at) {
+                    (Some(prompt_at), Some(loop_at)) => prompt_at < loop_at,
+                    (Some(_), None) => true,
+                    _ => false,
+                }
+            }),
+            "the second-stage input prompt is pushed before any Agent Loop step"
+        );
+        assert!(
+            snapshots.iter().any(|snapshot| snapshot.iter().any(|(id, kind, state)| {
+                id.starts_with("side-enrich-")
+                    && id.ends_with("-t1-think")
+                    && kind == "thinking"
+                    && state == "running"
+            })),
+            "the first model turn is visible as running before it completes"
+        );
+        assert!(
+            snapshots.iter().any(|snapshot| snapshot.iter().any(|(id, kind, state)| {
+                id.starts_with("side-enrich-")
+                    && id.ends_with("-t2-think")
+                    && kind == "thinking"
+                    && state == "running"
+            })),
+            "the follow-up model turn is visible as running before it completes"
+        );
+        assert!(
+            snapshots.iter().any(|snapshot| snapshot.iter().any(|(id, kind, state)| {
+                id.starts_with("side-enrich-")
+                    && id.ends_with("-call")
+                    && kind == "tool_call"
+                    && state == "running"
+            })),
+            "tool calls are visible while they are being executed"
+        );
+        let final_snapshot = snapshots.last().expect("final snapshot");
+        assert!(
+            final_snapshot
+                .iter()
+                .all(|(_, _, state)| state != "running"),
+            "no row is left running once the loop is done"
+        );
+        let thinking_rows: Vec<&(String, String, String)> = final_snapshot
+            .iter()
+            .filter(|(id, kind, _)| id.starts_with("side-enrich-") && kind == "thinking")
+            .collect();
+        assert_eq!(
+            thinking_rows.len(),
+            2,
+            "running thinking rows are updated in place, not duplicated"
+        );
+        let call_rows: Vec<&(String, String, String)> = final_snapshot
+            .iter()
+            .filter(|(id, kind, _)| id.starts_with("side-enrich-") && kind == "tool_call")
+            .collect();
+        assert_eq!(call_rows.len(), 6, "running tool calls are not duplicated");
+        assert!(
+            call_rows.iter().all(|(_, _, state)| state == "ok"),
+            "every tool call ends in the completed state"
+        );
         let body_one = server.request_body();
         let parsed_one: serde_json::Value = serde_json::from_str(&body_one).expect("request json");
         let tool_names: Vec<String> = parsed_one["tools"]
@@ -23622,11 +24430,13 @@ mod tests {
             .as_ref()
             .cloned()
             .expect("live agent");
-        assert_eq!(live.steps.len(), 6);
+        assert_eq!(live.steps.len(), 7);
         assert_eq!(live.steps[1].id, "side-draft");
         assert_eq!(live.steps[1].title, "Agent 初稿");
-        assert_eq!(live.steps[5].id, "side-overview");
-        assert_eq!(live.steps[5].title, "Agent 定稿");
+        assert_eq!(live.steps[2].id, "side-prompt-enrich");
+        assert_eq!(live.steps[2].kind, "prompt");
+        assert_eq!(live.steps[6].id, "side-overview");
+        assert_eq!(live.steps[6].title, "Agent 定稿");
         if !saved.work_dir.trim().is_empty() {
             let _ = std::fs::remove_dir_all(&saved.work_dir);
         }
@@ -24547,8 +25357,12 @@ mod tests {
             "完整提示词",
             10_000,
         );
-        assert_eq!(steps.len(), 7);
-        let kinds: Vec<&str> = steps.iter().map(|step| step.kind.as_str()).collect();
+        assert_eq!(steps.len(), 8);
+        assert_eq!(steps[0].id, "side-prompt-quick");
+        assert_eq!(steps[0].kind, "prompt");
+        assert!(steps[0].thinking.contains("完整提示词"));
+        assert!(steps[0].thinking.contains("快速初稿"));
+        let kinds: Vec<&str> = steps[1..].iter().map(|step| step.kind.as_str()).collect();
         assert_eq!(
             kinds,
             [
@@ -24561,23 +25375,550 @@ mod tests {
                 "thinking"
             ]
         );
-        assert_eq!(steps[0].id, "side-tool-info-call");
-        assert_eq!(steps[0].tool, "open_video");
-        assert_eq!(steps[1].id, "side-tool-info-result");
-        assert_eq!(steps[1].ms, 180);
-        assert!(steps[1].output.contains("测试流程视频"));
-        assert_eq!(steps[2].id, "side-tool-peaks-call");
-        assert_eq!(steps[3].id, "side-tool-peaks-result");
-        assert!(steps[3].output.contains("danmaku_count"));
-        assert!(steps[3].output.contains("高能"));
-        assert_eq!(steps[4].id, "side-tool-related-call");
-        assert_eq!(steps[5].id, "side-tool-related-result");
-        assert!(steps[5].output.contains("相关视频"));
-        assert_eq!(steps[6].id, "side-think-analyze");
-        assert_eq!(steps[6].meta, "test-model");
-        assert_eq!(steps[6].thinking, "先看字幕，再看弹幕高能段。");
-        assert_eq!(steps[6].arguments, "完整提示词");
-        assert_eq!(steps[6].ms, 900);
-        assert_eq!(steps[6].tokens, 590);
+        assert_eq!(steps[1].id, "side-tool-info-call");
+        assert_eq!(steps[1].tool, "open_video");
+        assert_eq!(steps[2].id, "side-tool-info-result");
+        assert_eq!(steps[2].ms, 180);
+        assert!(steps[2].output.contains("测试流程视频"));
+        assert_eq!(steps[3].id, "side-tool-peaks-call");
+        assert_eq!(steps[4].id, "side-tool-peaks-result");
+        assert!(steps[4].output.contains("danmaku_count"));
+        assert!(steps[4].output.contains("高能"));
+        assert_eq!(steps[5].id, "side-tool-related-call");
+        assert_eq!(steps[6].id, "side-tool-related-result");
+        assert!(steps[6].output.contains("相关视频"));
+        assert_eq!(steps[7].id, "side-think-analyze");
+        assert_eq!(steps[7].meta, "test-model");
+        assert_eq!(steps[7].title, "快速初稿 · 模型输出 JSON");
+        assert_eq!(steps[7].thinking, "先看字幕，再看弹幕高能段。");
+        assert_eq!(steps[7].arguments, "完整提示词");
+        assert_eq!(steps[7].output, "{\"choices\":[]}");
+        assert_eq!(steps[7].ms, 900);
+        assert_eq!(steps[7].tokens, 590);
+    }
+
+    fn seed_sidebar_ready_chat(
+        engine: &Arc<FishEngine>,
+        bvid: &str,
+        opened: &OpenedVideo,
+        final_text: &str,
+    ) -> SavedChat {
+        let model = "deepseek-v4.1-flash";
+        let draft_bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": opened.title,
+            "up_name": opened.up_name,
+            "cover": "",
+            "duration_s": opened.duration_s,
+            "tname": opened.tname,
+            "generated_at": 1,
+            "model": model,
+            "revision": 1,
+            "phase": "draft",
+            "overview": [{"id": "s1", "text": "这是快速初稿的第一段。"}],
+            "clips": [],
+            "summary": "",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        let quick_asked = Asked {
+            content: "{\"summary\":\"这是快速初稿的第一段。\"}".to_string(),
+            reasoning: String::new(),
+            tokens_in: 300,
+            tokens_out: 80,
+            tokens_cached: 0,
+            cost_cny: 0.001,
+            response: "{\"choices\":[{\"message\":{\"content\":\"快速初稿 JSON\"}}]}".to_string(),
+        };
+        let draft_process = vec![
+            sidebar_prompt_step_quick("完整快速提示词", 100),
+            AgentStepView {
+                id: "side-think-analyze".to_string(),
+                at: 101,
+                kind: "thinking".to_string(),
+                title: "快速初稿 · 模型输出 JSON".to_string(),
+                meta: model.to_string(),
+                state: "ok".to_string(),
+                detail: "快速初稿模型调用".to_string(),
+                thinking: "模型直接输出初稿 JSON。".to_string(),
+                arguments: "完整快速提示词".to_string(),
+                output: quick_asked.response.clone(),
+                tool: "deepseek".to_string(),
+                ms: 700,
+                tokens: 380,
+                ..AgentStepView::default()
+            },
+        ];
+        let draft_saved = apply_sidebar_overview(
+            None,
+            &draft_bundle,
+            model,
+            Some(draft_process),
+            Some(&quick_asked),
+            700,
+            900,
+        )
+        .expect("seed draft round");
+        engine
+            .persist_sidebar_chat(&draft_saved)
+            .expect("persist draft round");
+        let final_bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": opened.title,
+            "up_name": opened.up_name,
+            "cover": "",
+            "duration_s": opened.duration_s,
+            "tname": opened.tname,
+            "generated_at": 1,
+            "model": model,
+            "revision": 2,
+            "phase": "ready",
+            "overview": [{"id": "s1", "text": final_text}],
+            "clips": [],
+            "summary": "",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        engine.sidebar_bundle_put(bvid, &final_bundle);
+        engine
+            .record_sidebar_overview(&final_bundle, model, None, None, 0)
+            .expect("persist final round");
+        draft_saved
+    }
+
+    fn read_sidebar_saved(engine: &Arc<FishEngine>, entry_id: &str) -> Option<SavedChat> {
+        let data: Option<String> = engine
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT data FROM chats WHERE id = ?1",
+                    params![entry_id],
+                    |row| row.get(0),
+                )
+                .ok()
+            });
+        data.and_then(|data| serde_json::from_str::<SavedChat>(&data).ok())
+    }
+
+    #[test]
+    fn sidebar_say_appends_user_bubble_and_runs_followup_loop() {
+        let tool_reply = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_follow",
+                        "type": "function",
+                        "function": {
+                            "name": "overview_update",
+                            "arguments": "{\"id\":\"s1\",\"text\":\"改短后的第一段。\"}"
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 80, "completion_tokens": 20}
+        })
+        .to_string();
+        let final_reply = serde_json::json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "已经把第一段改短了。"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 110, "completion_tokens": 12}
+        })
+        .to_string();
+        let server = MockServer::start_seq(vec![tool_reply, final_reply]);
+        let path = temp_db("sidebar-say-followup");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarSay";
+        let entry_id = "sidebar-BV1SidebarSay";
+        let opened = OpenedVideo {
+            bvid: bvid.to_string(),
+            title: "插话测试视频".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            tname: "知识".to_string(),
+            ..OpenedVideo::default()
+        };
+        seed_sidebar_ready_chat(&engine, bvid, &opened, "这是完善后的第一段。");
+        engine.sidebar_opened_put(&opened);
+        let config = test_engine_config(&server.endpoint());
+        *engine.config.lock().expect("config lock") = config;
+
+        let answer = runtime()
+            .block_on(engine.sidebar_say(None, bvid, "把第一段改短一点"))
+            .expect("sidebar say");
+        assert_eq!(answer["ok"], true);
+        assert_eq!(answer["queued"], true);
+
+        let immediate = read_sidebar_saved(&engine, entry_id).expect("history after say");
+        let user_pos = immediate
+            .agent
+            .steps
+            .iter()
+            .position(|step| step.id.starts_with("side-user-"))
+            .expect("user interjection bubble is persisted immediately");
+        assert_eq!(immediate.agent.steps[user_pos].kind, "user");
+        assert_eq!(immediate.agent.steps[user_pos].thinking, "把第一段改短一点");
+        assert!(immediate
+            .messages
+            .last()
+            .map(|message| message["role"].as_str() == Some("user")
+                && message["content"].as_str() == Some("把第一段改短一点"))
+            .unwrap_or(false));
+
+        let mut finished = None;
+        for _ in 0..160 {
+            let saved = read_sidebar_saved(&engine, entry_id);
+            let has_reply = saved
+                .as_ref()
+                .map(|saved| saved.agent.steps.iter().any(|step| step.id.starts_with("side-reply-")))
+                .unwrap_or(false);
+            if has_reply && !engine.sidebar_loop_active(bvid) {
+                finished = saved;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let saved = finished.expect("follow-up loop persisted a real reply");
+        let ids: Vec<&str> = saved
+            .agent
+            .steps
+            .iter()
+            .map(|step| step.id.as_str())
+            .collect();
+        let overview_pos = ids
+            .iter()
+            .position(|id| *id == "side-overview")
+            .expect("initial overview");
+        let draft_pos = ids
+            .iter()
+            .position(|id| *id == "side-draft")
+            .expect("quick draft");
+        let user_pos = ids
+            .iter()
+            .position(|id| id.starts_with("side-user-"))
+            .expect("user bubble");
+        let prompt_pos = ids
+            .iter()
+            .position(|id| id.starts_with("side-follow-") && id.ends_with("-prompt"))
+            .expect("follow-up prompt step");
+        let reply_pos = ids
+            .iter()
+            .position(|id| id.starts_with("side-reply-"))
+            .expect("assistant reply bubble");
+        assert!(draft_pos < overview_pos);
+        assert!(overview_pos < user_pos);
+        assert!(user_pos < prompt_pos);
+        assert!(prompt_pos < reply_pos);
+        assert!(
+            saved.agent.steps[..draft_pos]
+                .iter()
+                .all(|step| !step.id.starts_with("side-follow-")),
+            "follow-up steps stay after the initial two rounds"
+        );
+        assert_eq!(
+            saved
+                .agent
+                .steps
+                .iter()
+                .filter(|step| step.id == "side-prompt-quick")
+                .count(),
+            1
+        );
+        let prompt_step = &saved.agent.steps[prompt_pos];
+        assert_eq!(prompt_step.kind, "prompt");
+        assert!(prompt_step.thinking.contains("把第一段改短一点"));
+        assert!(prompt_step.thinking.contains("当前 JSON"));
+        assert!(prompt_step.thinking.contains("这是完善后的第一段"));
+        let follow_steps: Vec<&AgentStepView> = saved
+            .agent
+            .steps
+            .iter()
+            .filter(|step| step.id.starts_with("side-follow-"))
+            .collect();
+        assert!(follow_steps
+            .iter()
+            .any(|step| step.kind == "thinking" && step.detail.contains("Agent 编辑")));
+        assert!(follow_steps
+            .iter()
+            .any(|step| step.kind == "tool_call" && step.tool == "overview_update"));
+        assert!(follow_steps
+            .iter()
+            .any(|step| step.kind == "tool_result" && step.tool == "overview_update"));
+        assert!(follow_steps
+            .iter()
+            .all(|step| step.state == "ok"));
+        let reply = &saved.agent.steps[reply_pos];
+        assert_eq!(reply.kind, "assistant");
+        assert_eq!(reply.title, "Agent");
+        assert_eq!(reply.thinking, "已经把第一段改短了。");
+        let message_count = saved.messages.len();
+        assert!(message_count >= 2);
+        assert_eq!(saved.messages[message_count - 2]["role"].as_str(), Some("user"));
+        assert_eq!(
+            saved.messages[message_count - 2]["content"].as_str(),
+            Some("把第一段改短一点")
+        );
+        assert_eq!(saved.messages[message_count - 1]["role"].as_str(), Some("assistant"));
+        assert_eq!(
+            saved.messages[message_count - 1]["content"].as_str(),
+            Some("已经把第一段改短了。")
+        );
+        let bundle = saved.sidebar_bundle.as_ref().expect("updated bundle");
+        assert_eq!(bundle["overview"][0]["text"], "改短后的第一段。");
+        assert_eq!(bundle["phase"], "ready");
+        assert!(saved.agent.tokens_in >= 300 + 80 + 110);
+        assert!(saved.agent.tokens_out >= 80 + 20 + 12);
+
+        let body_one = server.request_body();
+        let parsed_one: serde_json::Value =
+            serde_json::from_str(&body_one).expect("follow-up request json");
+        assert!(parsed_one["messages"][0]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("overview_update"));
+        assert!(parsed_one["messages"][1]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("把第一段改短一点"));
+        assert!(parsed_one["messages"][1]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("这是完善后的第一段"));
+        let body_two = server.request_body();
+        let parsed_two: serde_json::Value =
+            serde_json::from_str(&body_two).expect("follow-up tool result request json");
+        assert!(parsed_two["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .any(|message| message["role"].as_str() == Some("tool")
+                && message["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("s1")));
+
+        if !saved.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&saved.work_dir);
+        }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_say_queues_during_active_loop_without_interrupting_it() {
+        let path = temp_db("sidebar-say-active");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarSayActive";
+        let entry_id = "sidebar-BV1SidebarSayActive";
+        let opened = OpenedVideo {
+            bvid: bvid.to_string(),
+            title: "活跃循环插话测试".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            tname: "知识".to_string(),
+            ..OpenedVideo::default()
+        };
+        seed_sidebar_ready_chat(&engine, bvid, &opened, "这是当前定稿。");
+        engine.sidebar_opened_put(&opened);
+        *engine.config.lock().expect("config lock") =
+            test_engine_config("http://127.0.0.1:1/chat/completions");
+        engine.sidebar_claim_enrichment(bvid, 77);
+
+        let answer = runtime()
+            .block_on(engine.sidebar_say(None, bvid, "顺便看下结尾"))
+            .expect("queued sidebar say");
+        assert_eq!(answer["queued"], true);
+        assert_eq!(answer["active"], true);
+        assert_eq!(
+            engine.sidebar_pending_says.lock().expect("pending lock").get(bvid),
+            Some(&vec!["顺便看下结尾".to_string()])
+        );
+        let immediate = read_sidebar_saved(&engine, entry_id).expect("history after queued say");
+        assert!(immediate
+            .agent
+            .steps
+            .iter()
+            .any(|step| step.id.starts_with("side-user-") && step.thinking == "顺便看下结尾"));
+        assert!(immediate
+            .agent
+            .steps
+            .iter()
+            .all(|step| !step.id.starts_with("side-follow-") && !step.id.starts_with("side-reply-")));
+
+        engine.sidebar_take_pending_says(bvid);
+        engine.sidebar_release_enrichment(bvid, 77);
+        std::thread::sleep(Duration::from_millis(350));
+        let after = read_sidebar_saved(&engine, entry_id).expect("history after release");
+        assert!(after
+            .agent
+            .steps
+            .iter()
+            .all(|step| !step.id.starts_with("side-follow-") && !step.id.starts_with("side-reply-")));
+        if !immediate.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&immediate.work_dir);
+        }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_legacy_history_backfills_prompt_steps() {
+        let path = temp_db("sidebar-legacy-prompts");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarLegacyPrompts";
+        let entry_id = format!("sidebar-{bvid}");
+        let quick_response = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "{\"summary\":\"旧初稿\"}"}}]
+        })
+        .to_string();
+        let work_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-legacy-prompts");
+        let _ = std::fs::create_dir_all(&work_dir);
+        let mut agent = AgentView::begin_chat("test-model");
+        agent.set_video(bvid, "旧版缺提示词视频", "测试UP", "", 120);
+        agent.system_prompt = SIDEBAR_ASK_SYSTEM.to_string();
+        agent.steps = vec![
+            AgentStepView {
+                id: "side-think-analyze".to_string(),
+                at: 1,
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: "test-model".to_string(),
+                state: "ok".to_string(),
+                detail: "旧快速初稿".to_string(),
+                thinking: "旧快速初稿思考".to_string(),
+                arguments: "旧版快速初稿的完整提示词".to_string(),
+                output: quick_response.clone(),
+                tool: "deepseek".to_string(),
+                ms: 900,
+                tokens: 120,
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-draft".to_string(),
+                at: 2,
+                kind: "assistant".to_string(),
+                title: "Agent 初稿".to_string(),
+                state: "ok".to_string(),
+                detail: "旧初稿".to_string(),
+                thinking: "旧初稿正文".to_string(),
+                tool: "assistant".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-enrich-old-t1-think".to_string(),
+                at: 3,
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: "test-model".to_string(),
+                state: "ok".to_string(),
+                detail: "Agent 编辑 · 第 1 轮".to_string(),
+                thinking: "模型通过工具完善了初稿。".to_string(),
+                tool: "deepseek".to_string(),
+                ms: 1_100,
+                tokens: 300,
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-overview".to_string(),
+                at: 4,
+                kind: "assistant".to_string(),
+                title: "Agent 定稿".to_string(),
+                state: "ok".to_string(),
+                detail: "旧定稿".to_string(),
+                thinking: "旧定稿正文".to_string(),
+                tool: "assistant".to_string(),
+                ..AgentStepView::default()
+            },
+        ];
+        let bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": "旧版缺提示词视频",
+            "up_name": "测试UP",
+            "cover": "",
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 2,
+            "phase": "ready",
+            "overview": [{"id": "s1", "text": "旧定稿正文"}],
+            "clips": [],
+            "summary": "",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 5, "danmaku_peaks": 2}
+        });
+        let legacy = SavedChat {
+            id: entry_id.clone(),
+            title: "生成-旧版缺提示词视频".to_string(),
+            agent,
+            messages: vec![
+                serde_json::json!({"role": "system", "content": SIDEBAR_ASK_SYSTEM}),
+                serde_json::json!({"role": "assistant", "content": "旧初稿正文"}),
+                serde_json::json!({"role": "assistant", "content": "旧定稿正文"}),
+            ],
+            work_dir: work_dir.to_string_lossy().to_string(),
+            session: "test-session".to_string(),
+            sidebar_bundle: Some(bundle),
+            ..SavedChat::default()
+        };
+        engine
+            .persist_sidebar_chat(&legacy)
+            .expect("persist legacy prompt history");
+        engine
+            .select_chat(&entry_id)
+            .expect("select legacy history migrates prompts");
+        let live = engine
+            .agent
+            .lock()
+            .expect("agent lock")
+            .as_ref()
+            .cloned()
+            .expect("live agent");
+        let ids: Vec<&str> = live.steps.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "side-prompt-quick",
+                "side-think-analyze",
+                "side-draft",
+                "side-prompt-enrich",
+                "side-enrich-old-t1-think",
+                "side-overview",
+            ]
+        );
+        let quick_prompt = &live.steps[0];
+        assert_eq!(quick_prompt.kind, "prompt");
+        assert_eq!(quick_prompt.title, "输入提示词 · 快速初稿");
+        assert!(quick_prompt.thinking.contains("旧版快速初稿的完整提示词"));
+        assert!(quick_prompt.thinking.contains("【系统提示词 · 快速初稿】"));
+        let enrich_prompt = &live.steps[3];
+        assert_eq!(enrich_prompt.kind, "prompt");
+        assert_eq!(enrich_prompt.title, "输入提示词 · Agent Loop 完善初稿");
+        assert!(enrich_prompt.thinking.contains("当前初始 JSON"));
+        assert_eq!(live.system_prompt, SIDEBAR_AGENT_SYSTEM);
+        let saved = read_sidebar_saved(&engine, &entry_id).expect("migrated saved chat");
+        assert_eq!(saved.messages.len(), 3);
+        assert_eq!(saved.messages[0]["role"].as_str(), Some("system"));
+        assert_eq!(saved.messages[1]["content"].as_str(), Some("旧初稿正文"));
+        assert_eq!(saved.messages[2]["content"].as_str(), Some("旧定稿正文"));
+        let _ = std::fs::remove_dir_all(&work_dir);
+        drop(live);
+        drop(engine);
+        cleanup(&path);
     }
 }

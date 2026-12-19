@@ -2594,6 +2594,22 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             ));
             Ok(answer)
         }
+        "ai.sidebar.say" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            let text_value = text(&params, "text");
+            let started = Instant::now();
+            let result = engine
+                .sidebar_say(Some(session), &bvid, &text_value)
+                .await
+                .map_err(e)?;
+            bibiagent::debug_log(&format!(
+                "ai sidebar say bvid={bvid} ms={}",
+                started.elapsed().as_millis()
+            ));
+            Ok(result)
+        }
         "ai.sidebar.poster" => {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;

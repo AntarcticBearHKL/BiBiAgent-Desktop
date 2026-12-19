@@ -934,7 +934,7 @@ function AgentChat() {
       timer = window.setTimeout(() => {
         timer = 0;
         void flush();
-      }, 40);
+      }, 20);
     };
     const flush = async () => {
       if (disposed || busy) return;
@@ -1102,6 +1102,8 @@ function AgentChat() {
     ? 'live'
     : agentBusy ? 'running' : agentWaiting ? 'waiting' : isLive ? 'live' : 'idle';
   const systemPrompt = String(agent?.system_prompt || info?.system_prompt || '');
+  const sidebarChat = currentChatId.startsWith('sidebar-');
+  const sidebarBvid = String(agent?.bvid || currentChatId.replace(/^sidebar-/, ''));
 
   const wasBusy = useRef(false);
   useEffect(() => {
@@ -1114,10 +1116,18 @@ function AgentChat() {
     if (!text || sending || agentBusy) return;
     setSending(true);
     try {
-      await call('fish.agent.chat', { text });
-      setChatText('');
-      await load(true);
-      await loadChats();
+      if (sidebarChat) {
+        if (!sidebarBvid) throw new Error('缺少视频信息');
+        await call('ai.sidebar.say', { bvid: sidebarBvid, text });
+        setChatText('');
+        await load(true);
+        await loadChats();
+      } else {
+        await call('fish.agent.chat', { text });
+        setChatText('');
+        await load(true);
+        await loadChats();
+      }
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     } finally {
@@ -1404,6 +1414,7 @@ function AgentChat() {
               className="agent-dev-input"
               rows={1}
               value={chatText}
+              placeholder={sidebarChat ? '随时插话：补充修改要求或提问，Agent 会继续回应并更新速览…' : ''}
               onChange={(event) => setChatText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter' || event.shiftKey) return;

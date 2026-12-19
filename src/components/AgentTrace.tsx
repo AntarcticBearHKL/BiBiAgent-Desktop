@@ -681,10 +681,60 @@ function AgentReplyFold({
   );
 }
 
+/// A real input prompt row: collapsed it still shows the prompt title and a
+/// preview of the actual text; opening it reveals the complete prompt the
+/// model received for this round.
+function PromptStepRow({
+  step,
+  index,
+}: {
+  step: FishAgentStep;
+  index: number;
+}) {
+  const text = String(step.thinking || step.detail || '').trim();
+  const title = step.title || '输入提示词';
+  const meta = step.meta || `${text.length} 字符`;
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`agent-card agent-step prompt ${open ? 'open' : ''}`} data-step-index={index}>
+      <button
+        className="agent-card-head"
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="agent-dot prompt ok" />
+        <span className="agent-title">{title}</span>
+        <span className="agent-badge ok">已输入</span>
+        {!open ? <span className="agent-preview">{step.detail || text.slice(0, 180)}</span> : null}
+        <span className="agent-tail">
+          <span className="agent-usage">{meta}</span>
+          <Chevron open={open} />
+        </span>
+      </button>
+      {open ? (
+        <div className="agent-prompt-text">{text || '（空提示词）'}</div>
+      ) : null}
+    </div>
+  );
+}
+
+function AgentStepRow(props: {
+  step: FishAgentStep;
+  index: number;
+  rawTools?: boolean;
+  foldAll?: boolean;
+}) {
+  if (props.step.kind === 'prompt') {
+    return <PromptStepRow step={props.step} index={props.index} />;
+  }
+  return <AgentStepContentRow {...props} />;
+}
+
 /// One thinking, tool-call, tool-result or error block. Thinking is painted as
 /// streaming prose; a tool call prints its arguments and its result sits in a
 /// separate block with its own elapsed time.
-function AgentStepRow({
+function AgentStepContentRow({
   step,
   index,
   rawTools = false,
@@ -716,6 +766,15 @@ function AgentStepRow({
   }, [autoOpen]);
 
   const label = step.title || step.tool || '';
+  const rawOutput = String(step.output || '').trim();
+  let rawOutputPretty = rawOutput;
+  if (rawOutput) {
+    try {
+      rawOutputPretty = JSON.stringify(JSON.parse(rawOutput), null, 2);
+    } catch {
+      /* keep the raw response text */
+    }
+  }
 
   if (!thinking && !error && step.tool === 'recommend_videos' && step.state === 'ok') {
     const data = parseJson(step.output);
@@ -757,11 +816,11 @@ function AgentStepRow({
   }
 
   const titleText = thinking
-    ? '思考'
+    ? step.title || '思考'
     : call
-      ? `工具调用：${label}`
+      ? `${step.id.startsWith('side-tool-') ? '应用预取' : '工具调用'}：${label}`
       : result
-        ? `工具调用结果：${label}`
+        ? `${step.id.startsWith('side-tool-') ? '应用预取结果' : '工具调用结果'}：${label}`
         : `工具调用：${step.tool || label}`;
 
   return (
@@ -779,7 +838,9 @@ function AgentStepRow({
           ? step.meta && step.meta !== state.label
             ? <span className="agent-meta">{step.meta}</span>
             : null
-          : <span className="agent-meta">{step.title || step.id}</span>}
+          : call || result
+            ? <span className="agent-meta">{step.tool || step.title || step.id}</span>
+            : <span className="agent-meta">{step.title || step.id}</span>}
         {!open ? (
           <span className="agent-preview">
             {thinking
@@ -806,6 +867,12 @@ function AgentStepRow({
             ) : (
               <RichText text={thought || '（这一轮没有思考文本）'} streaming={running} />
             )}
+            {rawOutput ? (
+              <div className="agent-model-raw">
+                <div className="agent-model-raw-label">模型原始响应</div>
+                <pre className="agent-raw-output">{rawOutputPretty}</pre>
+              </div>
+            ) : null}
           </div>
         ) : call ? (
           <ToolCallBody step={step} raw={rawTools} />
@@ -914,16 +981,22 @@ function AgentProcessGroup({
     (row) => row.step.id === 'side-think-analyze' || row.step.id.startsWith('side-tool-'),
   );
   const agentLoop = rows.some((row) => row.step.id.startsWith('side-enrich-'));
+  const followup = rows.some((row) => row.step.id.startsWith('side-follow-'));
+  const hasPrompt =
+    rows.some((row) => row.step.kind === 'prompt') || quickDraft || agentLoop || followup;
   const title =
     quickDraft && !agentLoop
       ? '快速初稿 · 思考与工具调用'
       : agentLoop && !quickDraft
         ? 'Agent Loop · 思考与工具调用'
-        : '思考和工具调用';
+        : followup && !quickDraft && !agentLoop
+          ? '插话跟进 · 思考与工具调用'
+          : '思考和工具调用';
   return (
     <AgentFold
       title={title}
       meta={`${rows.length} 项${totalMs > 0 ? ` · ${formatMs(totalMs)}` : ''}`}
+      defaultOpen={hasPrompt || running}
       className={`agent-process-group${running ? ' running' : ''}${failed ? ' failed' : ''}`}
     >
       <div className="agent-process-list">

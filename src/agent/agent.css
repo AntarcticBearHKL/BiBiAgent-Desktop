@@ -1499,10 +1499,28 @@
   min-height: 30px;
   border: 0;
 }
-.agent-dev-thread .agent-meta,
-.agent-dev-thread .agent-usage,
 .agent-dev-thread .agent-head {
   display: none;
+}
+.agent-dev-thread .agent-usage {
+  display: inline;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+.agent-dev-thread .agent-meta {
+  max-width: 46%;
+  color: var(--text-faint);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+.agent-dev-thread .agent-process-list .agent-meta {
+  display: inline;
+  max-width: 34%;
+  font-size: 10px;
 }
 .agent-dev-thread .agent-chevron { display: grid; opacity: 0.4; }
 .agent-dev-thread .agent-tail { margin-left: auto; }

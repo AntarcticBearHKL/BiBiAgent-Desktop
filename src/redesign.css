@@ -4348,6 +4348,11 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .agent-process-list .agent-tool-preview { padding: 0 8px 8px 21px; }
 .agent-process-list .agent-step-extra { padding: 0 8px 8px 21px; }
 .agent-process-list .agent-step.agent-error .agent-error-card { margin: 0 8px 8px 21px; }
+.agent-process-list .agent-step.prompt .agent-prompt-text { max-height: 300px; overflow: auto; padding: 0 8px 10px 21px; font-size: 12px; line-height: 1.7; }
+.agent-process-list .agent-card.prompt .agent-card-head { padding: 0 6px 0 2px; min-height: 34px; }
+.agent-model-raw { margin-top: 8px; }
+.agent-model-raw-label { margin-bottom: 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: var(--text-faint); }
+.agent-model-raw .agent-raw-output { max-height: 280px; }
 .agent-prompt-fold .agent-fold-head { min-height: 40px; }
 .agent-prompt-fold .agent-fold-body { padding: 0; }
 .agent-prompts .agent-fold,
