@@ -29,6 +29,17 @@ type AiClip = {
   reason?: string;
 };
 
+type AiInsights = {
+  content_type?: string;
+  label?: string;
+  title?: string;
+  sections?: {
+    id?: string;
+    title?: string;
+    items?: { id?: string; title?: string; text?: string }[];
+  }[];
+};
+
 type AiBundle = {
   bvid: string;
   title?: string;
@@ -38,6 +49,7 @@ type AiBundle = {
   revision?: number;
   phase?: 'draft' | 'enriching' | 'ready' | string;
   overview?: AiOverviewBlock[];
+  insights?: AiInsights;
   clips?: AiClip[];
   summary?: string;
   highlights?: AiClip[];
@@ -84,6 +96,29 @@ type NormalizedClip = {
   reason: string;
 };
 
+type NormalizedInsights = {
+  contentType: string;
+  label: string;
+  title: string;
+  sections: {
+    id: string;
+    title: string;
+    items: { id: string; title: string; text: string }[];
+  }[];
+};
+
+const INSIGHT_LABELS: Record<string, string> = {
+  recipe: '菜谱',
+  knowledge: '知识点',
+  opinion: '观点',
+  story: '故事要点',
+  lifestyle: '生活信息',
+  performance: '表演欣赏',
+  game: '游戏攻略',
+  news: '资讯要点',
+  other: '信息点',
+};
+
 type TimelineGeometry = {
   tops: number[];
   height: number;
@@ -123,6 +158,35 @@ function overviewOf(bundle: AiBundle | null): NormalizedBlock[] {
     return parts.map((text, index) => ({ id: `s${index + 1}`, text }));
   }
   return [];
+}
+
+function insightsOf(bundle: AiBundle | null): NormalizedInsights | null {
+  const raw = bundle?.insights;
+  if (!raw || typeof raw !== 'object') return null;
+  const contentType = String(raw.content_type || 'other');
+  const sections = (Array.isArray(raw.sections) ? raw.sections : [])
+    .map((section, sectionIndex) => {
+      const items = (Array.isArray(section?.items) ? section.items : [])
+        .map((item, itemIndex) => ({
+          id: String(item?.id || `si-${sectionIndex + 1}-${itemIndex + 1}`),
+          title: String(item?.title || '').trim(),
+          text: String(item?.text || '').trim(),
+        }))
+        .filter((item) => item.title || item.text);
+      return {
+        id: String(section?.id || `si-s${sectionIndex + 1}`),
+        title: String(section?.title || '').trim(),
+        items,
+      };
+    })
+    .filter((section) => section.items.length > 0);
+  if (!sections.length) return null;
+  return {
+    contentType,
+    label: String(raw.label || INSIGHT_LABELS[contentType] || '信息点'),
+    title: String(raw.title || '').trim(),
+    sections,
+  };
 }
 
 function clipsOf(bundle: AiBundle | null): NormalizedClip[] {
@@ -418,6 +482,7 @@ export default function AiSidebar() {
   }, [videoIdentity]);
 
   const overviewBlocks = useMemo(() => overviewOf(bundle), [bundle]);
+  const insights = useMemo(() => insightsOf(bundle), [bundle]);
   const clips = useMemo(() => clipsOf(bundle), [bundle]);
   const clipsLayoutKey = clips
     .map(
@@ -588,6 +653,35 @@ export default function AiSidebar() {
                     <p className="ai-para" data-id={block.id} key={`${block.id}:${block.text}`}>
                       {block.text}
                     </p>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {ctx.bvid && insights ? (
+              <section className="ai-section ai-insights" data-content-type={insights.contentType}>
+                <div className="ai-sec-title">
+                  <span className="ai-sec-name">{insights.label}</span>
+                  {insights.title ? (
+                    <span className="ai-sec-meta">
+                      <span className="ai-insight-topic" title={insights.title}>{insights.title}</span>
+                    </span>
+                  ) : null}
+                </div>
+                <div className="ai-insight-sections">
+                  {insights.sections.map((section) => (
+                    <div className="ai-insight-section" key={section.id} data-section-id={section.id}>
+                      <div className="ai-insight-section-title">{section.title}</div>
+                      <ul className="ai-insight-items">
+                        {section.items.map((item) => (
+                          <li className="ai-insight-item" key={item.id} data-item-id={item.id}>
+                            {item.title ? <span className="ai-insight-item-title">{item.title}</span> : null}
+                            {item.title && item.text ? <span className="ai-insight-sep">：</span> : null}
+                            {item.text ? <span className="ai-insight-item-text">{item.text}</span> : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   ))}
                 </div>
               </section>
