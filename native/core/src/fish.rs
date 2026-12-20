@@ -3231,6 +3231,9 @@ impl FishEngine {
         // in the evidence/tool rows and recover the first quick-draft round
         // from the cached bundle / raw quick response when possible.
         if saved.id.starts_with("sidebar-") {
+            if sidebar_normalize_saved_history(&mut saved) {
+                let _ = self.persist_sidebar_chat(&saved);
+            }
             let has_process = saved
                 .agent
                 .steps
@@ -3321,6 +3324,7 @@ impl FishEngine {
             saved.agent.steps.iter().map(|step| step.ms).sum()
         };
         let mut agent = saved.agent;
+        let sidebar_chat = saved.id.starts_with("sidebar-");
         agent.model_ms = model_ms;
         agent.state = "idle".to_string();
         agent.note = "等你说话。".to_string();
@@ -3328,7 +3332,9 @@ impl FishEngine {
             .opened
             .as_ref()
             .map(|opened| (opened.bvid.clone(), opened.title.clone()));
-        let system = if agent.system_prompt.trim().is_empty() {
+        let system = if sidebar_chat {
+            String::new()
+        } else if agent.system_prompt.trim().is_empty() {
             agent_tools::CHAT_SYSTEM_PROMPT.to_string()
         } else {
             agent.system_prompt.clone()
@@ -12674,31 +12680,40 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
     marks
 }
 
-const SIDEBAR_QUICK_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手。现在是快速初稿阶段：请根据给出的少量材料，飞快给出一版完整覆盖整期的粗略速览、结构化信息点和粗略分段，后续会有更细致的 Agent 继续补充修改。只输出一个 JSON 对象，不要 Markdown，不要代码块。
-JSON 格式：
-{"summary":"60–150 字的简短中文速览，1–2 句说明视频主题和大致看点","insights":{"label":"你为这期内容自拟的信息点标签（2–6 字）","title":"这期内容的核心主题（可空）","sections":[{"title":"你自拟的分组标题","items":[{"title":"要点名","text":"具体说明"}]}]},"clips":[{"start_s":0,"end_s":视频总秒数,"title":"分段标题，4–14 字","reason":"这一段的内容总结，1 句，约 15–35 字"}]}
-规则：
-- 有什么材料就根据什么材料写（标题、简介、分区、播放数据、字幕节选、弹幕高能片段等）；不要提及“字幕信息有限”“材料不足”“无法判断内容”之类的话，也不要输出免责声明。
-- 只写材料支持的内容，不要编造视频里没有的信息。
-- insights 是给后续衍生 AI 对话用的结构化信息点，不是套模板的摘要：先看这期内容真正讲了什么、价值在哪里，再决定怎么分组、每组叫什么、每条写什么。label、分组名和要点名都由你根据这期内容自拟，不要套用固定分类；要具体、有信息量，尽量写出材料里能确认的干货、关键细节和它们之间的联系，不要照时间顺序流水账式复述，不要留空或写成空泛套话。
-- clips 是整期视频的完整分段，不是精彩片段摘选：必须从 0 秒开始，最后一段覆盖视频总时长（end_s 等于视频总秒数），相邻段首尾相接（上一段 end_s = 下一段 start_s），不留空、不重叠、不遗漏。按内容或主题转折粗略分组：很短的视频可以只有 1–2 段，普通视频通常 3–8 段，较长的视频可以更多；后续 Agent 会用整期字幕继续细化每一段。每段 title 简短具体地点明这一段讲什么，reason 用一句话总结这一段的内容。
-- 每个分段的 start_s 和 end_s 都是视频总秒数（纯数字），例如字幕 6:32 要写 392，不能写成 632；end_s 必须大于 start_s；第一段 start_s 必须是 0，最后一段 end_s 等于视频总时长。
-- 不要输出 verdict、是否值得看、推荐指数、评分或顶层标签；信息点只放在 insights 中。
-- 这是初稿，写得简短、直接、可用即可。"#;
+const SIDEBAR_QUICK_PROMPT: &str = r#"你是哔哔姬 AI 陪看的快速初稿生成器。请只根据下面给出的当前视频材料，直接输出一版快速初稿，供前台视频窗口立刻展示；稍后会再输入定稿提示词，把整期内容补充完整。
 
-const SIDEBAR_AGENT_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”编辑 Agent，也是用户正常的 Bilibili Agent 对话：你和主 Agent 对话使用同一套完整工具（video_keywords、watch_clip、open_video、make_poster、知识库、收藏夹、私信、搜索、工作区等全部可用），同时负责把当前视频的速览、结构化信息点和整期完整分段实时维护到右侧 JSON。
+这一轮只做有把握的粗稿：
+- 速览用 summary 输出，60–150 字，说明视频主题和大致内容。
+- 分段用 clips 输出：这是覆盖整期视频的完整分段（粗略版），必须从 0 秒到片尾连续覆盖，相邻段首尾相接，不留空、不重叠。按能看出的内容板块粗略分成 3–6 段（很短的视频可以 1–3 段）；每段 title 用简短标题点明这一段讲什么，reason 用一句话总结这一段内容。
+- start_s 和 end_s 都是视频总秒数（纯数字，end_s 必须大于 start_s；例如字幕 6:32 要写 392，不能写成 632）。
+- 只输出一个 JSON 对象，且只包含 "summary" 和 "clips" 两个字段；不要输出其他字段、Markdown、解释或额外文字。
+- 只写材料里能直接确认的内容，不确定的细节直接省略或写得保守一些，不要编造，也不要写“视频里演示了”这类占位句。"#;
+
+const SIDEBAR_FINAL_GUIDE: &str = r#"你是哔哔姬 AI 陪看的定稿生成器。请根据下面给出的当前视频材料、快速初稿和工具返回结果，生成最终版的视频速览、结构化信息点和整期完整分段。你可以使用和主 Agent 相同的完整工具集（video_keywords、watch_clip、open_video、make_poster、知识库、收藏夹、私信、搜索、工作区等全部可用）。默认只围绕当前视频整理，不主动使用知识库、收藏夹、私信、工作区、画报等与当前视频整理无关的工具，也不要做有副作用的操作。
+
 工作方式：
-- 初始 JSON 和视频材料已经给出。第一轮必须直接调用修改工具更新 JSON，让用户马上看到更完整的速览、信息点和分段，不要先只调用读取工具。需要查关键词、看画面、做画报或使用任何其他工具时直接调用，不要因为没有专用说明就放弃。
-- 用 overview_add / overview_update / overview_remove 维护速览自然段，用 insight_set 维护 insights 结构化信息点，用 clips_set 维护整期完整分段：修改任何分段都必须用 clips_set 提交完整的 clips 数组（包含所有段，不要只提交新增或修改的几段）。保留初始 JSON 里仍然正确的 id 和内容，直接扩写、细化、增删。
-- 同一轮可以并行发出多个互不依赖的工具调用：需要字幕时一次发完覆盖整期的窗口（每段只读一次，不要重复读已覆盖的时间段），需要评论/弹幕时同一轮一起调用；修改阶段在下一轮同时调用 clips_set、insight_set 和所有 overview_* 修改，不要把能并行的调用拆成每轮一个。当前视频的 BV 号已经在材料里给出：调用需要 bvid 的工具时直接省略 bvid 或用当前视频 BV，绝对不要填 BV1 或猜别的 BV 号。
-- 初始材料已包含视频信息、简介、官方字幕节选和弹幕高能段；初始 JSON 的 clips 只是快速初稿的粗略分段。只有确实缺少某段字幕、弹幕、评论细节时才调用读取工具（subtitles / danmaku / comments / video_peaks）；不要重复读取已经给出的内容。要完整覆盖整期、提取全部信息点和真实分段边界时，必须分段调用 subtitles 读取整期字幕，也可用 search_in_video 定位内容转折点；无字幕视频不要调用全片 video_keywords（很慢），用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面即可，重复请求同一段会被跳过。每次修改工具返回里的 state 是最新 JSON（同轮多个修改只在本轮最后一个结果里返回完整 state）。不要只在回复正文里写 JSON，必须通过工具修改。
-- 修改完一轮后如仍需补充，再查缺补漏并继续修改。当你调用最后一轮修改工具时，把该轮 assistant 的 content 直接写成「完成」（系统执行完这轮工具后会立即结束，不再额外请求一次模型）；如果还需要下一轮查看或修改，content 留空。只有不需要调用工具时，也只回复「完成」（这段文字不会展示给用户）。
+- 初始 JSON 只是快速初稿：有 summary 速览和粗略 clips，insights 为空。保留仍然正确的 id 和内容，在此基础上补充完善成定稿。
+- 先判断现有材料是否足以覆盖整期：如果官方字幕只是节选，必须分段调用 subtitles 读完整期字幕（同一段字幕窗口只读一次，不要重复读取已经覆盖的时间段）；需要评论、弹幕时在同一轮一起读取。材料已经足够时不要为了读取而读取。
+- 没有官方字幕时，不要调用全片 video_keywords 扫描（很慢）；用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面即可，同一段画面不要重复请求。
+- 调用需要 bvid 的工具时使用当前视频 BV 或直接省略，绝对不要填 BV1，也不要猜别的视频编号。
+- 同一轮可以并行发出多个互不依赖的工具调用：需要读取材料时，把同一轮要读的字幕窗口、评论、弹幕一次发完，不要一轮只发一个。材料足够后，在同一轮一次性调用 clips_set、insight_set 和所有需要修改的 overview_*（overview_add / overview_update / overview_remove 可以同轮发出），不要拆成多轮；并在该轮 assistant 的 content 写成“完成”——系统执行完这一轮会立即收尾，不再额外请求模型。如果确实还需要下一轮查看或修改，content 留空；只有不需要调用工具时，也只回复“完成”（这段文字不会展示给用户）。
+- 初始材料已包含视频信息、简介、官方字幕节选和弹幕高能段。需要补全整期内容时，分段调用 subtitles 读取整期字幕，也可用 search_in_video 定位内容转折点；每次修改工具返回里的 state 是最新 JSON（同轮多个修改只在本轮最后一个结果里返回完整 state）。
+- 只通过工具修改内容，不要只在回复正文里写 JSON。
+
 内容要求：
-- overview 最终 2–4 段连贯自然段、合计约 220–380 字（最多 6 段），写清视频主题、展开思路、关键内容、亮点和结尾；禁止分点、编号、一行一条要点。
-- insight_set 写入结构化信息点 insights：先通读整期内容，看清它真正讲了什么、提供了什么价值，再决定最贴合的组织方式——label、分组标题、要点和详略都由你根据这期内容自拟，具体问题具体分析，不套固定分类或模板。分组要按内容本身的逻辑来，不要照时间顺序流水账式复述，也不要为了凑格式硬分组；每条要点要具体、自足（是什么，以及怎么做、为什么、条件、例子、边界），写出这期视频独有的干货、因果、关键细节、反直觉之处和易被忽略的点，让没看过的人也能直接抓住并用于后续衍生 AI 对话；覆盖整期，不遗漏重要信息，不重复，不凑数。初始 insights 为空或明显不全时，先分段调用 subtitles 读完整期字幕（也可用 video_keywords / search_in_video 定位），再写 insight_set；只写材料支持的内容，不得编造，信息点要完整、准确、可直接引用。
-- clips 是整期视频的完整分段与逐段总结，不是精彩片段摘选：必须从 0 秒开始，到视频结尾结束，相邻段首尾相接，不留空、不重叠、不漏段，覆盖整期每一段内容。按讲解、内容或情节的真实转折切分，不按固定时长机械均分，也不设数量上限：段数由视频长度和内容密度决定，直到整期每一段都有清晰主题，不要为了凑段数硬拆。每段都必须有 start_s 和 end_s（视频总秒数、纯数字，end_s 必须大于 start_s；把 mm:ss 换算成秒：字幕 6:32 要写 392，不能写成 632；相邻分段可以首尾相接）。title 用简短标题点明这一段讲什么；reason 用 1 句完整的话总结这一段的核心内容、结论或关键细节（约 20–50 字），不能只写“很精彩”之类的空话。提交前必须检查：第一段 start_s = 0，最后一段 end_s = 视频总时长，每一段 end_s 等于下一段 start_s；如果 clips_set 返回覆盖或连续性校验错误，按错误指出的空隙/重叠/边界修正后重新提交完整 clips 数组。初始 clips 只是粗略分段或覆盖不全时，用 clips_set 整期重写，不要只挑几个精彩点。
-- 只写材料支持的内容，不要编造；不要提及“字幕信息有限”“材料不足”“无法判断”等免责声明；不要输出是否值得看、评级、评分、推荐指数或标签。
-- 段落在完整表达的同时尽量精炼；同一时间段不要重复切分。"#;
+- overview 最终写成 2–3 段连贯自然段，合计约 220–380 字（每段 140 字以内），写清视频主题、展开思路、关键内容、亮点和结尾；禁止分点、编号和一行一条要点。
+- insights 用 insight_set 写入：先通读整期内容，看清它真正讲了什么、提供了什么价值，再决定最贴合的组织方式。label、分组标题、要点和详略都由你根据这期内容自拟，具体问题具体分析，不套固定分类或模板；分组按内容本身的逻辑来，不要照时间顺序流水账式复述，也不要为了凑格式硬分组。每条要点要具体、自足（是什么，以及怎么做、为什么、条件、例子、边界），写出这期视频独有的干货、因果、关键细节、反直觉之处和容易被忽略的点，覆盖整期，不遗漏重要信息，不重复，不凑数；用户之后会基于这些信息点继续做衍生 AI 对话。只写材料支持的内容，不得编造；不确定的细节直接省略或注明视频未展开，不要写空泛占位句或免责声明（不要提及“字幕信息有限”之类的话）。
+- clips 是整期视频的完整分段与逐段总结，不是精彩片段摘选：用 clips_set 提交完整的 clips 数组（包含所有段，不要只提交新增或修改的几段），必须从 0 秒到视频结尾连续覆盖，相邻段首尾相接，不留空、不重叠、不漏段。按讲解、内容或情节的真实转折切分，不按固定时长机械均分，也不设数量上限；段数由视频长度和内容密度决定，直到整期每一段都有清晰主题，不要为了凑段数硬拆。初始 clips 只是粗略分段，必须掌握整期内容后用 clips_set 重写为完整分段。
+- 每段必须同时有 start_s 和 end_s（视频总秒数、纯数字，end_s 必须大于 start_s；把 mm:ss 换算成秒：字幕 6:32 要写 392，不能写成 632）。title 用简短标题点明这一段讲什么；reason 用 1 句完整的话总结这一段的核心内容、结论或关键细节（约 20–50 字），不能只写“很精彩”之类的空话。提交前检查：第一段 start_s = 0，最后一段 end_s = 视频总时长，每一段 end_s 等于下一段 start_s；如果 clips_set 返回覆盖或连续性校验错误，按错误指出的空隙、重叠或边界修正后重新提交完整 clips 数组。
+- 同一时间段不要重复切分；段落在完整表达的同时尽量精炼。"#;
+
+const SIDEBAR_FOLLOWUP_GUIDE: &str = r#"你是哔哔姬 AI 陪看的编辑助手。用户在观看视频时对当前右侧内容提出了补充、修改或问题。请根据当前视频、当前右侧 JSON 和用户的话处理；需要时调用工具更新 JSON，最后用 1–3 句简短中文回复用户。
+
+规则：
+- 修改速览用 overview_add / overview_update / overview_remove；修改信息点用 insight_set；修改分段必须用 clips_set 提交完整 clips 数组并继续覆盖整期（从 0 秒到片尾、相邻段首尾相接、不留空不重叠），每段同时有 start_s 和 end_s（视频总秒数，mm:ss 要换算成秒，例如 6:32 写 392，不能写 632）。
+- 修改信息点时保留原有正确内容与组织方式，只增改需要的部分；用户要求换一种整理方式时可以重新组织，label、分组和要点由内容或用户要求决定，不套固定分类或模板。
+- 调用需要 bvid 的工具时使用当前视频 BV 或省略，不要填 BV1 或猜别的视频编号。默认只围绕当前视频，用户明确要求时才使用其他工具。
+- 不需要修改 JSON 时可以直接回答用户；只通过工具修改内容，不要只在回复正文里描述修改。"#;
 
 const SIDEBAR_ASK_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手，正在陪用户看当前视频。根据提供的视频信息、已有速览、字幕和口味记忆回答用户的问题。只使用材料里的事实，信息不足时直接说明，不要编造画面或情节。
 回答简洁、具体、口语化，2–4 句为宜。只输出一个 JSON 对象，不要 Markdown，不要代码块：
@@ -13578,6 +13593,22 @@ fn sidebar_parse_bundle(
     sidebar_parse_bundle_limited(opened, raw, peaks, recommendations, model)
 }
 
+/// Parse the standalone quick-draft response. The draft stage only produces
+/// the overview summary and rough clips; structured insights always start
+/// empty and are filled by the finalize stage.
+fn sidebar_quick_bundle(
+    opened: &OpenedVideo,
+    raw: &str,
+    peaks: &[serde_json::Value],
+    recommendations: Vec<serde_json::Value>,
+    model: &str,
+) -> serde_json::Value {
+    let mut bundle = sidebar_parse_bundle_limited(opened, raw, peaks, recommendations, model);
+    bundle["insights"] = sidebar_normalize_insights(&serde_json::Value::Null);
+    sidebar_sync_bundle_fields(&mut bundle);
+    bundle
+}
+
 fn sidebar_sample_cues<'a>(
     cues: &'a [crate::fishwatch::transcript::Segment],
     max_lines: usize,
@@ -13617,9 +13648,10 @@ fn sidebar_cue_lines(
     out
 }
 
-fn sidebar_quick_input(opened: &OpenedVideo, peaks: &str) -> String {
+fn sidebar_quick_prompt(opened: &OpenedVideo, peaks: &str) -> String {
     let mut user = String::new();
-    user.push_str("## 视频信息\n");
+    user.push_str(SIDEBAR_QUICK_PROMPT);
+    user.push_str("\n\n## 当前视频\n");
     user.push_str(&format!("标题：{}\n", opened.title));
     user.push_str(&format!("UP：{}\n", opened.up_name));
     user.push_str(&format!(
@@ -13644,15 +13676,18 @@ fn sidebar_quick_input(opened: &OpenedVideo, peaks: &str) -> String {
         user.push_str("\n## 官方字幕节选（按时间顺序，只取少量样本）\n");
         user.push_str(&sidebar_cue_lines(&opened.cues, 40, 3_000));
     } else {
-        user.push_str("\n## 官方字幕\n（当前没有字幕节选。请直接根据标题、简介、分区、数据和弹幕等信息写简短初稿，不要提及字幕缺失或信息有限。）\n");
+        user.push_str("\n## 官方字幕\n（当前没有字幕节选，只能根据标题、简介、分区、播放数据和弹幕高能片段写简短初稿。）\n");
     }
     if !peaks.trim().is_empty() {
         user.push_str("\n## 弹幕高能片段（按 30 秒密度排序）\n");
         user.push_str(&clip(peaks, 1_400));
     } else {
-        user.push_str("\n## 弹幕高能片段\n（当前没有弹幕高能片段，请使用其他现有材料写简短初稿，不要提及材料不足。）\n");
+        user.push_str("\n## 弹幕高能片段\n（当前没有弹幕高能片段，请使用其他现有材料写简短初稿。）\n");
     }
-    user.push_str(&format!("\n请快速输出初稿 JSON：summary 60–150 字；在 insights 写出当前材料能确认的结构化信息点——先判断这期内容适合怎么组织，label、分组和要点都自拟，不套固定模板，要具体、有信息量、不编造；并给出覆盖整期视频的粗略分段 clips：第一段 start_s 必须是 0，最后一段 end_s 等于视频总时长（{} 秒），相邻段首尾相接（上一段 end_s = 下一段 start_s），不留空、不重叠，按内容/主题板块粗分，不按固定时长机械均分；每段 title 简短具体地点明这一段讲什么，reason 用一句话总结这一段内容；start_s 和 end_s 都是视频总秒数（纯数字，例如 6:32 写 392，不要写 632；end_s > start_s）；不要输出评级或免责声明，信息点只放在 insights 中。", opened.duration_s));
+    user.push_str(&format!(
+        "\n请直接输出这版快速初稿：只包含 summary 和 clips 的 JSON 对象；clips 必须从 0 秒到 {} 秒连续覆盖整期，首尾相接、不留空、不重叠，第一段 start_s 为 0，最后一段 end_s 为 {}，每段写短标题和一句内容总结，时间用视频总秒数。",
+        opened.duration_s, opened.duration_s
+    ));
     user
 }
 
@@ -13669,7 +13704,8 @@ fn sidebar_enrich_input(
         "insights": bundle.get("insights").cloned().unwrap_or(serde_json::Value::Null),
     });
     let mut user = String::new();
-    user.push_str("## 当前视频\n");
+    user.push_str(SIDEBAR_FINAL_GUIDE);
+    user.push_str("\n\n## 当前视频\n");
     user.push_str(&format!("视频 BV：{}\n", opened.bvid));
     user.push_str(&format!("标题：{}\n", opened.title));
     user.push_str(&format!("UP：{}\n", opened.up_name));
@@ -13695,7 +13731,7 @@ fn sidebar_enrich_input(
         user.push_str("\n## 官方字幕节选（整期均匀抽样，按时间顺序）\n");
         user.push_str(&sidebar_cue_lines(&opened.cues, 90, 6_000));
     } else {
-        user.push_str("\n## 官方字幕节选\n（当前没有字幕；结合简介、标题、数据和弹幕高能段直接写，不要提及字幕缺失或信息有限。）\n");
+        user.push_str("\n## 官方字幕节选\n（当前没有字幕；结合简介、标题、数据和弹幕高能段整理，不要提及字幕缺失或信息有限。）\n");
     }
     if !peaks.trim().is_empty() {
         user.push_str("\n## 弹幕高能片段（按 30 秒密度排序）\n");
@@ -13714,9 +13750,12 @@ fn sidebar_enrich_input(
     if opened.cues.is_empty() {
         user.push_str("\n## 无字幕提示\n这期视频没有官方字幕：不要调用全片 video_keywords（非常慢）。用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面掌握内容，随后立即完成 clips_set、insight_set 和 overview_* 修改；同一段画面不要重复请求。\n");
     }
-    user.push_str("\n## 当前初始 JSON（在此基础上增量修改）\n");
+    user.push_str("\n## 当前初始 JSON（快速初稿，在此基础上补充完善）\n");
     user.push_str(&pretty_json(&state));
-    user.push_str(&format!("\n\n## 任务\n请尽量用更少的轮次完成，并让右侧 JSON 立刻发生变化：\n- 第 1 轮：若现有材料不足，先并行一次性发出所有需要的只读工具调用（例如覆盖整期的全部 subtitles 窗口；需要时 comments + danmaku 同轮一起发），不要一轮只发一个工具。每个字幕窗口只读一次，不要重叠重复读取已经覆盖的时间段。若视频没有官方字幕：不要调用全片 video_keywords（很慢），用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面即可，重复请求同一段会被跳过。\n- 修改轮：同时调用 clips_set、insight_set 和所有需要修改的 overview_*（overview_update / overview_add / overview_remove 可以同轮并行发出），不要拆成多轮；并把该轮 assistant 的 content 写成“完成”，系统执行完这轮工具后会直接结束，不再额外请求模型。若还有下一轮需要查看，content 留空。\n当前视频 BV 已在材料中给出；调用需要 bvid 的工具时直接省略 bvid 或用当前视频 BV，绝对不要填 BV1 或猜别的 BV 号。\n需要达到：\n- overview 为 2–4 段、合计约 220–380 字；\n- clips 是一套覆盖整期视频的完整分段：用 clips_set 提交完整的 clips 数组，从 0 秒到视频结尾（{duration} 秒）连续覆盖——第一段 start_s = 0，最后一段 end_s = {duration}，相邻段上一段 end_s = 下一段 start_s，不留空、不重叠、不漏段；按真实内容或讲解转折切分，不按固定时长机械均分，不设数量上限；每段 title 简短具体，reason 用 1 句（约 20–50 字）总结这一段的核心内容、结论或关键细节。初始 clips 只是粗略分段或只有几个点，必须掌握整期内容后用 clips_set 重写为完整分段；\n- insights 用 insight_set 写入结构化信息点：先看清这期视频真正讲了什么、适合按什么维度整理，label、分组和要点都由你自拟，具体问题具体分析，不套固定模板；按内容本身的逻辑组织，不要流水账式复述，写出这期视频独有的干货、因果、关键细节、反直觉之处和它们之间的联系，覆盖整期、不重复不凑数。\n若初始 clips 或 insights 不足以完整覆盖整期，先用 subtitles 分段读取整期字幕（也可用 search_in_video 定位转折与细节），再调用对应工具写完整。clips_set 的 start_s/end_s 都是视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；end_s 必须大于 start_s。若 clips_set 返回覆盖或连续性校验错误，必须按错误指出的空隙、重叠或边界修正后重新提交完整 clips 数组，不要只提交片段或留下空档。只写材料支持的内容，不编造，用户会基于这些信息点和分段继续做衍生对话；信息要具体、准确、可直接引用。", duration = opened.duration_s));
+    user.push_str(&format!(
+        "\n\n## 本次定稿任务\n请基于以上材料和快速初稿完成定稿，并让右侧 JSON 立刻发生变化：\n- 先判断材料是否覆盖整期。需要补读时在同一轮并行发出所有读取调用（例如覆盖整期的全部 subtitles 窗口；评论、弹幕同轮一起发），每个字幕窗口只读一次，不要重复已经覆盖的时间段。没有官方字幕时不要调用全片 video_keywords（很慢），用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面即可。\n- 材料足够后，在同一轮一次性调用 clips_set、insight_set 和所有需要修改的 overview_*（overview_update / overview_add / overview_remove 可以同轮发出），不要拆成多轮；并把该轮 assistant 的 content 写成“完成”，系统执行完这轮工具后会直接结束，不再额外请求模型。若还需要下一轮查看，content 留空。\n- 用 clips_set 提交完整的 clips 数组：从 0 秒到视频结尾（{duration} 秒）连续覆盖整期——第一段 start_s = 0，最后一段 end_s = {duration}，相邻段上一段 end_s = 下一段 start_s，不留空、不重叠、不漏段；按真实内容或讲解转折切分，不按固定时长机械均分，不设数量上限；每段 title 简短具体，reason 用 1 句（约 20–50 字）总结这一段的核心内容、结论或关键细节。初始 clips 只是粗略分段，必须掌握整期内容后用 clips_set 重写为完整分段。\n- 用 insight_set 写入结构化信息点：先看清这期视频真正讲了什么、适合按什么维度整理，label、分组和要点都由你自拟，具体问题具体分析，不套固定模板；按内容本身的逻辑组织，不要流水账式复述，写出这期视频独有的干货、因果、关键细节、反直觉之处和它们之间的联系，覆盖整期、不重复不凑数。只写材料支持的内容，不编造，用户会基于这些信息点和分段继续做衍生 AI 对话；信息要具体、准确、可直接引用。\n- clips_set 的 start_s/end_s 都是视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；end_s 必须大于 start_s。若 clips_set 返回覆盖或连续性校验错误，必须按错误指出的空隙、重叠或边界修正后重新提交完整 clips 数组，不要只提交片段或留下空档。\n- 当前视频 BV 已在材料中给出；调用需要 bvid 的工具时直接省略 bvid 或用当前视频 BV，绝对不要填 BV1 或猜别的 BV 号。",
+        duration = opened.duration_s
+    ));
     user
 }
 
@@ -13733,7 +13772,8 @@ fn sidebar_followup_input(
         "insights": bundle.get("insights").cloned().unwrap_or(serde_json::Value::Null),
     });
     let mut user = String::new();
-    user.push_str("## 当前视频\n");
+    user.push_str(SIDEBAR_FOLLOWUP_GUIDE);
+    user.push_str("\n\n## 当前视频\n");
     user.push_str(&format!("视频 BV：{}\n", opened.bvid));
     user.push_str(&format!("标题：{}\n", opened.title));
     user.push_str(&format!("UP：{}\n", opened.up_name));
@@ -13744,9 +13784,9 @@ fn sidebar_followup_input(
     ));
     user.push_str("\n## 当前 JSON（右侧正在显示的内容）\n");
     user.push_str(&pretty_json(&state));
-    user.push_str("\n\n## 用户在观看过程中插话\n");
+    user.push_str("\n\n## 用户补充\n");
     user.push_str(text.trim());
-    user.push_str("\n\n## 任务\n这是真实对话中的用户补充：\n- 如果用户要求修改速览，立刻用 overview_* 工具修改当前 JSON，让右侧实时更新；\n- 如果用户要求修改分段、重新切分或调整某段标题/总结，立刻用 clips_set 提交完整的 clips 数组：必须继续覆盖整期视频（从 0 秒到视频结尾连续、相邻段上一段 end_s = 下一段 start_s，不留空、不重叠，不设数量上限），保留未要求修改的段，每段同时有 start_s 和 end_s（视频总秒数，end_s > start_s，mm:ss 要换算成秒，例如 6:32 写 392，不能写 632）；若是用户要求重新分段，先确保掌握整期内容（必要时用字幕工具核实）再提交完整分段；\n- 如果用户要求补充/修改信息点，用 insight_set 更新 insights（保留原有正确内容与组织方式，只增改需要的部分；用户要求换一种整理方式时也可以重新组织，label、分组和要点由内容或用户要求决定）；\n- 如果需要核实内容，可以调用字幕、弹幕、评论、弹幕高能段读取工具，或使用其他可用工具；当前视频 BV 已给出，调用需要 bvid 的工具时直接用当前视频 BV 或省略，不要填 BV1 或猜别的 BV 号；\n- 不需要修改 JSON 时也可以直接回答用户；\n- 最后用 1–3 句简短中文直接回复用户，不要只回复“完成”。");
+    user.push_str("\n\n请按上面的规则处理用户补充，并用 1–3 句自然中文直接回复用户。");
     user
 }
 
@@ -15274,8 +15314,8 @@ fn sidebar_prompt_step_followup(id: &str, user_prompt: &str, at_ms: i64) -> Agen
         id: id.to_string(),
         at: at_ms,
         kind: "prompt".to_string(),
-        title: "输入提示词 · 插话跟进".to_string(),
-        meta: "用户 + 当前 JSON → 编辑模型".to_string(),
+        title: "追加提示词".to_string(),
+        meta: "当前内容 + 用户补充".to_string(),
         state: "ok".to_string(),
         detail: clip(&collapse_ws(user_prompt), 180),
         thinking: clip(user_prompt, 24_000),
@@ -15327,38 +15367,36 @@ fn sidebar_tool_steps(
     ]
 }
 
-/// Build the process transcript for a fresh sidebar analysis: one tool
-/// call/result pair per evidence channel (video + subtitles, danmaku peaks,
-/// related videos) followed by the model thinking row and the final overview.
-fn sidebar_prompt_step_quick(user_prompt: &str, at_ms: i64) -> AgentStepView {
-    let full = format!(
-        "【系统提示词 · 快速初稿】\n{}\n\n【用户提示词】\n{}",
-        SIDEBAR_QUICK_SYSTEM, user_prompt
-    );
+/// Build the process transcript for a fresh sidebar draft: the standalone
+/// 初稿提示词 first, then one tool call/result pair per prefetched evidence
+/// channel (video + subtitles, danmaku peaks, related videos), then the model
+/// thinking row. The `Agent 初稿` assistant row is appended by
+/// `apply_sidebar_overview`.
+fn sidebar_prompt_step_quick(prompt: &str, at_ms: i64) -> AgentStepView {
     AgentStepView {
         id: "side-prompt-quick".to_string(),
         at: at_ms,
         kind: "prompt".to_string(),
-        title: "输入提示词 · 快速初稿".to_string(),
-        meta: "系统 + 用户".to_string(),
+        title: "初稿提示词".to_string(),
+        meta: "初稿生成".to_string(),
         state: "ok".to_string(),
-        detail: clip(&collapse_ws(user_prompt), 180),
-        thinking: clip(&full, 24_000),
+        detail: clip(&collapse_ws(prompt), 180),
+        thinking: clip(prompt, 24_000),
         tool: "prompt".to_string(),
         ..AgentStepView::default()
     }
 }
 
-fn sidebar_prompt_step_enrich(user_prompt: &str, at_ms: i64) -> AgentStepView {
+fn sidebar_prompt_step_enrich(prompt: &str, at_ms: i64) -> AgentStepView {
     AgentStepView {
         id: "side-prompt-enrich".to_string(),
         at: at_ms,
         kind: "prompt".to_string(),
-        title: "输入提示词 · Agent Loop 完善初稿".to_string(),
-        meta: "用户 → 编辑模型".to_string(),
+        title: "定稿提示词".to_string(),
+        meta: "定稿生成".to_string(),
         state: "ok".to_string(),
-        detail: clip(&collapse_ws(user_prompt), 180),
-        thinking: clip(user_prompt, 24_000),
+        detail: clip(&collapse_ws(prompt), 180),
+        thinking: clip(prompt, 32_000),
         tool: "prompt".to_string(),
         ..AgentStepView::default()
     }
@@ -15390,9 +15428,9 @@ fn sidebar_enrich_fallback_prompt(bundle: &serde_json::Value) -> String {
         "insights": bundle.get("insights").cloned().unwrap_or(serde_json::Value::Null),
     });
     format!(
-        "## 当前视频\n视频 BV：{bvid}\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并输出覆盖整期的完整分段：用 clips_set 提交完整的 clips 数组，从 0 秒到视频结尾（{duration_s} 秒）连续切分（第一段 start_s = 0，最后一段 end_s = {duration_s}，相邻段上一段 end_s = 下一段 start_s，不留空、不重叠，不设数量上限），按内容/讲解的真实转折分段，不按固定时长机械均分；每段 title 具体点明这一段讲什么，reason 用 1 句（约 20–50 字）总结这一段的核心内容与结论。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / insight_set / clips_set 写入 JSON，尽量把同轮互不依赖的工具调用并行发出，并在最后一轮修改工具调用时把该轮 assistant content 写成“完成”。每个分段都写 start_s 和 end_s（视频总秒数，end_s > start_s；例如 6:32 写 392，不能写 632）。同时用 insight_set 完善 insights 结构化信息点：先看清整期内容适合怎么组织，label、分组和要点自拟，具体问题具体分析，不套固定模板；按内容本身的逻辑组织，不要流水账式复述，写出这期视频独有的干货、关键细节、反直觉之处和联系，覆盖整期、不重复不凑数，必要时先用 subtitles 读完整期字幕；只写材料支持的内容，用户之后会基于这些信息点继续衍生对话。调用需要 bvid 的工具时直接省略或使用当前视频 BV，不要填 BV1 或猜别的 BV 号。",
-        duration_s,
-        pretty_json(&state)
+        "{guide}\n\n## 当前视频\n视频 BV：{bvid}\n标题：{title}\nUP：{up_name}\n时长：{duration_s} 秒\n\n## 当前初始 JSON（快速初稿，在此基础上补充完善）\n{state}\n\n## 本次定稿任务\n请基于以上材料和快速初稿完成定稿：需要补读材料时，在同一轮并行发出所需读取调用（整期字幕窗口一次发完，不重复读取已经覆盖的时间段；无字幕时用 comments / danmaku 和最多 4 段不同起点的 watch_clip，不要调用全片 video_keywords）；材料足够后在同一轮一次性调用 clips_set、insight_set 和所有需要修改的 overview_*，并把该轮 assistant 的 content 写成“完成”。必须达到：overview 2–3 段约 220–380 字；clips 用 clips_set 提交完整的 clips 数组，从 0 秒到视频结尾（{duration_s} 秒）连续覆盖（第一段 start_s = 0，最后一段 end_s = {duration_s}，相邻段上一段 end_s = 下一段 start_s，不留空、不重叠、不设数量上限）；insights 用 insight_set 写入自拟的自由结构，覆盖整期、不重复不凑数。每个分段都写 start_s 和 end_s（视频总秒数，end_s > start_s；例如 6:32 写 392，不能写 632）。调用需要 bvid 的工具时直接省略或使用当前视频 BV，不要填 BV1 或猜别的 BV 号。",
+        state = pretty_json(&state),
+        guide = SIDEBAR_FINAL_GUIDE
     )
 }
 
@@ -15506,10 +15544,9 @@ fn sidebar_fresh_process_steps(
         clip(reasoning, 12_000)
     } else {
         format!(
-            "模型没有返回单独的思考文本：应用侧先预取了视频信息（{} 条字幕）、{} 个弹幕高能段和 {} 条相关推荐，再交给模型直接输出初稿 JSON。\n耗时：{} ms\n输入：{} tok（缓存命中 {}）· 输出：{} tok\n输出：{} 字符",
+            "模型没有返回单独的思考文本：应用侧先预取了视频信息（{} 条字幕）和 {} 个弹幕高能段，再直接输出初稿 JSON。\n耗时：{} ms\n输入：{} tok（缓存命中 {}）· 输出：{} tok\n输出：{} 字符",
             cue_count,
             peak_items.len(),
-            recommendations.len(),
             elapsed_ms,
             asked.tokens_in,
             asked.tokens_cached,
@@ -15741,6 +15778,89 @@ fn sidebar_steps_same_for_history(left: &[AgentStepView], right: &[AgentStepView
         }
         a == b
     })
+}
+
+/// Older saved prompt rows combined the retired system prompt and the user
+/// prompt into one block (`【系统提示词 · 快速初稿】...【用户提示词】...`).
+/// Keep only the standalone prompt text so history never shows a system row.
+fn sidebar_strip_legacy_quick_prompt(text: &str) -> String {
+    if let Some(index) = text.find("【用户提示词】") {
+        let after = &text[index + "【用户提示词】".len()..];
+        return after
+            .trim_start_matches(|ch: char| matches!(ch, '\n' | '\r' | ' ' | '\t'))
+            .to_string();
+    }
+    if text.trim_start().starts_with("【系统提示词 · 快速初稿】") {
+        return String::new();
+    }
+    text.to_string()
+}
+
+/// Normalize saved sidebar prompt rows to the standalone two-stage prompts:
+/// 初稿提示词, 定稿提示词 and 追加提示词. Returns whether anything changed.
+fn sidebar_normalize_prompt_steps(steps: &mut [AgentStepView]) -> bool {
+    let mut changed = false;
+    for step in steps.iter_mut() {
+        if step.id == "side-prompt-quick" {
+            let cleaned = sidebar_strip_legacy_quick_prompt(&step.thinking);
+            if step.title != "初稿提示词" {
+                step.title = "初稿提示词".to_string();
+                changed = true;
+            }
+            if step.meta != "初稿生成" {
+                step.meta = "初稿生成".to_string();
+                changed = true;
+            }
+            if cleaned != step.thinking {
+                step.thinking = cleaned;
+                changed = true;
+            }
+        } else if step.id == "side-prompt-enrich" {
+            if step.title != "定稿提示词" {
+                step.title = "定稿提示词".to_string();
+                changed = true;
+            }
+            if step.meta != "定稿生成" {
+                step.meta = "定稿生成".to_string();
+                changed = true;
+            }
+        } else if step.id.starts_with("side-follow-") && step.id.ends_with("-prompt") {
+            if step.title != "追加提示词" {
+                step.title = "追加提示词".to_string();
+                changed = true;
+            }
+            if step.meta != "当前内容 + 用户补充" {
+                step.meta = "当前内容 + 用户补充".to_string();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Sidebar generated histories no longer carry a system prompt. Older entries
+/// still store one on the agent and in their API messages; strip it on load
+/// without regenerating any content.
+fn sidebar_normalize_saved_history(saved: &mut SavedChat) -> bool {
+    if !saved.id.starts_with("sidebar-") {
+        return false;
+    }
+    let mut changed = false;
+    if !saved.agent.system_prompt.is_empty() {
+        saved.agent.system_prompt.clear();
+        changed = true;
+    }
+    if sidebar_normalize_prompt_steps(&mut saved.agent.steps) {
+        changed = true;
+    }
+    let before = saved.messages.len();
+    saved.messages.retain(|message| {
+        message.get("role").and_then(serde_json::Value::as_str) != Some("system")
+    });
+    if saved.messages.len() != before {
+        changed = true;
+    }
+    changed
 }
 
 /// Insert or refresh the auto overview in a video's `生成-<视频名>` history
@@ -16029,32 +16149,14 @@ fn apply_sidebar_overview(
         new_steps.push(step);
     }
     new_steps.extend(rest_steps);
+    sidebar_normalize_prompt_steps(&mut new_steps);
 
-    let mut system_message = previous
-        .as_ref()
-        .and_then(|saved| saved.messages.first())
-        .filter(|message| {
-            message.get("role").and_then(serde_json::Value::as_str) == Some("system")
-        })
-        .cloned()
-        .unwrap_or_else(|| {
-            serde_json::json!({ "role": "system", "content": SIDEBAR_AGENT_SYSTEM })
-        });
-    if system_message
-        .get("content")
-        .and_then(serde_json::Value::as_str)
-        .map(|text| text.trim().is_empty() || text.trim() == SIDEBAR_ASK_SYSTEM.trim())
-        .unwrap_or(true)
-    {
-        system_message["content"] = serde_json::Value::String(SIDEBAR_AGENT_SYSTEM.to_string());
-    }
     let qa_messages: Vec<serde_json::Value> = previous
         .as_ref()
         .map(|saved| {
             saved
                 .messages
                 .iter()
-                .skip(1)
                 .skip_while(|message| {
                     message.get("role").and_then(serde_json::Value::as_str) != Some("user")
                 })
@@ -16062,7 +16164,7 @@ fn apply_sidebar_overview(
                 .collect()
         })
         .unwrap_or_default();
-    let mut new_messages = vec![system_message];
+    let mut new_messages: Vec<serde_json::Value> = Vec::new();
     if let Some(draft) = draft_text.as_deref() {
         new_messages.push(serde_json::json!({ "role": "assistant", "content": draft }));
     }
@@ -16177,11 +16279,7 @@ fn apply_sidebar_overview(
             agent.model = model.to_string();
         }
         agent.set_video(bvid, &video_title, &video_up, &video_cover, duration_s);
-        if agent.system_prompt.trim().is_empty()
-            || agent.system_prompt.trim() == SIDEBAR_ASK_SYSTEM.trim()
-        {
-            agent.system_prompt = SIDEBAR_AGENT_SYSTEM.to_string();
-        }
+        agent.system_prompt.clear();
         agent.steps = new_steps;
         agent.state = "idle".to_string();
         let turns = agent
@@ -16794,7 +16892,7 @@ impl FishEngine {
             clip_count: 0,
             clips: Vec::new(),
             network_bytes: 0,
-            system_prompt: SIDEBAR_AGENT_SYSTEM.to_string(),
+            system_prompt: String::new(),
             user_prompt: String::new(),
             total_in: 0,
             total_out: 0,
@@ -17677,10 +17775,7 @@ impl FishEngine {
                 "sidebar enrich prompt persist failed bvid={bvid}: {error:#}"
             ));
         }
-        let mut messages = vec![
-            serde_json::json!({ "role": "system", "content": SIDEBAR_AGENT_SYSTEM }),
-            serde_json::json!({ "role": "user", "content": enrich_input }),
-        ];
+        let mut messages = vec![serde_json::json!({ "role": "user", "content": enrich_input })];
         let session_id = opencode_session("sidebar_agent");
         let run_tag = format!("{}-{}", generation, now_ms());
         let mut agent_state = self.sidebar_agent_state(&opened, &format!("enrich-{run_tag}"));
@@ -17811,10 +17906,7 @@ impl FishEngine {
                         "sidebar followup prompt persist failed bvid={bvid}: {error:#}"
                     ));
                 }
-                let mut messages = vec![
-                    serde_json::json!({ "role": "system", "content": SIDEBAR_AGENT_SYSTEM }),
-                    serde_json::json!({ "role": "user", "content": follow_input }),
-                ];
+                let mut messages = vec![serde_json::json!({ "role": "user", "content": follow_input })];
                 let session_id = opencode_session("sidebar_agent");
                 let mut agent_state = self.sidebar_agent_state(opened, &format!("follow-{follow_tag}"));
                 let (turns, mutated, turn_log, last_content, incomplete) = self
@@ -18382,22 +18474,16 @@ impl FishEngine {
             bail!("AI 陪看分析已取消");
         }
         let recommendations: Vec<serde_json::Value> = Vec::new();
-        let user = sidebar_quick_input(&opened, &peaks_text);
+        let draft_prompt = sidebar_quick_prompt(&opened, &peaks_text);
         let started = Instant::now();
         let asked = self
-            .ask(
-                &config,
-                &config.model,
-                SIDEBAR_QUICK_SYSTEM,
-                &user,
-                4_000,
-            )
+            .ask(&config, &config.model, "", &draft_prompt, 4_000)
             .await?;
         if !self.sidebar_generation_current(bvid, generation) {
             bail!("AI 陪看分析已取消");
         }
         let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        let bundle = sidebar_parse_bundle_limited(
+        let bundle = sidebar_quick_bundle(
             &opened,
             &asked.content,
             &peak_items,
@@ -18416,7 +18502,7 @@ impl FishEngine {
             opened_ms,
             gather_ms,
             elapsed_ms,
-            &user,
+            &draft_prompt,
             at_ms,
         );
         if let Err(error) = self.record_sidebar_overview(
@@ -20023,12 +20109,14 @@ fn pretty_json(value: &serde_json::Value) -> String {
 /// The exact OpenAI-compatible body sent to DeepSeek. `ask` posts it and the
 /// transcript prints the same object as the thinking card's request.
 fn deepseek_request(model: &str, system: &str, user: &str, max_tokens: u32) -> serde_json::Value {
+    let mut messages = Vec::new();
+    if !system.trim().is_empty() {
+        messages.push(serde_json::json!({ "role": "system", "content": system }));
+    }
+    messages.push(serde_json::json!({ "role": "user", "content": user }));
     serde_json::json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
+        "messages": messages,
         "response_format": { "type": "json_object" },
         "temperature": 0.3,
         "max_tokens": max_tokens,
@@ -24509,31 +24597,47 @@ mod tests {
 
     #[test]
     fn sidebar_prompt_requests_quick_draft_and_agent_edits() {
-        assert!(!SIDEBAR_QUICK_SYSTEM.contains("\"verdict\""));
-        assert!(!SIDEBAR_QUICK_SYSTEM.contains("takeaways"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("60–150"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("\"clips\""));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("完整分段"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("不要输出 verdict"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("不要提及“字幕信息有限”"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("overview_add"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("clips_set"));
-        assert!(!SIDEBAR_AGENT_SYSTEM.contains("clip_update"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("220–380"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("6:32 要写 392"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("完整分段"));
-        assert!(!SIDEBAR_QUICK_SYSTEM.contains("1–2 个最明确"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("\"insights\""));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("\"label\""));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("自拟"));
-        assert!(!SIDEBAR_QUICK_SYSTEM.contains("content_type"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("不设数量上限"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("insight_set"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("完整分段"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("不留空、不重叠"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("自拟"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("具体问题具体分析"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("衍生 AI 对话"));
+        assert!(!SIDEBAR_QUICK_PROMPT.contains("\"verdict\""));
+        assert!(!SIDEBAR_QUICK_PROMPT.contains("takeaways"));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("60–150"));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("\"summary\""));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("\"clips\""));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("完整分段"));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("6:32 要写 392"));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("不能写成 632"));
+        assert!(!SIDEBAR_QUICK_PROMPT.contains("insights"));
+        assert!(!SIDEBAR_QUICK_PROMPT.contains("信息点"));
+        assert!(!SIDEBAR_QUICK_PROMPT.contains("\"label\""));
+        assert!(!SIDEBAR_QUICK_PROMPT.contains("系统提示词"));
+        for banned in ["值得看", "值不值得看", "评分", "推荐指数", "评级"] {
+            assert!(
+                !SIDEBAR_QUICK_PROMPT.contains(banned),
+                "quick prompt should not keep rating restriction {banned}"
+            );
+            assert!(
+                !SIDEBAR_FINAL_GUIDE.contains(banned),
+                "final prompt should not keep rating restriction {banned}"
+            );
+        }
+        assert!(SIDEBAR_FINAL_GUIDE.contains("overview_add"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("clips_set"));
+        assert!(!SIDEBAR_FINAL_GUIDE.contains("clip_update"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("220–380"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("不设数量上限"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("insight_set"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("完整分段"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("不留空、不重叠"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("自拟"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("具体问题具体分析"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("衍生 AI 对话"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("字幕 6:32 要写 392"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("不能写成 632"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("content 写成“完成”"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("不要提及“字幕信息有限”"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("video_keywords"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("完整工具"));
+        assert!(!SIDEBAR_FINAL_GUIDE.contains("\"verdict\""));
+        assert!(!SIDEBAR_FINAL_GUIDE.contains("系统提示词"));
         for fixed in [
             "content_type",
             "recipe",
@@ -24547,19 +24651,14 @@ mod tests {
             "技巧",
         ] {
             assert!(
-                !SIDEBAR_QUICK_SYSTEM.contains(fixed),
+                !SIDEBAR_QUICK_PROMPT.contains(fixed),
                 "quick prompt should not hardcode {fixed}"
             );
             assert!(
-                !SIDEBAR_AGENT_SYSTEM.contains(fixed),
-                "agent prompt should not hardcode {fixed}"
+                !SIDEBAR_FINAL_GUIDE.contains(fixed),
+                "final prompt should not hardcode {fixed}"
             );
         }
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("字幕 6:32 要写 392"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("不能写成 632"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("第一轮必须直接调用修改工具"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("不要提及“字幕信息有限”"));
-        assert!(!SIDEBAR_AGENT_SYSTEM.contains("\"verdict\""));
         let opened = OpenedVideo {
             bvid: "BV1SidebarPrompt".to_string(),
             title: "没有字幕的视频".to_string(),
@@ -24568,10 +24667,17 @@ mod tests {
             desc: "简介说明视频讨论城市更新。".to_string(),
             ..OpenedVideo::default()
         };
-        let input = sidebar_quick_input(&opened, "");
+        let input = sidebar_quick_prompt(&opened, "");
+        assert!(input.starts_with(SIDEBAR_QUICK_PROMPT));
         assert!(!input.contains("不要假装听过口播"));
-        assert!(input.contains("不要提及字幕缺失或信息有限"));
+        assert!(!input.contains("insights"));
+        assert!(!input.contains("信息点"));
         assert!(input.contains("60–150"));
+        let quick_request = deepseek_request("test-model", "", &input, 4_000);
+        let quick_messages = quick_request["messages"].as_array().expect("quick messages");
+        assert_eq!(quick_messages.len(), 1);
+        assert_eq!(quick_messages[0]["role"].as_str(), Some("user"));
+        assert_eq!(quick_messages[0]["content"].as_str(), Some(input.as_str()));
         let enrich_input = sidebar_enrich_input(
             &opened,
             &serde_json::json!({
@@ -24582,6 +24688,8 @@ mod tests {
             }),
             "- 0:30–1:00（5 条）：高能 / 来了",
         );
+        assert!(enrich_input.starts_with(SIDEBAR_FINAL_GUIDE));
+        assert!(!enrich_input.contains("系统提示词"));
         assert!(enrich_input.contains("当前初始 JSON"));
         assert!(enrich_input.contains("简短初稿"));
         assert!(enrich_input.contains("0:30–1:00（5 条）"));
@@ -24592,6 +24700,12 @@ mod tests {
         assert!(enrich_input.contains("不要调用全片 video_keywords"));
         assert!(enrich_input.contains("insight_set"));
         assert!(enrich_input.contains("自拟"));
+        for banned in ["值得看", "值不值得看", "评分", "推荐指数", "评级"] {
+            assert!(
+                !enrich_input.contains(banned),
+                "finalize prompt should not keep rating restriction {banned}"
+            );
+        }
         for fixed in [
             "content_type",
             "recipe",
@@ -24634,10 +24748,14 @@ mod tests {
         assert_eq!(prose["summary"], "模型直接写成一段完整速览，没有 JSON。");
         let empty = sidebar_parse_bundle(&opened, "{\"summary\":\"\",\"highlights\":[]}", &[], Vec::new(), "test-model");
         assert_eq!(empty["summary"], "简介说明视频讨论城市更新。");
-        let quick = sidebar_parse_bundle_limited(
+        let quick = sidebar_quick_bundle(
             &opened,
             &serde_json::json!({
                 "summary": "短初稿",
+                "insights": {
+                    "label": "不该保留",
+                    "sections": [{"title": "分组", "items": [{"title": "要点", "text": "快速初稿不产出信息点"}]}]
+                },
                 "clips": [
                     {"start_s": 0, "end_s": 20, "title": "一", "reason": "理由一"},
                     {"start_s": 20, "end_s": 40, "title": "二", "reason": "理由二"},
@@ -24651,6 +24769,9 @@ mod tests {
         );
         assert_eq!(quick["clips"].as_array().map(Vec::len), Some(3));
         assert_eq!(quick["clips"][2]["end_s"], 60.0);
+        assert_eq!(quick["summary"], "短初稿");
+        assert_eq!(quick["insights"]["sections"].as_array().map(Vec::len), Some(0));
+        assert!(quick.get("insights").is_some());
     }
 
     #[test]
@@ -24944,11 +25065,11 @@ mod tests {
             ],
             ..OpenedVideo::default()
         };
-        let quick = sidebar_quick_input(&opened, "");
+        let quick = sidebar_quick_prompt(&opened, "");
         assert!(quick.contains("[6:32 = 392s] 这个关门换景的微缩书屋"));
         assert!(quick.contains("[10:32 = 632s] 然后这个手臂"));
-        assert!(quick.contains("6:32 写 392"));
-        assert!(quick.contains("覆盖整期视频的粗略分段"));
+        assert!(quick.contains("6:32 要写 392"));
+        assert!(quick.contains("覆盖整期视频的完整分段"));
         assert!(quick.contains("764 秒"));
 
         let draft = serde_json::json!({
@@ -25209,8 +25330,9 @@ mod tests {
             1,
             "tool names must stay unique"
         );
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("video_keywords"));
-        assert!(SIDEBAR_AGENT_SYSTEM.contains("完整工具"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("video_keywords"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("完整工具"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("overview_add"));
 
         let tool_reply = serde_json::json!({
             "choices": [{
@@ -26025,10 +26147,22 @@ mod tests {
             assert!(tool_names.iter().any(|name| name == expected), "missing tool {expected}");
         }
         assert_eq!(parsed_one["max_tokens"], 16_000);
-        assert!(parsed_one["messages"][0]["content"]
+        let first_messages = parsed_one["messages"].as_array().expect("finalize messages");
+        assert_eq!(first_messages[0]["role"].as_str(), Some("user"));
+        assert!(
+            !first_messages
+                .iter()
+                .any(|message| message["role"].as_str() == Some("system")),
+            "the finalize stage must not send a system prompt"
+        );
+        assert!(first_messages[0]["content"]
             .as_str()
             .unwrap_or("")
             .contains("overview_add"));
+        assert!(first_messages[0]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("定稿生成器"));
         let body_two = server.request_body();
         let parsed_two: serde_json::Value = serde_json::from_str(&body_two).expect("second json");
         let messages = parsed_two["messages"].as_array().expect("messages");
@@ -26221,12 +26355,13 @@ mod tests {
         assert!(draft_step.thinking.contains("这是最快的简易初稿"));
         assert_eq!(draft_step.ms, 1_200);
         assert_eq!(draft_step.tokens, 460);
-        assert_eq!(draft_saved.messages.len(), 2);
-        assert_eq!(draft_saved.messages[1]["role"].as_str(), Some("assistant"));
+        assert_eq!(draft_saved.messages.len(), 1);
+        assert_eq!(draft_saved.messages[0]["role"].as_str(), Some("assistant"));
         assert_eq!(
-            draft_saved.messages[1]["content"].as_str(),
+            draft_saved.messages[0]["content"].as_str(),
             Some(draft_step.thinking.as_str())
         );
+        assert!(draft_saved.agent.system_prompt.is_empty());
         engine
             .persist_sidebar_chat(&draft_saved)
             .expect("persist draft history");
@@ -26347,18 +26482,19 @@ mod tests {
         assert!(!saved_final.thinking.contains("这是最快的简易初稿"));
         assert_eq!(saved_final.ms, 2_400);
         assert_eq!(saved_final.tokens, 600);
-        assert_eq!(saved.messages.len(), 3);
-        assert_eq!(saved.messages[0]["role"].as_str(), Some("system"));
+        assert_eq!(saved.messages.len(), 2);
+        assert_eq!(saved.messages[0]["role"].as_str(), Some("assistant"));
         assert_eq!(saved.messages[1]["role"].as_str(), Some("assistant"));
-        assert_eq!(saved.messages[2]["role"].as_str(), Some("assistant"));
+        assert!(!saved.messages.iter().any(|message| message["role"].as_str() == Some("system")));
         assert_eq!(
-            saved.messages[1]["content"].as_str(),
+            saved.messages[0]["content"].as_str(),
             Some(saved_draft.thinking.as_str())
         );
         assert_eq!(
-            saved.messages[2]["content"].as_str(),
+            saved.messages[1]["content"].as_str(),
             Some(saved_final.thinking.as_str())
         );
+        assert!(saved.agent.system_prompt.is_empty());
         assert_eq!(saved.agent.tokens_in, 900);
         assert_eq!(saved.agent.tokens_out, 160);
         assert_eq!(saved.agent.model_ms, 3_600);
@@ -26468,6 +26604,7 @@ mod tests {
             .expect("live agent");
         let ids: Vec<&str> = live.steps.iter().map(|step| step.id.as_str()).collect();
         assert_eq!(ids, vec!["side-think-analyze", "side-draft", "side-overview"]);
+        assert!(live.system_prompt.is_empty());
         let draft = &live.steps[1];
         assert_eq!(draft.title, "Agent 初稿");
         assert!(draft.thinking.contains("旧版快速初稿只说了主题。"));
@@ -26491,15 +26628,18 @@ mod tests {
                 .expect("stored migrated chat"),
         )
         .expect("parse migrated chat");
-        assert_eq!(stored.messages.len(), 3);
+        assert_eq!(stored.messages.len(), 2);
+        assert_eq!(stored.messages[0]["role"].as_str(), Some("assistant"));
+        assert_eq!(stored.messages[1]["role"].as_str(), Some("assistant"));
         assert_eq!(
-            stored.messages[1]["content"].as_str(),
+            stored.messages[0]["content"].as_str(),
             Some(draft.thinking.as_str())
         );
         assert_eq!(
-            stored.messages[2]["content"].as_str(),
+            stored.messages[1]["content"].as_str(),
             Some(final_step.thinking.as_str())
         );
+        assert!(stored.agent.system_prompt.is_empty());
         assert!(stored.sidebar_bundle.is_some());
         let _ = std::fs::remove_dir_all(&work_dir);
         drop(live);
@@ -26665,7 +26805,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["id"].as_str(), Some("sidebar-BV1SidebarPersisted"));
         assert_eq!(items[0]["title"].as_str(), Some("生成-持久化视频"));
-        assert_eq!(items[0]["message_count"].as_i64(), Some(2));
+        assert_eq!(items[0]["message_count"].as_i64(), Some(1));
 
         // A structured bundle saved in disk cache survives a restart.
         let reopened = FishEngine::open_at(&path).expect("reopen");
@@ -27065,10 +27205,10 @@ mod tests {
         assert!(step.thinking.contains("· 0:35 关键论证：信息量高"));
         assert_eq!(saved.agent.tokens_in, 300);
         assert_eq!(saved.agent.tokens_out, 80);
-        assert_eq!(saved.messages.len(), 2);
-        assert_eq!(saved.messages[0]["role"].as_str(), Some("system"));
-        assert_eq!(saved.messages[1]["role"].as_str(), Some("assistant"));
-        assert_eq!(saved.messages[1]["content"].as_str(), Some(step.thinking.as_str()));
+        assert_eq!(saved.messages.len(), 1);
+        assert_eq!(saved.messages[0]["role"].as_str(), Some("assistant"));
+        assert_eq!(saved.messages[0]["content"].as_str(), Some(step.thinking.as_str()));
+        assert!(saved.agent.system_prompt.is_empty());
 
         engine.persist_sidebar_chat(&saved).expect("persist overview");
         // Reading the cached bundle again must not rewrite an unchanged entry.
@@ -27079,7 +27219,7 @@ mod tests {
         let items = list["items"].as_array().expect("items");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["title"].as_str(), Some("生成-测试视频标题"));
-        assert_eq!(items[0]["message_count"].as_i64(), Some(2));
+        assert_eq!(items[0]["message_count"].as_i64(), Some(1));
         assert_eq!(items[0]["tokens_in"].as_i64(), Some(300));
         assert_eq!(items[0]["model_ms"].as_u64(), Some(1_500));
 
@@ -27140,12 +27280,14 @@ mod tests {
         .expect("regenerated overview");
         assert_eq!(regenerated.id, "sidebar-BV1SidebarOverview");
         assert_eq!(regenerated.title, "生成-测试视频标题");
-        assert_eq!(regenerated.messages.len(), 4);
-        assert!(regenerated.messages[1]["content"]
+        assert_eq!(regenerated.messages.len(), 3);
+        assert!(regenerated.messages[0]["content"]
             .as_str()
             .unwrap_or("")
             .contains("刷新后的摘要"));
-        assert_eq!(regenerated.messages[2]["role"].as_str(), Some("user"));
+        assert_eq!(regenerated.messages[1]["role"].as_str(), Some("user"));
+        assert_eq!(regenerated.messages[2]["role"].as_str(), Some("assistant"));
+        assert!(!regenerated.messages.iter().any(|message| message["role"].as_str() == Some("system")));
         assert_eq!(regenerated.agent.steps.len(), 9);
         assert_eq!(regenerated.agent.steps[0].id, "side-tool-info-call");
         assert_eq!(regenerated.agent.steps[5].id, "side-overview");
@@ -27201,7 +27343,7 @@ mod tests {
             .cloned()
             .expect("cached video history entry");
         assert_eq!(cached_item["title"].as_str(), Some("生成-缓存视频"));
-        assert_eq!(cached_item["message_count"].as_i64(), Some(2));
+        assert_eq!(cached_item["message_count"].as_i64(), Some(1));
         engine
             .select_chat("sidebar-BV1SidebarCachedOverview")
             .expect("select cached entry");
@@ -27295,14 +27437,15 @@ mod tests {
             180,
             260,
             900,
-            "完整提示词",
+            "完整快速初稿提示词",
             10_000,
         );
         assert_eq!(steps.len(), 8);
         assert_eq!(steps[0].id, "side-prompt-quick");
         assert_eq!(steps[0].kind, "prompt");
-        assert!(steps[0].thinking.contains("完整提示词"));
-        assert!(steps[0].thinking.contains("快速初稿"));
+        assert_eq!(steps[0].title, "初稿提示词");
+        assert_eq!(steps[0].meta, "初稿生成");
+        assert_eq!(steps[0].thinking, "完整快速初稿提示词");
         let kinds: Vec<&str> = steps[1..].iter().map(|step| step.kind.as_str()).collect();
         assert_eq!(
             kinds,
@@ -27332,7 +27475,7 @@ mod tests {
         assert_eq!(steps[7].meta, "test-model");
         assert_eq!(steps[7].title, "快速初稿 · 模型输出 JSON");
         assert_eq!(steps[7].thinking, "先看字幕，再看弹幕高能段。");
-        assert_eq!(steps[7].arguments, "完整提示词");
+        assert_eq!(steps[7].arguments, "完整快速初稿提示词");
         assert_eq!(steps[7].output, "{\"choices\":[]}");
         assert_eq!(steps[7].ms, 900);
         assert_eq!(steps[7].tokens, 590);
@@ -27578,6 +27721,7 @@ mod tests {
         );
         let prompt_step = &saved.agent.steps[prompt_pos];
         assert_eq!(prompt_step.kind, "prompt");
+        assert_eq!(prompt_step.title, "追加提示词");
         assert!(prompt_step.thinking.contains("把第一段改短一点"));
         assert!(prompt_step.thinking.contains("当前 JSON"));
         assert!(prompt_step.thinking.contains("这是完善后的第一段"));
@@ -27624,15 +27768,20 @@ mod tests {
         let body_one = server.request_body();
         let parsed_one: serde_json::Value =
             serde_json::from_str(&body_one).expect("follow-up request json");
-        assert!(parsed_one["messages"][0]["content"]
+        let follow_messages = parsed_one["messages"].as_array().expect("follow messages");
+        assert!(!follow_messages
+            .iter()
+            .any(|message| message["role"].as_str() == Some("system")));
+        assert_eq!(follow_messages[0]["role"].as_str(), Some("user"));
+        assert!(follow_messages[0]["content"]
             .as_str()
             .unwrap_or("")
             .contains("overview_update"));
-        assert!(parsed_one["messages"][1]["content"]
+        assert!(follow_messages[0]["content"]
             .as_str()
             .unwrap_or("")
             .contains("把第一段改短一点"));
-        assert!(parsed_one["messages"][1]["content"]
+        assert!(follow_messages[0]["content"]
             .as_str()
             .unwrap_or("")
             .contains("这是完善后的第一段"));
@@ -27844,21 +27993,179 @@ mod tests {
         );
         let quick_prompt = &live.steps[0];
         assert_eq!(quick_prompt.kind, "prompt");
-        assert_eq!(quick_prompt.title, "输入提示词 · 快速初稿");
+        assert_eq!(quick_prompt.title, "初稿提示词");
+        assert_eq!(quick_prompt.meta, "初稿生成");
         assert!(quick_prompt.thinking.contains("旧版快速初稿的完整提示词"));
-        assert!(quick_prompt.thinking.contains("【系统提示词 · 快速初稿】"));
+        assert!(!quick_prompt.thinking.contains("【系统提示词"));
         let enrich_prompt = &live.steps[3];
         assert_eq!(enrich_prompt.kind, "prompt");
-        assert_eq!(enrich_prompt.title, "输入提示词 · Agent Loop 完善初稿");
+        assert_eq!(enrich_prompt.title, "定稿提示词");
+        assert_eq!(enrich_prompt.meta, "定稿生成");
         assert!(enrich_prompt.thinking.contains("当前初始 JSON"));
-        assert_eq!(live.system_prompt, SIDEBAR_AGENT_SYSTEM);
+        assert!(live.system_prompt.is_empty());
         let saved = read_sidebar_saved(&engine, &entry_id).expect("migrated saved chat");
-        assert_eq!(saved.messages.len(), 3);
-        assert_eq!(saved.messages[0]["role"].as_str(), Some("system"));
-        assert_eq!(saved.messages[1]["content"].as_str(), Some("旧初稿正文"));
-        assert_eq!(saved.messages[2]["content"].as_str(), Some("旧定稿正文"));
+        assert_eq!(saved.messages.len(), 2);
+        assert_eq!(saved.messages[0]["role"].as_str(), Some("assistant"));
+        assert_eq!(saved.messages[1]["role"].as_str(), Some("assistant"));
+        assert_eq!(saved.messages[0]["content"].as_str(), Some("旧初稿正文"));
+        assert_eq!(saved.messages[1]["content"].as_str(), Some("旧定稿正文"));
+        assert!(saved.agent.system_prompt.is_empty());
         let _ = std::fs::remove_dir_all(&work_dir);
         drop(live);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_legacy_history_strips_system_prompt_and_normalizes_prompt_rows() {
+        let path = temp_db("sidebar-legacy-system-strip");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarLegacySystem";
+        let entry_id = format!("sidebar-{bvid}");
+        let work_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-legacy-system");
+        let _ = std::fs::create_dir_all(&work_dir);
+        let combined_quick = format!(
+            "【系统提示词 · 快速初稿】\n{}\n\n【用户提示词】\n## 视频信息\n标题：旧历史视频",
+            SIDEBAR_ASK_SYSTEM
+        );
+        let mut agent = AgentView::begin_chat("test-model");
+        agent.set_video(bvid, "旧历史视频", "测试UP", "", 120);
+        agent.system_prompt = SIDEBAR_ASK_SYSTEM.to_string();
+        agent.steps = vec![
+            AgentStepView {
+                id: "side-prompt-quick".to_string(),
+                at: 1,
+                kind: "prompt".to_string(),
+                title: "输入提示词 · 快速初稿".to_string(),
+                meta: "系统 + 用户".to_string(),
+                state: "ok".to_string(),
+                detail: "旧用户提示词".to_string(),
+                thinking: combined_quick.clone(),
+                tool: "prompt".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-think-analyze".to_string(),
+                at: 2,
+                kind: "thinking".to_string(),
+                title: "快速初稿 · 模型输出 JSON".to_string(),
+                meta: "test-model".to_string(),
+                state: "ok".to_string(),
+                thinking: "旧初稿思考".to_string(),
+                tool: "deepseek".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-draft".to_string(),
+                at: 3,
+                kind: "assistant".to_string(),
+                title: "Agent 初稿".to_string(),
+                state: "ok".to_string(),
+                thinking: "旧初稿正文".to_string(),
+                tool: "assistant".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-prompt-enrich".to_string(),
+                at: 4,
+                kind: "prompt".to_string(),
+                title: "输入提示词 · Agent Loop 完善初稿".to_string(),
+                meta: "用户 → 编辑模型".to_string(),
+                state: "ok".to_string(),
+                detail: "旧定稿提示词".to_string(),
+                thinking: "## 当前视频\n视频 BV：BV1SidebarLegacySystem\n\n## 当前初始 JSON\n{}".to_string(),
+                tool: "prompt".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-enrich-old-t1-think".to_string(),
+                at: 5,
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                meta: "test-model".to_string(),
+                state: "ok".to_string(),
+                thinking: "模型通过工具完善了初稿。".to_string(),
+                tool: "deepseek".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-overview".to_string(),
+                at: 6,
+                kind: "assistant".to_string(),
+                title: "Agent 定稿".to_string(),
+                state: "ok".to_string(),
+                thinking: "旧定稿正文".to_string(),
+                tool: "assistant".to_string(),
+                ..AgentStepView::default()
+            },
+        ];
+        let bundle = serde_json::json!({
+            "bvid": bvid,
+            "title": "旧历史视频",
+            "up_name": "测试UP",
+            "cover": "",
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 2,
+            "phase": "ready",
+            "overview": [{"id": "s1", "text": "旧定稿正文"}],
+            "clips": [{"id": "c0", "start_s": 0, "end_s": 120, "title": "整期", "reason": "旧分段"}],
+            "summary": "旧定稿正文",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "evidence": {"subtitle_cues": 5, "danmaku_peaks": 2}
+        });
+        let legacy = SavedChat {
+            id: entry_id.clone(),
+            title: "生成-旧历史视频".to_string(),
+            agent,
+            messages: vec![
+                serde_json::json!({"role": "system", "content": SIDEBAR_ASK_SYSTEM}),
+                serde_json::json!({"role": "assistant", "content": "旧初稿正文"}),
+                serde_json::json!({"role": "assistant", "content": "旧定稿正文"}),
+            ],
+            work_dir: work_dir.to_string_lossy().to_string(),
+            session: "test-session".to_string(),
+            sidebar_bundle: Some(bundle),
+            ..SavedChat::default()
+        };
+        engine
+            .persist_sidebar_chat(&legacy)
+            .expect("persist legacy history with system prompt");
+        engine
+            .select_chat(&entry_id)
+            .expect("select legacy history");
+        let live = engine
+            .agent
+            .lock()
+            .expect("agent lock")
+            .as_ref()
+            .cloned()
+            .expect("live agent");
+        assert!(live.system_prompt.is_empty());
+        assert_eq!(live.steps.len(), 6);
+        let quick_prompt = &live.steps[0];
+        assert_eq!(quick_prompt.id, "side-prompt-quick");
+        assert_eq!(quick_prompt.title, "初稿提示词");
+        assert_eq!(quick_prompt.meta, "初稿生成");
+        assert_eq!(quick_prompt.thinking, "## 视频信息\n标题：旧历史视频");
+        assert!(!quick_prompt.thinking.contains("系统提示词"));
+        assert_eq!(live.steps[3].id, "side-prompt-enrich");
+        assert_eq!(live.steps[3].title, "定稿提示词");
+        assert_eq!(live.steps[3].meta, "定稿生成");
+        drop(live);
+        let saved = read_sidebar_saved(&engine, &entry_id).expect("normalized saved chat");
+        assert!(saved.agent.system_prompt.is_empty());
+        assert_eq!(saved.messages.len(), 2);
+        assert_eq!(saved.messages[0]["role"].as_str(), Some("assistant"));
+        assert_eq!(saved.messages[1]["role"].as_str(), Some("assistant"));
+        assert_eq!(saved.agent.steps[0].thinking, "## 视频信息\n标题：旧历史视频");
+        assert_eq!(saved.agent.steps[3].title, "定稿提示词");
+        let _ = std::fs::remove_dir_all(&work_dir);
         drop(engine);
         cleanup(&path);
     }

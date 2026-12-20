@@ -1101,8 +1101,8 @@ function AgentChat() {
   const status = mode === 'active'
     ? 'live'
     : agentBusy ? 'running' : agentWaiting ? 'waiting' : isLive ? 'live' : 'idle';
-  const systemPrompt = String(agent?.system_prompt || info?.system_prompt || '');
   const sidebarChat = currentChatId.startsWith('sidebar-');
+  const systemPrompt = sidebarChat ? '' : String(agent?.system_prompt || info?.system_prompt || '');
   const sidebarBvid = String(agent?.bvid || currentChatId.replace(/^sidebar-/, ''));
 
   const wasBusy = useRef(false);
