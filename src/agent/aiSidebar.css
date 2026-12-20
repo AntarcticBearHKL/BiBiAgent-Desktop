@@ -276,8 +276,8 @@ body,
 /* -------------------------------------------------------------- clip guide */
 
 .ai-highlights {
-  --tl-x: 37px;
-  --content-x: 49px;
+  --tl-x: 75px;
+  --content-x: 86px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -382,15 +382,35 @@ body,
 }
 
 .ai-hl-time {
-  flex: 0 0 28px;
-  width: 28px;
+  flex: 0 0 64px;
+  width: 64px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  white-space: nowrap;
   text-align: right;
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   line-height: 1.45;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
   transition: color 0.16s var(--ease);
+}
+
+.ai-hl-time-sep {
+  margin: 0 1px;
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.ai-hl-time-arrow {
+  margin-right: 1px;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 400;
 }
 
 .ai-hl-row.is-passed .ai-hl-time {
@@ -403,7 +423,7 @@ body,
 }
 
 .ai-hl-axis {
-  flex: 0 0 21px;
+  flex: 0 0 22px;
   align-self: stretch;
   display: block;
 }

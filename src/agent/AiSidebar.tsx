@@ -24,6 +24,7 @@ type AiOverviewBlock = {
 type AiClip = {
   id?: string;
   start_s: number;
+  end_s?: number;
   title?: string;
   reason?: string;
 };
@@ -77,6 +78,8 @@ type NormalizedBlock = { id: string; text: string };
 type NormalizedClip = {
   id: string;
   start_s: number;
+  end_s: number;
+  continuesPrev: boolean;
   title: string;
   reason: string;
 };
@@ -129,19 +132,52 @@ function clipsOf(bundle: AiBundle | null): NormalizedClip[] {
     : Array.isArray(bundle.highlights)
       ? bundle.highlights
       : [];
-  return source
+  const sorted = source
     .filter((item) => item && Number.isFinite(Number(item.start_s)))
     .map((item, index) => {
       const start = Number(item.start_s);
       const ms = Math.round(start * 1000);
+      const end = Number(item.end_s);
       return {
         id: String(item.id || `legacy-${index}-${ms}`),
         start_s: start,
+        raw_end_s: Number.isFinite(end) ? end : Number.NaN,
         title: String(item.title || '重点片段'),
         reason: String(item.reason || ''),
       };
     })
     .sort((a, b) => a.start_s - b.start_s);
+  const duration = Math.max(0, Number(bundle.duration_s) || 0);
+  const withEnds = sorted.map((item, index) => {
+    const nextStart = sorted[index + 1]?.start_s;
+    let end = Number.isFinite(item.raw_end_s) && item.raw_end_s > item.start_s + 0.05
+      ? item.raw_end_s
+      : Number.NaN;
+    if (!Number.isFinite(end)) {
+      end = item.start_s + 30;
+      if (Number.isFinite(nextStart) && nextStart > item.start_s + 0.05) {
+        end = Math.min(end, nextStart);
+      }
+      if (duration > 0) end = Math.min(end, duration);
+      if (end <= item.start_s + 0.05) {
+        end = duration > item.start_s + 0.05 ? duration : item.start_s + 1;
+      }
+    }
+    if (duration > 0) end = Math.min(end, duration);
+    if (end <= item.start_s) end = item.start_s + 1;
+    return {
+      id: item.id,
+      start_s: item.start_s,
+      end_s: end,
+      title: item.title,
+      reason: item.reason,
+    };
+  });
+  return withEnds.map((clip, index) => {
+    const prev = withEnds[index - 1];
+    const continuesPrev = Boolean(prev) && Math.round(prev.end_s) === Math.round(clip.start_s);
+    return { ...clip, continuesPrev };
+  });
 }
 
 function sameGeometry(a: TimelineGeometry, b: TimelineGeometry): boolean {
@@ -384,7 +420,10 @@ export default function AiSidebar() {
   const overviewBlocks = useMemo(() => overviewOf(bundle), [bundle]);
   const clips = useMemo(() => clipsOf(bundle), [bundle]);
   const clipsLayoutKey = clips
-    .map((clip) => `${clip.id}:${Math.round(clip.start_s * 1000)}`)
+    .map(
+      (clip) =>
+        `${clip.id}:${Math.round(clip.start_s * 1000)}:${Math.round(clip.end_s * 1000)}`,
+    )
     .join('|');
 
   useLayoutEffect(() => {
@@ -605,13 +644,31 @@ export default function AiSidebar() {
                     return (
                       <button
                         type="button"
-                        className={`ai-hl-row${positionS >= start ? ' is-passed' : ''}`}
+                        className={`ai-hl-row${positionS >= start ? ' is-passed' : ''}${clip.continuesPrev ? ' is-continued' : ''}`}
                         key={clip.id}
                         data-id={clip.id}
+                        data-start={clip.start_s}
+                        data-end={clip.end_s}
                         onClick={() => void seekTo(start)}
                         title={clip.reason || clip.title || '跳转到这个时间点'}
                       >
-                        <span className="ai-hl-time">{clock(start)}</span>
+                        <span
+                          className={`ai-hl-time${clip.continuesPrev ? ' is-continued' : ''}`}
+                          title={`${clock(clip.start_s)}–${clock(clip.end_s)}`}
+                        >
+                          {clip.continuesPrev ? (
+                            <>
+                              <span className="ai-hl-time-arrow" aria-hidden="true">→</span>
+                              {clock(clip.end_s)}
+                            </>
+                          ) : (
+                            <>
+                              {clock(clip.start_s)}
+                              <span className="ai-hl-time-sep" aria-hidden="true">–</span>
+                              {clock(clip.end_s)}
+                            </>
+                          )}
+                        </span>
                         <span className="ai-hl-axis" aria-hidden="true" />
                         <span
                           className={`ai-hl-thumb${frame?.loading ? ' loading' : ''}${frame?.error ? ' error' : ''}`}

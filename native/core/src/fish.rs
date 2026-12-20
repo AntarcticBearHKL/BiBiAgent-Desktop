@@ -12676,11 +12676,11 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
 
 const SIDEBAR_QUICK_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手。现在是快速初稿阶段：请根据给出的少量材料，飞快给出一版简单可用的速览，后续会有更细致的 Agent 继续补充修改。只输出一个 JSON 对象，不要 Markdown，不要代码块。
 JSON 格式：
-{"summary":"60–150 字的简短中文速览，1–2 句说明视频主题和大致看点","highlights":[{"start_s":秒数,"title":"片段标题，4–12 字","reason":"一句简短理由，8–24 字"}]}
+{"summary":"60–150 字的简短中文速览，1–2 句说明视频主题和大致看点","highlights":[{"start_s":开始秒数,"end_s":结束秒数,"title":"片段标题，4–12 字","reason":"一句简短理由，8–24 字"}]}
 规则：
 - 有什么材料就根据什么材料写（标题、简介、分区、播放数据、字幕节选、弹幕高能片段等）；不要提及“字幕信息有限”“材料不足”“无法判断内容”之类的话，也不要输出免责声明。
 - 只写材料支持的内容，不要编造视频里没有的信息。
-- highlights 给 1–2 个最明确的粗略时间点，start_s 使用视频总秒数（纯数字），例如字幕 6:32 要写 392，不能写成 632；必须在视频时长范围内，按时间升序。
+- highlights 给 1–2 个最明确的粗略时间段：start_s 和 end_s 都使用视频总秒数（纯数字），例如字幕 6:32 要写 392，不能写成 632；end_s 必须大于 start_s，建议每段 15–45 秒且不超过视频时长，按开始时间升序。
 - 不要输出 verdict、是否值得看、推荐指数、评分、要点列表或标签。
 - 这是初稿，写得简短、直接、可用即可。"#;
 
@@ -12693,7 +12693,7 @@ const SIDEBAR_AGENT_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”编辑 Ag
 - 修改完一轮后如仍需补充，再查缺补漏并继续修改；达到完整程度后不要再调用工具，只回复“完成”（这段文字不会展示给用户）。
 内容要求：
 - overview 最终 2–4 段连贯自然段、合计约 220–380 字（最多 6 段），写清视频主题、展开思路、关键内容、亮点和结尾；禁止分点、编号、一行一条要点。
-- clips 通常 2–4 个最值得跳转的片段；如果确有更多独立、有价值的时间点，继续用 clip_add 添加，不设上限，但不要凑数或重复。start_s 是视频总秒数（纯数字），必须把 mm:ss 换算成秒：字幕 6:32 要写 392，不能写成 632；标题具体，理由简短说明这个片段讲了什么或为什么值得看。旧片段的时间或内容不对时，用 clip_update 改到正确秒数，或 clip_remove 后重加，不要为了绕过限制而硬改别的片段。
+- clips 通常 2–4 个最值得跳转的片段；如果确有更多独立、有价值的时间点，继续用 clip_add 添加，不设上限，但不要凑数或重复。每个片段都要有 start_s 和 end_s（都是视频总秒数、纯数字，end_s 必须大于 start_s；把 mm:ss 换算成秒：字幕 6:32 要写 392，不能写成 632；相邻片段可以首尾相接）。标题具体，理由简短说明这个片段讲了什么或为什么值得看。旧片段的时间或内容不对时，用 clip_update 改到正确秒数，或 clip_remove 后重加，不要为了绕过限制而硬改别的片段。
 - 只写材料支持的内容，不要编造；不要提及“字幕信息有限”“材料不足”“无法判断”等免责声明；不要输出是否值得看、评级、评分、推荐指数或标签。
 - 段落在完整表达的同时尽量精炼；同一时间点不要重复添加片段。"#;
 
@@ -12887,7 +12887,7 @@ fn sidebar_parse_highlights(
     peaks: &[serde_json::Value],
 ) -> Vec<serde_json::Value> {
     let duration = opened.duration_s as f64;
-    let mut rows: Vec<(f64, String, String)> = Vec::new();
+    let mut rows: Vec<(f64, Option<f64>, String, String)> = Vec::new();
     if let Some(items) = raw.and_then(serde_json::Value::as_array) {
         for item in items {
             let Some(start_s) = sidebar_parse_time(item.get("start_s")) else {
@@ -12902,6 +12902,19 @@ fn sidebar_parse_highlights(
             } else {
                 start_s
             };
+            let end_s = item
+                .get("end_s")
+                .and_then(|value| sidebar_parse_time(Some(value)))
+                .filter(|end| end.is_finite() && *end > start_s + 0.25)
+                .map(|end| {
+                    let end = if duration > 0.0 {
+                        end.min(duration)
+                    } else {
+                        end
+                    };
+                    sidebar_round_seconds(end)
+                })
+                .filter(|end| *end > start_s + 0.25);
             let title = clip(
                 item.get("title")
                     .and_then(serde_json::Value::as_str)
@@ -12921,6 +12934,7 @@ fn sidebar_parse_highlights(
             }
             rows.push((
                 start_s,
+                end_s,
                 if title.is_empty() {
                     "重点片段".to_string()
                 } else {
@@ -12932,7 +12946,7 @@ fn sidebar_parse_highlights(
     }
     rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out: Vec<serde_json::Value> = Vec::new();
-    for (start_s, title, reason) in rows {
+    for (start_s, end_s, title, reason) in rows {
         if out.iter().any(|item| {
             (item
                 .get("start_s")
@@ -12944,14 +12958,15 @@ fn sidebar_parse_highlights(
         }) {
             continue;
         }
-        out.push(serde_json::json!({
+        let mut clip_item = serde_json::json!({
             "start_s": start_s,
             "title": title,
             "reason": reason,
-        }));
-        if out.len() >= 4 {
-            break;
+        });
+        if let Some(end_s) = end_s {
+            clip_item["end_s"] = serde_json::Value::from(end_s);
         }
+        out.push(clip_item);
     }
     if out.is_empty() {
         for peak in peaks.iter().take(3) {
@@ -13229,6 +13244,7 @@ fn sidebar_ensure_structured(bundle: &mut serde_json::Value) {
         clips.push(serde_json::json!({
             "id": obj.get("id").and_then(serde_json::Value::as_str).unwrap_or("").trim(),
             "start_s": start_s,
+            "end_s": obj.get("end_s").cloned().unwrap_or(serde_json::Value::Null),
             "title": if title.is_empty() { "重点片段".to_string() } else { title },
             "reason": reason,
         }));
@@ -13244,6 +13260,7 @@ fn sidebar_ensure_structured(bundle: &mut serde_json::Value) {
             )
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    sidebar_fill_clip_ends(&mut clips, duration_s);
     let mut used_clips = HashSet::new();
     for item in &mut clips {
         let ms = sidebar_round_ms(
@@ -13311,10 +13328,12 @@ fn sidebar_parse_bundle_limited(
         clips.push(serde_json::json!({
             "id": id,
             "start_s": start_s,
+            "end_s": item.get("end_s").cloned().unwrap_or(serde_json::Value::Null),
             "title": item.get("title").and_then(serde_json::Value::as_str).unwrap_or("重点片段"),
             "reason": item.get("reason").and_then(serde_json::Value::as_str).unwrap_or(""),
         }));
     }
+    sidebar_fill_clip_ends(&mut clips, opened.duration_s as f64);
     let tags = sidebar_clean_tags(parsed.get("tags"), &opened.tname);
     let mut bundle = serde_json::json!({
         "bvid": opened.bvid,
@@ -13434,7 +13453,7 @@ fn sidebar_quick_input(opened: &OpenedVideo, peaks: &str) -> String {
     } else {
         user.push_str("\n## 弹幕高能片段\n（当前没有弹幕高能片段，请使用其他现有材料写简短初稿，不要提及材料不足。）\n");
     }
-    user.push_str("\n请快速输出初稿 JSON：summary 60–150 字，1–2 个粗略片段，start_s 用视频总秒数（例如 6:32 写 392，不要写 632）；不要输出评级、标签、要点列表或免责声明。");
+    user.push_str("\n请快速输出初稿 JSON：summary 60–150 字，1–2 个粗略时间段，每个给出 start_s 和 end_s（都用视频总秒数，end_s > start_s，例如 6:32 写 392，不要写 632）；不要输出评级、标签、要点列表或免责声明。");
     user
 }
 
@@ -13493,7 +13512,7 @@ fn sidebar_enrich_input(
     }
     user.push_str("\n## 当前初始 JSON（在此基础上增量修改）\n");
     user.push_str(&pretty_json(&state));
-    user.push_str("\n\n## 任务\n第一轮必须先直接调用修改工具，把当前 JSON 扩写成更完整、可读的速览并补足片段，让用户立刻看到变化；只有确实缺少某段字幕、弹幕或评论细节时才调用读取工具，不要重复读取上面已给出的材料。每完成一轮修改就继续下一轮，直到 overview 为 2–4 段、合计约 220–380 字，clips 至少 2–4 个最值得跳转的片段（确有更多独立高能点可继续添加，不设数量上限）。start_s 必须用视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；旧片段时间或内容不对时用 clip_update 改到正确秒数，或 clip_remove 删除后重新添加，不要硬改错锚点。完成后不要再调用工具，只回复“完成”。");
+    user.push_str("\n\n## 任务\n第一轮必须先直接调用修改工具，把当前 JSON 扩写成更完整、可读的速览并补足片段，让用户立刻看到变化；只有确实缺少某段字幕、弹幕或评论细节时才调用读取工具，不要重复读取上面已给出的材料。每完成一轮修改就继续下一轮，直到 overview 为 2–4 段、合计约 220–380 字，clips 至少 2–4 个时间段（确有更多独立高能点可继续添加，不设数量上限）。每个片段都必须同时写 start_s 和 end_s（都是视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；end_s 必须大于 start_s；相邻片段可以首尾相接）。旧片段缺少 end_s 或时间/内容不对时，用 clip_update 改到正确的 start_s 和 end_s，或 clip_remove 删除后重新添加，不要硬改错锚点。完成后不要再调用工具，只回复“完成”。");
     user
 }
 
@@ -13521,7 +13540,7 @@ fn sidebar_followup_input(
     user.push_str(&pretty_json(&state));
     user.push_str("\n\n## 用户在观看过程中插话\n");
     user.push_str(text.trim());
-    user.push_str("\n\n## 任务\n这是真实对话中的用户补充：\n- 如果用户要求修改速览或片段，立刻用 overview_* / clip_* 工具修改当前 JSON，让右侧实时更新；\n- 如果需要核实内容，可以调用字幕、弹幕、评论、弹幕高能段读取工具；\n- 不需要修改 JSON 时也可以直接回答用户；\n- 最后用 1–3 句简短中文直接回复用户，不要只回复“完成”。");
+    user.push_str("\n\n## 任务\n这是真实对话中的用户补充：\n- 如果用户要求修改速览或片段，立刻用 overview_* / clip_* 工具修改当前 JSON，让右侧实时更新；片段必须同时有 start_s 和 end_s（总秒数，end_s > start_s，mm:ss 要换算成秒）；\n- 如果需要核实内容，可以调用字幕、弹幕、评论、弹幕高能段读取工具，或使用其他可用工具；\n- 不需要修改 JSON 时也可以直接回答用户；\n- 最后用 1–3 句简短中文直接回复用户，不要只回复“完成”。");
     user
 }
 
@@ -13584,15 +13603,16 @@ fn sidebar_mutation_tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "clip_add",
-                "description": "在片段导引中增加一个值得跳转的时间点。不设数量上限，按实际内容添加，不要凑数或重复。start_s 是视频总秒数（纯数字），必须把 mm:ss 换算成秒：字幕 6:32 写 392，不能写成 632。",
+                "description": "在片段导引中增加一个值得跳转的时间段。不设数量上限，按实际内容添加，不要凑数或重复。start_s 和 end_s 都是视频总秒数（纯数字），必须把 mm:ss 换算成秒：字幕 6:32 写 392，不能写成 632；end_s 必须大于 start_s。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "start_s": { "type": "number", "description": "片段开始的总秒数（纯数字），例如 6:32 写 392，不要写 632" },
+                        "start_s": { "type": "number", "description": "时间段开始的总秒数（纯数字），例如 6:32 写 392，不要写 632" },
+                        "end_s": { "type": "number", "description": "时间段结束的总秒数（纯数字），必须大于 start_s，例如 7:00 写 420" },
                         "title": { "type": "string", "description": "片段标题，4–12 字" },
                         "reason": { "type": "string", "description": "简短理由，8–24 字" }
                     },
-                    "required": ["start_s", "title", "reason"]
+                    "required": ["start_s", "end_s", "title", "reason"]
                 }
             }
         },
@@ -13600,12 +13620,13 @@ fn sidebar_mutation_tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "clip_update",
-                "description": "修改已有片段的时间、标题或理由。只需传要修改的字段。start_s 是视频总秒数（纯数字），不是 mm:ss：把字幕 6:32 改到正确位置要传 392，不能传 632；若旧片段时间本来就不对，应直接改成正确秒数或删除重加，不要硬改其他片段来凑数。",
+                "description": "修改已有片段的时间段、标题或理由。只需传要修改的字段。start_s 和 end_s 都是视频总秒数（纯数字），不是 mm:ss：把字幕 6:32 改到正确位置要传 392，不能传 632；end_s 必须大于 start_s；相邻时间段可以首尾相接。若旧片段缺少 end_s 或时间不对，直接补齐/改成正确的 start_s 与 end_s，或删除重加，不要硬改其他片段来凑数。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "id": { "type": "string", "description": "要修改的片段 id，例如 c10000" },
                         "start_s": { "type": "number", "description": "新的开始总秒数（纯数字），例如 6:32 写 392，不要写 632" },
+                        "end_s": { "type": "number", "description": "新的结束总秒数（纯数字），必须大于 start_s" },
                         "title": { "type": "string", "description": "新的片段标题" },
                         "reason": { "type": "string", "description": "新的简短理由" }
                     },
@@ -13659,6 +13680,110 @@ fn sidebar_sort_clips(clips: &mut [serde_json::Value]) {
             )
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+}
+
+const SIDEBAR_DEFAULT_CLIP_SECONDS: f64 = 30.0;
+
+fn sidebar_round_seconds(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+fn sidebar_clip_default_end(start_s: f64, next_start: Option<f64>, duration_s: f64) -> f64 {
+    let mut end = start_s + SIDEBAR_DEFAULT_CLIP_SECONDS;
+    if let Some(next) = next_start.filter(|next| *next > start_s + 0.25) {
+        end = end.min(next);
+    }
+    if duration_s > 0.0 {
+        end = end.min(duration_s);
+    }
+    if end <= start_s + 0.25 {
+        end = if duration_s > start_s + 0.25 {
+            duration_s
+        } else {
+            start_s + 1.0
+        };
+    }
+    sidebar_round_seconds(end)
+}
+
+/// Fill or repair end_s on every clip after they are sorted by start_s.
+/// Legacy highlights only carried start_s, so they get a bounded default
+/// length capped by the next clip's start (adjacent ranges stay contiguous).
+fn sidebar_fill_clip_ends(clips: &mut [serde_json::Value], duration_s: f64) {
+    let starts: Vec<f64> = clips
+        .iter()
+        .map(|item| {
+            item.get("start_s")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0)
+        })
+        .collect();
+    for index in 0..clips.len() {
+        let start_s = starts[index];
+        let next_start = starts
+            .get(index + 1)
+            .copied()
+            .filter(|next| *next > start_s + 0.25);
+        let explicit = clips[index]
+            .get("end_s")
+            .and_then(|value| sidebar_parse_time(Some(value)))
+            .filter(|end| end.is_finite() && *end > start_s + 0.25)
+            .map(|end| {
+                let end = if duration_s > 0.0 {
+                    end.min(duration_s)
+                } else {
+                    end
+                };
+                sidebar_round_seconds(end)
+            })
+            .filter(|end| *end > start_s + 0.25);
+        let end_s = explicit.unwrap_or_else(|| {
+            sidebar_clip_default_end(start_s, next_start, duration_s)
+        });
+        clips[index]["end_s"] = serde_json::Value::from(end_s);
+    }
+}
+
+fn sidebar_find_clip_end(
+    item: &serde_json::Value,
+    next_start: Option<f64>,
+    duration_s: f64,
+) -> f64 {
+    let start_s = item
+        .get("start_s")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    item.get("end_s")
+        .and_then(|value| sidebar_parse_time(Some(value)))
+        .filter(|end| end.is_finite() && *end > start_s + 0.25)
+        .map(|end| {
+            let end = if duration_s > 0.0 {
+                end.min(duration_s)
+            } else {
+                end
+            };
+            sidebar_round_seconds(end)
+        })
+        .filter(|end| *end > start_s + 0.25)
+        .unwrap_or_else(|| sidebar_clip_default_end(start_s, next_start, duration_s))
+}
+
+/// Parse one rendered `mm:ss` or `mm:ss–mm:ss` token from legacy history.
+fn sidebar_parse_rendered_time_range(token: &str) -> Option<(f64, Option<f64>)> {
+    let token = token.trim();
+    if let Some((start, end)) = token
+        .split_once('–')
+        .or_else(|| token.split_once('—'))
+        .or_else(|| token.split_once('~'))
+        .or_else(|| token.split_once('-'))
+    {
+        let start_s = sidebar_clock_seconds(start)?;
+        let end_s = sidebar_clock_seconds(end)?;
+        if end_s > start_s {
+            return Some((start_s, Some(end_s)));
+        }
+    }
+    Some((sidebar_clock_seconds(token)?, None))
 }
 
 /// Apply one JSON mutation tool call from the enrichment agent. Validation
@@ -13777,6 +13902,27 @@ fn sidebar_apply_mutation(
             } else {
                 start_s
             };
+            let end_s = if args.get("end_s").is_some() {
+                let parsed = sidebar_parse_time(args.get("end_s"))
+                    .ok_or_else(|| anyhow!("clip_add 的 end_s 无效"))?;
+                if !parsed.is_finite() || parsed <= start_s {
+                    bail!("clip_add 的 end_s 必须大于 start_s");
+                }
+                if duration_s > 0.0 && parsed > duration_s + 1.0 {
+                    bail!("clip_add 的 end_s 超出视频时长");
+                }
+                let clamped = if duration_s > 0.0 {
+                    parsed.min(duration_s)
+                } else {
+                    parsed
+                };
+                if clamped <= start_s + 0.25 {
+                    bail!("clip_add 的 end_s 必须大于 start_s");
+                }
+                sidebar_round_seconds(clamped)
+            } else {
+                sidebar_clip_default_end(start_s, None, duration_s)
+            };
             let title = sidebar_clean_block(
                 args.get("title").and_then(serde_json::Value::as_str).unwrap_or(""),
                 40,
@@ -13821,6 +13967,7 @@ fn sidebar_apply_mutation(
             clips.push(serde_json::json!({
                 "id": id,
                 "start_s": start_s,
+                "end_s": end_s,
                 "title": title,
                 "reason": reason,
             }));
@@ -13837,10 +13984,11 @@ fn sidebar_apply_mutation(
                 bail!("clip_update 缺少 id");
             }
             if args.get("start_s").is_none()
+                && args.get("end_s").is_none()
                 && args.get("title").is_none()
                 && args.get("reason").is_none()
             {
-                bail!("clip_update 至少提供 start_s / title / reason 之一");
+                bail!("clip_update 至少提供 start_s / end_s / title / reason 之一");
             }
             let clips = bundle
                 .get_mut("clips")
@@ -13851,6 +13999,11 @@ fn sidebar_apply_mutation(
                 .position(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(id))
                 .ok_or_else(|| anyhow!("clip_update: 片段不存在：{id}"))?;
             let current = clips[pos].clone();
+            let current_start = current
+                .get("start_s")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            let current_end = sidebar_find_clip_end(&current, None, duration_s);
             let start_s = if let Some(value) = args.get("start_s") {
                 let parsed = sidebar_parse_time(Some(value))
                     .ok_or_else(|| anyhow!("clip_update 的 start_s 无效"))?;
@@ -13866,11 +14019,42 @@ fn sidebar_apply_mutation(
                     parsed
                 }
             } else {
-                current
-                    .get("start_s")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(0.0)
+                current_start
             };
+            let end_s = if args.get("end_s").is_some() {
+                let parsed = sidebar_parse_time(args.get("end_s"))
+                    .ok_or_else(|| anyhow!("clip_update 的 end_s 无效"))?;
+                if !parsed.is_finite() || parsed <= start_s {
+                    bail!("clip_update 的 end_s 必须大于 start_s");
+                }
+                if duration_s > 0.0 && parsed > duration_s + 1.0 {
+                    bail!("clip_update 的 end_s 超出视频时长");
+                }
+                let clamped = if duration_s > 0.0 {
+                    parsed.min(duration_s)
+                } else {
+                    parsed
+                };
+                if clamped <= start_s + 0.25 {
+                    bail!("clip_update 的 end_s 必须大于 start_s");
+                }
+                sidebar_round_seconds(clamped)
+            } else if args.get("start_s").is_some() {
+                let old_len = (current_end - current_start).max(1.0);
+                let mut next_end = start_s + old_len;
+                if duration_s > 0.0 {
+                    next_end = next_end.min(duration_s);
+                }
+                if next_end <= start_s + 0.25 {
+                    next_end = sidebar_clip_default_end(start_s, None, duration_s);
+                }
+                sidebar_round_seconds(next_end)
+            } else {
+                current_end
+            };
+            if end_s <= start_s + 0.2 {
+                bail!("clip_update 的 end_s 必须大于 start_s");
+            }
             if let Some(other) = clips.iter().enumerate().find_map(|(index, item)| {
                 (index != pos
                     && (item
@@ -13922,6 +14106,7 @@ fn sidebar_apply_mutation(
             clips[pos] = serde_json::json!({
                 "id": id,
                 "start_s": start_s,
+                "end_s": end_s,
                 "title": title,
                 "reason": reason,
             });
@@ -14309,10 +14494,16 @@ fn sidebar_overview_text(bundle: &serde_json::Value) -> String {
         .and_then(serde_json::Value::as_array)
     {
         let mut rows = Vec::new();
-        for item in highlights.iter().take(4) {
+        for item in highlights.iter() {
             let start = sidebar_parse_time(item.get("start_s"))
                 .unwrap_or(0.0)
                 .max(0.0);
+            let end = sidebar_parse_time(item.get("end_s"))
+                .filter(|end| end.is_finite() && *end > start + 0.25);
+            let time_text = match end {
+                Some(end) => format!("{}–{}", mmss(start as u64), mmss(end as u64)),
+                None => mmss(start as u64),
+            };
             let title = item
                 .get("title")
                 .and_then(serde_json::Value::as_str)
@@ -14324,7 +14515,7 @@ fn sidebar_overview_text(bundle: &serde_json::Value) -> String {
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            let mut row = format!("· {} {title}", mmss(start as u64));
+            let mut row = format!("· {time_text} {title}");
             if !reason.is_empty() {
                 row.push_str(&format!("：{reason}"));
             }
@@ -14395,7 +14586,7 @@ fn sidebar_parse_rendered_overview(rendered: &str) -> (Vec<serde_json::Value>, V
                 continue;
             };
             let rest = parts.next().unwrap_or("").trim();
-            let Some(start_s) = sidebar_clock_seconds(time_token) else {
+            let Some((start_s, end_s)) = sidebar_parse_rendered_time_range(time_token) else {
                 continue;
             };
             let (title, reason) = rest.split_once('：').unwrap_or((rest, ""));
@@ -14405,12 +14596,16 @@ fn sidebar_parse_rendered_overview(rendered: &str) -> (Vec<serde_json::Value>, V
             }
             let reason = reason.trim();
             let id = sidebar_choose_id(&format!("c{}", sidebar_round_ms(start_s)), &mut used);
-            clips.push(serde_json::json!({
+            let mut clip_item = serde_json::json!({
                 "id": id,
                 "start_s": start_s,
                 "title": clip(title, 40),
                 "reason": clip(reason, 80),
-            }));
+            });
+            if let Some(end_s) = end_s {
+                clip_item["end_s"] = serde_json::Value::from(end_s);
+            }
+            clips.push(clip_item);
         }
     }
     (overview, clips)
@@ -14425,10 +14620,11 @@ fn sidebar_legacy_bundle(
     model: &str,
     rendered: &str,
 ) -> Option<serde_json::Value> {
-    let (overview, clips) = sidebar_parse_rendered_overview(rendered);
+    let (overview, mut clips) = sidebar_parse_rendered_overview(rendered);
     if overview.is_empty() {
         return None;
     }
+    sidebar_fill_clip_ends(&mut clips, duration_s as f64);
     let mut bundle = serde_json::json!({
         "bvid": bvid,
         "title": title,
@@ -14608,12 +14804,18 @@ fn sidebar_tool_result_detail(tool: &str, args: &serde_json::Value, payload: &se
         "overview_remove" => format!("已删除段落 {}", string_arg("id")),
         "clip_add" => {
             let start = sidebar_parse_time(args.get("start_s")).unwrap_or(0.0).max(0.0);
+            let end = sidebar_parse_time(args.get("end_s"))
+                .filter(|end| end.is_finite() && *end > start + 0.25);
+            let range = match end {
+                Some(end) => format!("{}–{}", mmss(start as u64), mmss(end as u64)),
+                None => mmss(start as u64),
+            };
             let id = payload
                 .get("result")
                 .and_then(|value| value.get("id"))
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("");
-            format!("{id} · {} · {}", mmss(start as u64), clip(string_arg("title"), 40))
+            format!("{id} · {range} · {}", clip(string_arg("title"), 40))
         }
         "clip_update" => format!(
             "{} · {}",
@@ -14800,7 +15002,7 @@ fn sidebar_enrich_fallback_prompt(bundle: &serde_json::Value) -> String {
         "clips": bundle.get("clips").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
     });
     format!(
-        "## 当前视频\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并补齐片段（通常 2–4 个，确有更多独立高能点可继续添加，不设数量上限）。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / clip_* 工具写入 JSON。start_s 使用视频总秒数（例如 6:32 写 392，不能写 632）。达到完整度后不再调用工具，只回复“完成”。",
+        "## 当前视频\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并补齐片段（通常 2–4 个时间段，确有更多独立高能点可继续添加，不设数量上限）。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / clip_* 工具写入 JSON。每个片段都写 start_s 和 end_s（都是视频总秒数，end_s > start_s；例如 6:32 写 392，不能写 632）。达到完整度后不再调用工具，只回复“完成”。",
         duration_s,
         pretty_json(&state)
     )
@@ -23888,6 +24090,23 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("不能写成 632"));
+        assert!(clip_add["function"]["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("end_s 必须大于 start_s"));
+        let clip_add_required: Vec<&str> = clip_add["function"]["parameters"]["required"]
+            .as_array()
+            .expect("clip_add required")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(clip_add_required.contains(&"start_s"));
+        assert!(clip_add_required.contains(&"end_s"));
+        assert!(clip_update["function"]["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("start_s 和 end_s"));
+        assert!(clip_update["function"]["parameters"]["properties"]["end_s"].is_object());
         assert!(clip_update["function"]["description"]
             .as_str()
             .unwrap_or("")
@@ -24114,6 +24333,133 @@ mod tests {
         }
         drop(engine);
         cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_clip_segments_track_start_and_end() {
+        let opened = OpenedVideo {
+            bvid: "BV1SidebarSegmentEnds".to_string(),
+            title: "时间段测试".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            tname: "知识".to_string(),
+            ..OpenedVideo::default()
+        };
+        let raw = serde_json::json!({
+            "summary": "初稿。",
+            "highlights": [
+                {"start_s": 5, "end_s": 20, "title": "第一段", "reason": "开场"},
+                {"start_s": 20, "end_s": 35, "title": "第二段", "reason": "紧接上一段"}
+            ]
+        })
+        .to_string();
+        let mut bundle = sidebar_parse_bundle(&opened, &raw, &[], Vec::new(), "test-model");
+        let clips = bundle["clips"].as_array().expect("clips");
+        assert_eq!(clips[0]["start_s"], 5.0);
+        assert_eq!(clips[0]["end_s"], 20.0);
+        assert_eq!(clips[1]["start_s"], 20.0);
+        assert_eq!(clips[1]["end_s"], 35.0);
+        assert_eq!(bundle["highlights"], bundle["clips"]);
+
+        // A legacy bundle without end_s gets bounded ends; a following clip
+        // caps the previous end so ranges can meet without overlapping.
+        let mut legacy = serde_json::json!({
+            "bvid": opened.bvid,
+            "duration_s": 120,
+            "summary": "旧版。",
+            "clips": [
+                {"id": "c5000", "start_s": 5, "title": "旧一", "reason": "理由"},
+                {"id": "c20000", "start_s": 20, "title": "旧二", "reason": "理由"}
+            ],
+            "revision": 1,
+            "phase": "draft"
+        });
+        sidebar_ensure_structured(&mut legacy);
+        let legacy_clips = legacy["clips"].as_array().expect("legacy clips");
+        assert_eq!(legacy_clips[0]["end_s"], 20.0);
+        assert_eq!(legacy_clips[1]["end_s"], 50.0);
+
+        // Adjacent clip_add is allowed; a missing end_s gets a bounded default.
+        let adjacent = sidebar_apply_mutation(
+            &mut bundle,
+            "clip_add",
+            &serde_json::json!({
+                "start_s": 35,
+                "end_s": 50,
+                "title": "第三段",
+                "reason": "继续相邻"
+            }),
+        )
+        .expect("adjacent clip");
+        assert!(adjacent["ok"].as_bool().unwrap_or(false));
+        let clips = bundle["clips"].as_array().expect("clips");
+        assert_eq!(clips.len(), 3);
+        assert_eq!(clips[2]["start_s"], 35.0);
+        assert_eq!(clips[2]["end_s"], 50.0);
+        let defaulted = sidebar_apply_mutation(
+            &mut bundle,
+            "clip_add",
+            &serde_json::json!({"start_s": 80, "title": "默认结束", "reason": "旧调用"}),
+        )
+        .expect("clip_add without end_s");
+        assert_eq!(defaulted["state"]["clips"][3]["end_s"], 110.0);
+        assert!(sidebar_apply_mutation(
+            &mut bundle,
+            "clip_add",
+            &serde_json::json!({
+                "start_s": 100,
+                "end_s": 90,
+                "title": "反向",
+                "reason": "错误"
+            })
+        )
+        .is_err());
+
+        // Updating only start_s shifts the end to preserve the duration.
+        sidebar_apply_mutation(
+            &mut bundle,
+            "clip_update",
+            &serde_json::json!({"id": "c20000", "start_s": 22}),
+        )
+        .expect("clip_update start only");
+        let updated = bundle["clips"]
+            .as_array()
+            .expect("clips")
+            .iter()
+            .find(|item| item["id"] == "c20000")
+            .expect("updated clip");
+        assert_eq!(updated["start_s"], 22.0);
+        assert_eq!(updated["end_s"], 37.0);
+        sidebar_apply_mutation(
+            &mut bundle,
+            "clip_update",
+            &serde_json::json!({"id": "c20000", "start_s": 22, "end_s": 40}),
+        )
+        .expect("clip_update end");
+        let updated = bundle["clips"]
+            .as_array()
+            .expect("clips")
+            .iter()
+            .find(|item| item["id"] == "c20000")
+            .expect("updated clip");
+        assert_eq!(updated["end_s"], 40.0);
+        assert!(sidebar_apply_mutation(
+            &mut bundle,
+            "clip_update",
+            &serde_json::json!({"id": "c20000", "end_s": 21})
+        )
+        .is_err());
+
+        // Rendered history text shows ranges and the legacy parser reads them.
+        let rendered = sidebar_overview_text(&bundle);
+        assert!(rendered.contains("· 0:05–0:20 第一段"));
+        assert!(rendered.contains("· 0:22–0:40 第二段"));
+        assert!(rendered.contains("· 0:35–0:50 第三段"));
+        let (_, parsed_clips) = sidebar_parse_rendered_overview(&rendered);
+        assert_eq!(parsed_clips.len(), 4);
+        assert_eq!(parsed_clips[0]["start_s"], 5.0);
+        assert_eq!(parsed_clips[0]["end_s"], 20.0);
+        assert_eq!(parsed_clips[1]["end_s"], 40.0);
     }
 
     #[test]
