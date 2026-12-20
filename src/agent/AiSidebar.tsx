@@ -30,7 +30,6 @@ type AiClip = {
 };
 
 type AiInsights = {
-  content_type?: string;
   label?: string;
   title?: string;
   sections?: {
@@ -97,7 +96,6 @@ type NormalizedClip = {
 };
 
 type NormalizedInsights = {
-  contentType: string;
   label: string;
   title: string;
   sections: {
@@ -105,18 +103,6 @@ type NormalizedInsights = {
     title: string;
     items: { id: string; title: string; text: string }[];
   }[];
-};
-
-const INSIGHT_LABELS: Record<string, string> = {
-  recipe: '菜谱',
-  knowledge: '知识点',
-  opinion: '观点',
-  story: '故事要点',
-  lifestyle: '生活信息',
-  performance: '表演欣赏',
-  game: '游戏攻略',
-  news: '资讯要点',
-  other: '信息点',
 };
 
 type TimelineGeometry = {
@@ -163,7 +149,6 @@ function overviewOf(bundle: AiBundle | null): NormalizedBlock[] {
 function insightsOf(bundle: AiBundle | null): NormalizedInsights | null {
   const raw = bundle?.insights;
   if (!raw || typeof raw !== 'object') return null;
-  const contentType = String(raw.content_type || 'other');
   const sections = (Array.isArray(raw.sections) ? raw.sections : [])
     .map((section, sectionIndex) => {
       const items = (Array.isArray(section?.items) ? section.items : [])
@@ -175,15 +160,14 @@ function insightsOf(bundle: AiBundle | null): NormalizedInsights | null {
         .filter((item) => item.title || item.text);
       return {
         id: String(section?.id || `si-s${sectionIndex + 1}`),
-        title: String(section?.title || '').trim(),
+        title: String(section?.title || '').trim() || '要点',
         items,
       };
     })
     .filter((section) => section.items.length > 0);
   if (!sections.length) return null;
   return {
-    contentType,
-    label: String(raw.label || INSIGHT_LABELS[contentType] || '信息点'),
+    label: String(raw.label || '').trim() || '信息点',
     title: String(raw.title || '').trim(),
     sections,
   };
@@ -659,7 +643,7 @@ export default function AiSidebar() {
             ) : null}
 
             {ctx.bvid && insights ? (
-              <section className="ai-section ai-insights" data-content-type={insights.contentType}>
+              <section className="ai-section ai-insights" data-label={insights.label}>
                 <div className="ai-sec-title">
                   <span className="ai-sec-name">{insights.label}</span>
                   {insights.title ? (

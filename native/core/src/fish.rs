@@ -12676,13 +12676,13 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
 
 const SIDEBAR_QUICK_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手。现在是快速初稿阶段：请根据给出的少量材料，飞快给出一版简单可用的速览、结构化信息点和粗略片段，后续会有更细致的 Agent 继续补充修改。只输出一个 JSON 对象，不要 Markdown，不要代码块。
 JSON 格式：
-{"summary":"60–150 字的简短中文速览，1–2 句说明视频主题和大致看点","content_type":"recipe|knowledge|opinion|story|lifestyle|performance|game|news|other","insights":{"title":"菜名 / 知识主题 / 核心议题（可空）","sections":[{"title":"分组名：食材 / 步骤 / 知识点 / 观点 / 关键信息 等","items":[{"title":"要点名 / 食材名 / 步骤名 / 观点","text":"用量 / 做法 / 解释 / 理由依据"}]}]},"highlights":[{"start_s":开始秒数,"end_s":结束秒数,"title":"片段标题，4–12 字","reason":"一句简短理由，8–24 字"}]}
+{"summary":"60–150 字的简短中文速览，1–2 句说明视频主题和大致看点","insights":{"label":"你为这期内容自拟的信息点标签（2–6 字）","title":"这期内容的核心主题（可空）","sections":[{"title":"你自拟的分组标题","items":[{"title":"要点名","text":"具体说明"}]}]},"highlights":[{"start_s":开始秒数,"end_s":结束秒数,"title":"片段标题，4–12 字","reason":"一句简短理由，8–24 字"}]}
 规则：
-- 先判断 content_type：做菜 / 食谱 / 美食制作写 recipe；知识 / 科普 / 教程写 knowledge；观点 / 评论 / 时评 / 锐评写 opinion；故事纪实写 story；生活旅行写 lifestyle；音乐舞蹈舞台写 performance；游戏写 game；新闻资讯写 news；其他写 other。再按类型写 insights：recipe 至少写「食材」（title=食材名, text=用量）和「步骤」（title=步骤名, text=做法/火候/时间）；knowledge 写「知识点」，每条 title=知识点, text=解释与依据；opinion 写「观点」，每条 title=观点, text=理由与依据；其他类型写最相关的关键信息。insights 是给后续衍生 AI 对话用的结构化信息点，初稿要尽量写出材料里能确认的信息点，不要留空、不要编造。
 - 有什么材料就根据什么材料写（标题、简介、分区、播放数据、字幕节选、弹幕高能片段等）；不要提及“字幕信息有限”“材料不足”“无法判断内容”之类的话，也不要输出免责声明。
 - 只写材料支持的内容，不要编造视频里没有的信息。
+- insights 是给后续衍生 AI 对话用的结构化信息点，不是套模板的摘要：先看这期内容真正讲了什么、价值在哪里，再决定怎么分组、每组叫什么、每条写什么。label、分组名和要点名都由你根据这期内容自拟，不要套用固定分类；要具体、有信息量，尽量写出材料里能确认的干货、关键细节和它们之间的联系，不要照时间顺序流水账式复述，不要留空或写成空泛套话。
 - highlights 给 1–2 个最明确的粗略时间段：start_s 和 end_s 都使用视频总秒数（纯数字），例如字幕 6:32 要写 392，不能写成 632；end_s 必须大于 start_s，建议每段 15–45 秒且不超过视频时长，按开始时间升序。
-- 不要输出 verdict、是否值得看、推荐指数、评分或标签；信息点只放在 insights 中。
+- 不要输出 verdict、是否值得看、推荐指数、评分或顶层标签；信息点只放在 insights 中。
 - 这是初稿，写得简短、直接、可用即可。"#;
 
 const SIDEBAR_AGENT_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”编辑 Agent，也是用户正常的 Bilibili Agent 对话：你和主 Agent 对话使用同一套完整工具（video_keywords、watch_clip、open_video、make_poster、知识库、收藏夹、私信、搜索、工作区等全部可用），同时负责把当前视频的速览、结构化信息点和片段实时维护到右侧 JSON。
@@ -12694,7 +12694,7 @@ const SIDEBAR_AGENT_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”编辑 Ag
 - 修改完一轮后如仍需补充，再查缺补漏并继续修改；达到完整程度后不要再调用工具，只回复“完成”（这段文字不会展示给用户）。
 内容要求：
 - overview 最终 2–4 段连贯自然段、合计约 220–380 字（最多 6 段），写清视频主题、展开思路、关键内容、亮点和结尾；禁止分点、编号、一行一条要点。
-- insight_set 的 content_type 必须按内容判断：recipe（做菜/食谱）→ 写菜名（title）和 sections「食材」（items: title=食材名, text=用量）、「步骤」（items: title=步骤名/序号, text=做法/火候/时间），可加「技巧」；knowledge（知识/科普/教程）→ 写「知识点」，列出整期所有知识点（每条 title=知识点, text=解释与依据）；opinion（观点/评论/时评）→ 写「观点」，列出所有主要观点（每条 title=观点, text=理由与依据）；story/lifestyle/performance/game/news/other 写最相关的关键信息、故事线、表演亮点、攻略或资讯要点。初始 insights 为空或明显不全时，先读完整期字幕再写，不得编造；用户之后会基于这些信息点继续做衍生 AI 对话，必须完整、准确、可直接引用。
+- insight_set 写入结构化信息点 insights：先通读整期内容，看清它真正讲了什么、提供了什么价值，再决定最贴合的组织方式——label、分组标题、要点和详略都由你根据这期内容自拟，具体问题具体分析，不套固定分类或模板。分组要按内容本身的逻辑来，不要照时间顺序流水账式复述，也不要为了凑格式硬分组；每条要点要具体、自足（是什么，以及怎么做、为什么、条件、例子、边界），写出这期视频独有的干货、因果、关键细节、反直觉之处和易被忽略的点，让没看过的人也能直接抓住并用于后续衍生 AI 对话；覆盖整期，不遗漏重要信息，不重复，不凑数。初始 insights 为空或明显不全时，先分段调用 subtitles 读完整期字幕（也可用 video_keywords / search_in_video 定位），再写 insight_set；只写材料支持的内容，不得编造，信息点要完整、准确、可直接引用。
 - clips 通常 2–4 个最值得跳转的片段；如果确有更多独立、有价值的时间点，继续用 clip_add 添加，不设上限，但不要凑数或重复。每个片段都要有 start_s 和 end_s（都是视频总秒数、纯数字，end_s 必须大于 start_s；把 mm:ss 换算成秒：字幕 6:32 要写 392，不能写成 632；相邻片段可以首尾相接）。标题具体，理由简短说明这个片段讲了什么或为什么值得看。旧片段的时间或内容不对时，用 clip_update 改到正确秒数，或 clip_remove 后重加，不要为了绕过限制而硬改别的片段。
 - 只写材料支持的内容，不要编造；不要提及“字幕信息有限”“材料不足”“无法判断”等免责声明；不要输出是否值得看、评级、评分、推荐指数或标签。
 - 段落在完整表达的同时尽量精炼；同一时间点不要重复添加片段。"#;
@@ -12883,51 +12883,23 @@ fn sidebar_clean_tags(raw: Option<&serde_json::Value>, tname: &str) -> Vec<Strin
     tags
 }
 
-const SIDEBAR_MAX_INSIGHT_SECTIONS: usize = 8;
-const SIDEBAR_MAX_INSIGHT_ITEMS: usize = 60;
+const SIDEBAR_MAX_INSIGHT_SECTIONS: usize = 12;
+const SIDEBAR_MAX_INSIGHT_ITEMS: usize = 120;
 
-fn sidebar_insight_content_type(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "recipe" | "菜谱" | "食谱" | "cooking" => "recipe",
-        "knowledge" | "知识" | "知识点" | "教程" | "科普" | "tutorial" => "knowledge",
-        "opinion" | "观点" | "评论" | "时评" | "锐评" | "commentary" => "opinion",
-        "story" | "故事" | "纪实" | "storytelling" => "story",
-        "lifestyle" | "生活" | "旅行" | "vlog" => "lifestyle",
-        "performance" | "表演" | "音乐" | "舞台" | "舞蹈" => "performance",
-        "game" | "游戏" | "攻略" => "game",
-        "news" | "资讯" | "新闻" => "news",
-        _ => "other",
-    }
-}
-
-fn sidebar_insight_label(kind: &str) -> &'static str {
-    match kind {
-        "recipe" => "菜谱",
-        "knowledge" => "知识点",
-        "opinion" => "观点",
-        "story" => "故事要点",
-        "lifestyle" => "生活信息",
-        "performance" => "表演欣赏",
-        "game" => "游戏攻略",
-        "news" => "资讯要点",
-        _ => "信息点",
-    }
-}
-
-/// Normalize the structured information-point JSON shared by quick draft,
-/// Agent Loop `insight_set` and persisted bundles. The four public shapes are
-/// recipe (食材/步骤), knowledge (all 知识点), opinion (all 观点) and a generic
-/// section -> item list for other video types.
-fn sidebar_normalize_insights(raw: &serde_json::Value, fallback_type: &str) -> serde_json::Value {
-    let raw_type = raw
-        .get("content_type")
-        .or_else(|| raw.get("type"))
-        .or_else(|| raw.get("kind"))
+/// Normalize free-form structured information points. The model chooses the
+/// label, topic, section names and items for each video, so there is no fixed
+/// taxonomy or template here.
+fn sidebar_normalize_insights(raw: &serde_json::Value) -> serde_json::Value {
+    let label_raw = raw
+        .get("label")
         .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .unwrap_or(fallback_type);
-    let kind = sidebar_insight_content_type(raw_type);
+        .unwrap_or("")
+        .trim();
+    let label = if label_raw.is_empty() {
+        "信息点".to_string()
+    } else {
+        clip(label_raw, 20)
+    };
     let title = clip(
         raw.get("title")
             .and_then(serde_json::Value::as_str)
@@ -13013,7 +12985,7 @@ fn sidebar_normalize_insights(raw: &serde_json::Value, fallback_type: &str) -> s
             continue;
         }
         let section_title = if section_title.is_empty() {
-            sidebar_insight_label(kind).to_string()
+            "要点".to_string()
         } else {
             section_title
         };
@@ -13024,8 +12996,7 @@ fn sidebar_normalize_insights(raw: &serde_json::Value, fallback_type: &str) -> s
         }));
     }
     serde_json::json!({
-        "content_type": kind,
-        "label": sidebar_insight_label(kind),
+        "label": label,
         "title": title,
         "sections": sections,
     })
@@ -13452,22 +13423,11 @@ fn sidebar_ensure_structured(bundle: &mut serde_json::Value) {
         item["id"] = serde_json::Value::String(id);
     }
     bundle["clips"] = serde_json::Value::Array(clips);
-    let fallback_type = bundle
-        .get("insights")
-        .and_then(|value| value.get("content_type"))
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            bundle
-                .get("content_type")
-                .and_then(serde_json::Value::as_str)
-        })
-        .unwrap_or("other")
-        .to_string();
     let insights_raw = bundle
         .get("insights")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
-    bundle["insights"] = sidebar_normalize_insights(&insights_raw, &fallback_type);
+    bundle["insights"] = sidebar_normalize_insights(&insights_raw);
     sidebar_sync_bundle_fields(bundle);
 }
 
@@ -13519,17 +13479,8 @@ fn sidebar_parse_bundle_limited(
         }));
     }
     sidebar_fill_clip_ends(&mut clips, opened.duration_s as f64);
-    let fallback_type = parsed
-        .get("content_type")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| sidebar_content_type(opened));
     let null = serde_json::Value::Null;
-    let insights = sidebar_normalize_insights(
-        parsed.get("insights").unwrap_or(&null),
-        fallback_type,
-    );
+    let insights = sidebar_normalize_insights(parsed.get("insights").unwrap_or(&null));
     let tags = sidebar_clean_tags(parsed.get("tags"), &opened.tname);
     let mut bundle = serde_json::json!({
         "bvid": opened.bvid,
@@ -13650,7 +13601,7 @@ fn sidebar_quick_input(opened: &OpenedVideo, peaks: &str) -> String {
     } else {
         user.push_str("\n## 弹幕高能片段\n（当前没有弹幕高能片段，请使用其他现有材料写简短初稿，不要提及材料不足。）\n");
     }
-    user.push_str("\n请快速输出初稿 JSON：summary 60–150 字；按内容判断 content_type，并在 insights 写出当前材料能确认的结构化信息点（recipe 写食材/步骤，knowledge 写知识点，opinion 写观点及依据，其他类型写关键信息）；另给 1–2 个粗略时间段，每个同时写 start_s 和 end_s（视频总秒数，end_s > start_s，例如 6:32 写 392，不要写 632）；不要输出评级、标签或免责声明。");
+    user.push_str("\n请快速输出初稿 JSON：summary 60–150 字；并在 insights 写出当前材料能确认的结构化信息点——先判断这期内容适合怎么组织，label、分组和要点都自拟，不套固定模板，要具体、有信息量、不编造；另给 1–2 个粗略时间段，每个同时写 start_s 和 end_s（视频总秒数，end_s > start_s，例如 6:32 写 392，不要写 632）；不要输出评级或免责声明，信息点只放在 insights 中。");
     user
 }
 
@@ -13710,7 +13661,7 @@ fn sidebar_enrich_input(
     }
     user.push_str("\n## 当前初始 JSON（在此基础上增量修改）\n");
     user.push_str(&pretty_json(&state));
-    user.push_str("\n\n## 任务\n第一轮必须先直接调用修改工具，把当前 JSON 扩写成更完整、可读的速览并补足片段，让用户立刻看到变化；只有确实缺少某段字幕、弹幕或评论细节时才调用读取工具，不要重复读取上面已给出的材料。每完成一轮修改就继续下一轮，直到 overview 为 2–4 段、合计约 220–380 字，clips 至少 2–4 个时间段（确有更多独立高能点可继续添加，不设数量上限）。每个片段都必须同时写 start_s 和 end_s（都是视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；end_s 必须大于 start_s；相邻片段可以首尾相接）。旧片段缺少 end_s 或时间/内容不对时，用 clip_update 改到正确的 start_s 和 end_s，或 clip_remove 删除后重新添加，不要硬改错锚点。同时必须用 insight_set 维护结构化信息点 insights 并先判断 content_type：做菜/食谱写 recipe（sections 至少含「食材」：title=食材名、text=用量；「步骤」：title=步骤名、text=做法/火候/时间；可加「技巧」）；知识/科普/教程写 knowledge（列出整期所有知识点，每条 title=知识点、text=解释/依据）；观点/评论/时评写 opinion（列出所有主要观点，每条 title=观点、text=理由/依据）；其他类型写最相关的信息点。若初始 insights 为空或明显不全，先用 subtitles 分段读取整期字幕（也可用 video_keywords / search_in_video）再调用 insight_set 写完整；只写材料支持的内容，不编造，用户会基于这些信息点继续做衍生对话。完成后不要再调用工具，只回复“完成”。");
+    user.push_str("\n\n## 任务\n第一轮必须先直接调用修改工具，把当前 JSON 扩写成更完整、可读的速览并补足片段，让用户立刻看到变化；只有确实缺少某段字幕、弹幕或评论细节时才调用读取工具，不要重复读取上面已给出的材料。每完成一轮修改就继续下一轮，直到 overview 为 2–4 段、合计约 220–380 字，clips 至少 2–4 个时间段（确有更多独立高能点可继续添加，不设数量上限）。每个片段都必须同时写 start_s 和 end_s（都是视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；end_s 必须大于 start_s；相邻片段可以首尾相接）。旧片段缺少 end_s 或时间/内容不对时，用 clip_update 改到正确的 start_s 和 end_s，或 clip_remove 删除后重新添加，不要硬改错锚点。同时必须用 insight_set 维护结构化信息点 insights：先看清这期视频真正讲了什么、适合按什么维度整理，label、分组和要点都由你自拟，具体问题具体分析，不套固定模板；按内容本身的逻辑组织，不要流水账式复述，写出这期视频独有的干货、因果、关键细节、反直觉之处和它们之间的联系，覆盖整期、不重复不凑数。若初始 insights 为空或明显不全，先用 subtitles 分段读取整期字幕（也可用 video_keywords / search_in_video 定位）再调用 insight_set 写完整；只写材料支持的内容，不编造，用户会基于这些信息点继续做衍生对话，信息要具体、准确、可直接引用。完成后不要再调用工具，只回复“完成”。");
     user
 }
 
@@ -13739,7 +13690,7 @@ fn sidebar_followup_input(
     user.push_str(&pretty_json(&state));
     user.push_str("\n\n## 用户在观看过程中插话\n");
     user.push_str(text.trim());
-    user.push_str("\n\n## 任务\n这是真实对话中的用户补充：\n- 如果用户要求修改速览或片段，立刻用 overview_* / clip_* 工具修改当前 JSON，让右侧实时更新；片段必须同时有 start_s 和 end_s（总秒数，end_s > start_s，mm:ss 要换算成秒）；\n- 如果用户要求补充/修改菜谱、知识点、观点等信息点，用 insight_set 更新 insights（保留原有正确内容，只增改需要的部分，content_type 与 sections 结构保持一致）；\n- 如果需要核实内容，可以调用字幕、弹幕、评论、弹幕高能段读取工具，或使用其他可用工具；\n- 不需要修改 JSON 时也可以直接回答用户；\n- 最后用 1–3 句简短中文直接回复用户，不要只回复“完成”。");
+    user.push_str("\n\n## 任务\n这是真实对话中的用户补充：\n- 如果用户要求修改速览或片段，立刻用 overview_* / clip_* 工具修改当前 JSON，让右侧实时更新；片段必须同时有 start_s 和 end_s（总秒数，end_s > start_s，mm:ss 要换算成秒）；\n- 如果用户要求补充/修改信息点，用 insight_set 更新 insights（保留原有正确内容与组织方式，只增改需要的部分；用户要求换一种整理方式时也可以重新组织，label、分组和要点由内容或用户要求决定）；\n- 如果需要核实内容，可以调用字幕、弹幕、评论、弹幕高能段读取工具，或使用其他可用工具；\n- 不需要修改 JSON 时也可以直接回答用户；\n- 最后用 1–3 句简短中文直接回复用户，不要只回复“完成”。");
     user
 }
 
@@ -13802,29 +13753,25 @@ fn sidebar_mutation_tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "insight_set",
-                "description": "写入或整体替换当前视频的结构化信息点分析。必须先判断 content_type：recipe（做菜/食谱）→ 菜谱，sections 至少包含「食材」（items: title=食材名, text=用量）和「步骤」（items: title=步骤名或序号, text=做法/火候/时间），可加「技巧」；knowledge（知识/科普/教程）→「知识点」，每条 title=知识点, text=解释与依据，覆盖整期所有知识点；opinion（观点/评论/时评）→「观点」，每条 title=核心观点, text=理由与依据，列出所有主要观点；story/lifestyle/performance/game/news 等其他类型写最相关的关键信息/故事线/表演亮点/攻略/资讯要点。信息点必须来自视频材料，不得编造；用户之后会基于这些结构化信息点继续做衍生对话，务必完整、准确、可直接引用。",
+                "description": "写入或整体替换当前视频的结构化信息点分析 insights。先看清整期内容真正讲了什么、有什么价值，再决定最贴合它的组织方式；label、title、分组和条目都由你根据这期内容自拟，具体问题具体分析，不套固定分类或模板。分组按内容本身的逻辑组织，不要照时间顺序流水账式复述或为了凑格式硬分组；每条要点要具体、自足（是什么，以及怎么做、为什么、条件、例子、边界），覆盖整期、不重复不凑数；信息点必须来自视频材料，不得编造；用户之后会基于这些信息点继续做衍生对话，务必完整、准确、可直接引用。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "content_type": {
-                            "type": "string",
-                            "enum": ["recipe", "knowledge", "opinion", "story", "lifestyle", "performance", "game", "news", "other"],
-                            "description": "视频内容类型：recipe 菜谱 / knowledge 知识 / opinion 观点 / story 故事 / lifestyle 生活 / performance 表演 / game 游戏 / news 资讯 / other 其他"
-                        },
-                        "title": { "type": "string", "description": "主题标题：菜谱名 / 知识主题 / 核心议题（可空）" },
+                        "label": { "type": "string", "description": "你为这期内容自拟的信息点标签（2–6 字），概括你选择的组织视角或内容性质，不要套固定分类" },
+                        "title": { "type": "string", "description": "这期内容的核心主题（可空，尽量具体）" },
                         "sections": {
                             "type": "array",
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "title": { "type": "string", "description": "分组名：食材 / 步骤 / 知识点 / 观点 / 关键信息 等" },
+                                    "title": { "type": "string", "description": "分组标题（自拟）：一眼看出这一组在讲什么" },
                                     "items": {
                                         "type": "array",
                                         "items": {
                                             "type": "object",
                                             "properties": {
-                                                "title": { "type": "string", "description": "要点名 / 食材名 / 步骤名 / 观点" },
-                                                "text": { "type": "string", "description": "用量 / 做法 / 解释 / 理由依据" }
+                                                "title": { "type": "string", "description": "要点名（自拟）：一句短标题，具体、有信息量" },
+                                                "text": { "type": "string", "description": "具体说明：做法、原因、条件、细节、依据等" }
                                             },
                                             "required": ["title", "text"]
                                         }
@@ -13834,7 +13781,7 @@ fn sidebar_mutation_tool_definitions() -> serde_json::Value {
                             }
                         }
                     },
-                    "required": ["content_type", "sections"]
+                    "required": ["label", "sections"]
                 }
             }
         },
@@ -14128,29 +14075,32 @@ fn sidebar_apply_mutation(
             serde_json::json!({ "action": "overview_remove", "id": id })
         }
         "insight_set" => {
-            let content_type_arg = args
-                .get("content_type")
+            let Some(sections) = args.get("sections").and_then(serde_json::Value::as_array) else {
+                bail!("insight_set 需要 sections 数组");
+            };
+            if sections.is_empty() {
+                bail!("insight_set 至少需要一个分组");
+            }
+            let insights = sidebar_normalize_insights(args);
+            let (section_count, item_count) = sidebar_insight_counts(&insights);
+            if section_count == 0 || item_count == 0 {
+                bail!("insight_set 没有可写入的信息点");
+            }
+            let label = insights
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("信息点")
+                .to_string();
+            let title = insights
+                .get("title")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
-                .trim();
-            if content_type_arg.is_empty() {
-                bail!("insight_set 缺少 content_type");
-            }
-            if args.get("sections").and_then(serde_json::Value::as_array).is_none() {
-                bail!("insight_set 需要 sections 数组");
-            }
-            let fallback_type = sidebar_insight_content_type(content_type_arg);
-            let insights = sidebar_normalize_insights(args, fallback_type);
-            let (section_count, item_count) = sidebar_insight_counts(&insights);
-            let kind = insights
-                .get("content_type")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("other")
                 .to_string();
             bundle["insights"] = insights;
             serde_json::json!({
                 "action": "insight_set",
-                "content_type": kind,
+                "label": label,
+                "title": title,
                 "sections": section_count,
                 "items": item_count,
             })
@@ -14464,12 +14414,8 @@ fn sidebar_ask_input(
                 let label = insights
                     .get("label")
                     .and_then(serde_json::Value::as_str)
-                    .or_else(|| {
-                        insights
-                            .get("content_type")
-                            .and_then(serde_json::Value::as_str)
-                            .map(sidebar_insight_label)
-                    })
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
                     .unwrap_or("信息点");
                 user.push_str(&format!(
                     "\n## 已提取的信息点（{label} · {sections} 组 · {items} 条）\n{}\n",
@@ -15092,10 +15038,17 @@ fn sidebar_tool_result_detail(tool: &str, args: &serde_json::Value, payload: &se
         "overview_remove" => format!("已删除段落 {}", string_arg("id")),
         "insight_set" => {
             let result = payload.get("result").cloned().unwrap_or(serde_json::Value::Null);
-            let kind = result
-                .get("content_type")
+            let label = result
+                .get("label")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("other");
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("信息点");
+            let title = result
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim();
             let sections = result
                 .get("sections")
                 .and_then(serde_json::Value::as_u64)
@@ -15104,12 +15057,14 @@ fn sidebar_tool_result_detail(tool: &str, args: &serde_json::Value, payload: &se
                 .get("items")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0);
-            format!(
-                "{} · {} 个分组 · {} 条信息点",
-                sidebar_insight_label(kind),
-                sections,
-                items
-            )
+            if title.is_empty() {
+                format!("{label} · {sections} 个分组 · {items} 条信息点")
+            } else {
+                format!(
+                    "{label} · {} · {sections} 个分组 · {items} 条信息点",
+                    clip(title, 24)
+                )
+            }
         }
         "clip_add" => {
             let start = sidebar_parse_time(args.get("start_s")).unwrap_or(0.0).max(0.0);
@@ -15312,7 +15267,7 @@ fn sidebar_enrich_fallback_prompt(bundle: &serde_json::Value) -> String {
         "insights": bundle.get("insights").cloned().unwrap_or(serde_json::Value::Null),
     });
     format!(
-        "## 当前视频\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并补齐片段（通常 2–4 个时间段，确有更多独立高能点可继续添加，不设数量上限）。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / clip_* 工具写入 JSON。每个片段都写 start_s 和 end_s（都是视频总秒数，end_s > start_s；例如 6:32 写 392，不能写 632）。同时用 insight_set 完善 insights 结构化信息点（recipe 写食材/步骤；knowledge 写全部知识点；opinion 写全部观点及依据；必要时先用 subtitles 读整期字幕），用户之后会基于这些信息点继续衍生对话。达到完整度后不再调用工具，只回复“完成”。",
+        "## 当前视频\n标题：{title}\nUP：{up_name}\n时长：{} 秒\n\n## 当前初始 JSON（在此基础上增量修改）\n{}\n\n## 任务\n把上面的快速初稿完善成最终速览（2–4 段、约 220–380 字）并补齐片段（通常 2–4 个时间段，确有更多独立高能点可继续添加，不设数量上限）。需要补充细节时可调用字幕、弹幕、评论、弹幕高能段读取工具；每次修改立即用 overview_* / clip_* 工具写入 JSON。每个片段都写 start_s 和 end_s（都是视频总秒数，end_s > start_s；例如 6:32 写 392，不能写 632）。同时用 insight_set 完善 insights 结构化信息点：先看清整期内容适合怎么组织，label、分组和要点自拟，具体问题具体分析，不套固定模板；按内容本身的逻辑组织，不要流水账式复述，写出这期视频独有的干货、关键细节、反直觉之处和联系，覆盖整期、不重复不凑数，必要时先用 subtitles 读完整期字幕；只写材料支持的内容，用户之后会基于这些信息点继续衍生对话。达到完整度后不再调用工具，只回复“完成”。",
         duration_s,
         pretty_json(&state)
     )
@@ -24259,14 +24214,36 @@ mod tests {
         assert!(SIDEBAR_AGENT_SYSTEM.contains("clip_update"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("220–380"));
         assert!(SIDEBAR_QUICK_SYSTEM.contains("6:32 要写 392"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("\"content_type\""));
         assert!(SIDEBAR_QUICK_SYSTEM.contains("\"insights\""));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("recipe"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("knowledge"));
-        assert!(SIDEBAR_QUICK_SYSTEM.contains("opinion"));
+        assert!(SIDEBAR_QUICK_SYSTEM.contains("\"label\""));
+        assert!(SIDEBAR_QUICK_SYSTEM.contains("自拟"));
+        assert!(!SIDEBAR_QUICK_SYSTEM.contains("content_type"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("不设数量上限"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("insight_set"));
+        assert!(SIDEBAR_AGENT_SYSTEM.contains("自拟"));
+        assert!(SIDEBAR_AGENT_SYSTEM.contains("具体问题具体分析"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("衍生 AI 对话"));
+        for fixed in [
+            "content_type",
+            "recipe",
+            "knowledge",
+            "opinion",
+            "食材",
+            "菜谱",
+            "知识点",
+            "观点",
+            "步骤",
+            "技巧",
+        ] {
+            assert!(
+                !SIDEBAR_QUICK_SYSTEM.contains(fixed),
+                "quick prompt should not hardcode {fixed}"
+            );
+            assert!(
+                !SIDEBAR_AGENT_SYSTEM.contains(fixed),
+                "agent prompt should not hardcode {fixed}"
+            );
+        }
         assert!(SIDEBAR_AGENT_SYSTEM.contains("字幕 6:32 要写 392"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("不能写成 632"));
         assert!(SIDEBAR_AGENT_SYSTEM.contains("第一轮必须直接调用修改工具"));
@@ -24299,8 +24276,22 @@ mod tests {
         assert!(enrich_input.contains("0:30–1:00（5 条）"));
         assert!(enrich_input.contains("第一轮必须先直接调用修改工具"));
         assert!(enrich_input.contains("insight_set"));
-        assert!(enrich_input.contains("knowledge"));
-        assert!(enrich_input.contains("opinion"));
+        assert!(enrich_input.contains("自拟"));
+        for fixed in [
+            "content_type",
+            "recipe",
+            "knowledge",
+            "opinion",
+            "食材",
+            "菜谱",
+            "知识点",
+            "观点",
+        ] {
+            assert!(
+                !enrich_input.contains(fixed),
+                "enrich task should not hardcode {fixed}"
+            );
+        }
         let raw = serde_json::json!({
             "verdict": "值得看",
             "summary": "视频先讲成本变化，再讲政策推动。字幕信息有限，无法判断全部细节。结尾给出行业走向。",
@@ -24657,7 +24648,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_insights_extract_recipe_knowledge_and_opinion() {
+    fn sidebar_insights_support_freeform_structures() {
         let opened = OpenedVideo {
             bvid: "BV1SidebarInsights".to_string(),
             title: "结构化信息点测试".to_string(),
@@ -24666,95 +24657,71 @@ mod tests {
             tname: "知识".to_string(),
             ..OpenedVideo::default()
         };
-        let recipe_raw = serde_json::json!({
+        let flow_raw = serde_json::json!({
             "summary": "番茄炒蛋教程。",
-            "content_type": "recipe",
             "insights": {
+                "label": "经验流程",
                 "title": "番茄炒蛋",
                 "sections": [
-                    {"title": "食材", "items": [
-                        {"title": "番茄", "text": "2 个"},
-                        {"title": "鸡蛋", "text": "3 个"}
+                    {"title": "下锅顺序", "items": [
+                        {"title": "先蛋后番茄", "text": "热锅冷油中火炒蛋至刚凝固，盛出备用"},
+                        {"title": "番茄出汁", "text": "大火翻炒番茄出汁后再倒回鸡蛋"}
                     ]},
-                    {"title": "步骤", "items": [
-                        {"title": "炒蛋", "text": "热锅冷油，中火炒至凝固"},
-                        {"title": "炒番茄", "text": "大火翻炒出汁"}
-                    ]},
-                    {"title": "技巧", "items": [
-                        {"title": "顺序", "text": "先炒蛋再炒番茄"}
+                    {"title": "容易翻车的点", "items": [
+                        {"title": "出水", "text": "番茄提前去籽，全程大火快炒"}
                     ]}
                 ]
             },
-            "highlights": [{"start_s": 10, "end_s": 30, "title": "下锅", "reason": "关键步骤"}]
+            "highlights": [{"start_s": 10, "end_s": 30, "title": "下锅", "reason": "关键流程"}]
         })
         .to_string();
-        let recipe_bundle = sidebar_parse_bundle(&opened, &recipe_raw, &[], Vec::new(), "test-model");
-        let insights = &recipe_bundle["insights"];
-        assert_eq!(insights["content_type"], "recipe");
-        assert_eq!(insights["label"], "菜谱");
+        let flow_bundle = sidebar_parse_bundle(&opened, &flow_raw, &[], Vec::new(), "test-model");
+        let insights = &flow_bundle["insights"];
+        assert!(insights.get("content_type").is_none());
+        assert_eq!(insights["label"], "经验流程");
         assert_eq!(insights["title"], "番茄炒蛋");
-        let sections = insights["sections"].as_array().expect("recipe sections");
-        assert_eq!(sections.len(), 3);
-        assert_eq!(sections[0]["title"], "食材");
+        let sections = insights["sections"].as_array().expect("flow sections");
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0]["title"], "下锅顺序");
         assert_eq!(sections[0]["items"].as_array().map(Vec::len), Some(2));
-        assert_eq!(sections[0]["items"][0]["title"], "番茄");
-        assert_eq!(sections[0]["items"][0]["text"], "2 个");
-        assert_eq!(sections[1]["title"], "步骤");
-        assert_eq!(sections[1]["items"][1]["text"], "大火翻炒出汁");
-        let follow = sidebar_followup_input(&opened, &recipe_bundle, "再加一条技巧");
-        assert!(follow.contains("\"content_type\": \"recipe\""));
+        assert_eq!(sections[0]["items"][0]["title"], "先蛋后番茄");
+        assert_eq!(sections[0]["items"][0]["text"], "热锅冷油中火炒蛋至刚凝固，盛出备用");
+        assert_eq!(sections[1]["title"], "容易翻车的点");
+        assert_eq!(sections[1]["items"][0]["text"], "番茄提前去籽，全程大火快炒");
+        let follow = sidebar_followup_input(&opened, &flow_bundle, "再补一个容易翻车的点");
+        assert!(follow.contains("\"label\": \"经验流程\""));
         assert!(follow.contains("番茄炒蛋"));
         assert!(follow.contains("insight_set"));
+        assert!(!follow.contains("content_type"));
 
-        let knowledge_raw = serde_json::json!({
-            "summary": "三个知识点。",
-            "content_type": "knowledge",
+        let map_raw = serde_json::json!({
+            "summary": "远程办公讨论。",
             "insights": {
-                "title": "城市更新",
-                "sections": [{
-                    "title": "知识点",
-                    "items": [
-                        {"title": "产权", "text": "产权边界决定更新方式"},
-                        {"title": "资金", "text": "资金来源影响拆迁节奏"},
-                        {"title": "公众参与", "text": "居民意见需要提前介入"}
-                    ]
-                }]
+                "label": "论证地图",
+                "title": "远程办公的两面",
+                "sections": [
+                    {"title": "核心主张", "items": [
+                        {"title": "效率更高", "text": "减少通勤后专注时间更长"}
+                    ]},
+                    {"title": "支撑理由", "items": [
+                        {"title": "异步协作", "text": "文档优先减少即时打断"},
+                        {"title": "边界管理", "text": "远程需要明确下班边界"},
+                        {"title": "协作成本", "text": "跨时区沟通需要更多同步"}
+                    ]}
+                ]
             },
             "highlights": []
         })
         .to_string();
-        let knowledge_bundle = sidebar_parse_bundle(&opened, &knowledge_raw, &[], Vec::new(), "test-model");
-        let knowledge = &knowledge_bundle["insights"];
-        assert_eq!(knowledge["content_type"], "knowledge");
-        assert_eq!(knowledge["label"], "知识点");
-        let points = knowledge["sections"][0]["items"].as_array().expect("knowledge points");
-        assert_eq!(points.len(), 3, "all knowledge points must be kept");
-        assert_eq!(points[2]["title"], "公众参与");
-
-        let opinion_raw = serde_json::json!({
-            "summary": "一个观点视频。",
-            "insights": {
-                "content_type": "opinion",
-                "title": "远程办公",
-                "sections": [{
-                    "title": "观点",
-                    "items": [
-                        {"title": "效率更高", "text": "减少通勤后专注时间更长"},
-                        {"title": "协作变难", "text": "跨时区沟通成本上升"}
-                    ]
-                }]
-            },
-            "highlights": []
-        })
-        .to_string();
-        let mut bundle = sidebar_parse_bundle(&opened, &opinion_raw, &[], Vec::new(), "test-model");
-        assert_eq!(bundle["insights"]["content_type"], "opinion");
-        assert_eq!(bundle["insights"]["label"], "观点");
+        let mut bundle = sidebar_parse_bundle(&opened, &map_raw, &[], Vec::new(), "test-model");
+        assert!(bundle["insights"].get("content_type").is_none());
+        assert_eq!(bundle["insights"]["label"], "论证地图");
+        assert_eq!(bundle["insights"]["title"], "远程办公的两面");
         assert_eq!(
-            bundle["insights"]["sections"][0]["items"]
+            bundle["insights"]["sections"][1]["items"]
                 .as_array()
                 .map(Vec::len),
-            Some(2)
+            Some(3)
         );
 
         let tools = sidebar_agent_tool_definitions();
@@ -24769,16 +24736,27 @@ mod tests {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        assert!(required.contains(&"content_type"));
+        assert!(required.contains(&"label"));
         assert!(required.contains(&"sections"));
-        assert!(insight_tool["function"]["description"]
-            .as_str()
-            .unwrap_or("")
-            .contains("所有知识点"));
-        assert!(insight_tool["function"]["description"]
-            .as_str()
-            .unwrap_or("")
-            .contains("所有主要观点"));
+        assert!(!required.contains(&"content_type"));
+        let tool_json = serde_json::to_string(&insight_tool).expect("insight tool json");
+        assert!(tool_json.contains("自拟"));
+        for fixed in [
+            "content_type",
+            "recipe",
+            "knowledge",
+            "opinion",
+            "食材",
+            "步骤",
+            "技巧",
+            "知识点",
+            "观点",
+        ] {
+            assert!(
+                !tool_json.contains(fixed),
+                "insight_set schema should not hardcode {fixed}"
+            );
+        }
         assert!(FishEngine::sidebar_tool_is_mutation("insight_set"));
         assert_eq!(sidebar_tool_title("insight_set"), "写入信息点");
 
@@ -24786,10 +24764,10 @@ mod tests {
             &mut bundle,
             "insight_set",
             &serde_json::json!({
-                "content_type": "knowledge",
+                "label": "结构笔记",
                 "title": "远程办公的两面",
                 "sections": [{
-                    "title": "知识点",
+                    "title": "边界条件",
                     "items": [
                         {"title": "异步协作", "text": "文档优先减少即时打断"},
                         {"title": "边界管理", "text": "远程需要明确下班边界"}
@@ -24799,11 +24777,16 @@ mod tests {
         )
         .expect("insight_set");
         assert_eq!(updated["ok"], true);
-        assert_eq!(updated["result"]["content_type"], "knowledge");
+        assert_eq!(updated["result"]["label"], "结构笔记");
+        assert_eq!(updated["result"]["title"], "远程办公的两面");
         assert_eq!(updated["result"]["sections"], 1);
         assert_eq!(updated["result"]["items"], 2);
-        assert_eq!(updated["state"]["insights"]["label"], "知识点");
+        assert_eq!(updated["state"]["insights"]["label"], "结构笔记");
         assert_eq!(bundle["insights"]["sections"][0]["items"][1]["title"], "边界管理");
+        let detail = sidebar_tool_result_detail("insight_set", &serde_json::json!({}), &updated);
+        assert!(detail.contains("结构笔记"));
+        assert!(detail.contains("1 个分组"));
+        assert!(detail.contains("2 条信息点"));
         assert!(sidebar_apply_mutation(
             &mut bundle,
             "insight_set",
@@ -24813,9 +24796,21 @@ mod tests {
         assert!(sidebar_apply_mutation(
             &mut bundle,
             "insight_set",
-            &serde_json::json!({"content_type": "knowledge"})
+            &serde_json::json!({"label": "空结构"})
         )
         .is_err());
+        let fallback = sidebar_apply_mutation(
+            &mut bundle,
+            "insight_set",
+            &serde_json::json!({
+                "sections": [{
+                    "title": "补充",
+                    "items": [{"title": "一点", "text": "一条具体说明"}]
+                }]
+            }),
+        )
+        .expect("insight_set without label");
+        assert_eq!(fallback["state"]["insights"]["label"], "信息点");
 
         let mut legacy = serde_json::json!({
             "bvid": opened.bvid,
@@ -24829,12 +24824,43 @@ mod tests {
         sidebar_ensure_structured(&mut legacy);
         assert_eq!(legacy["insights"]["label"], "信息点");
         assert_eq!(legacy["insights"]["sections"], serde_json::json!([]));
+        let mut legacy_typed = serde_json::json!({
+            "bvid": opened.bvid,
+            "duration_s": 300,
+            "summary": "旧形状。",
+            "overview": [{"id": "s1", "text": "旧形状。"}],
+            "clips": [],
+            "insights": {
+                "content_type": "recipe",
+                "label": "经验流程",
+                "title": "旧形状",
+                "sections": [{"title": "旧分组", "items": [{"title": "旧点", "text": "旧说明"}]}]
+            },
+            "revision": 1,
+            "phase": "ready"
+        });
+        sidebar_ensure_structured(&mut legacy_typed);
+        assert!(legacy_typed["insights"].get("content_type").is_none());
+        assert_eq!(legacy_typed["insights"]["label"], "经验流程");
+        assert_eq!(legacy_typed["insights"]["sections"][0]["title"], "旧分组");
 
-        let enrich = sidebar_enrich_input(&opened, &recipe_bundle, "");
-        assert!(enrich.contains("\"content_type\": \"recipe\""));
+        let enrich = sidebar_enrich_input(&opened, &flow_bundle, "");
+        assert!(enrich.contains("\"label\": \"经验流程\""));
         assert!(enrich.contains("insight_set"));
-        let ask = sidebar_ask_input(&opened, Some(&recipe_bundle), &serde_json::json!({}), "video", 0.0, "菜谱是什么");
+        assert!(!enrich.contains("content_type"));
+        let fallback_prompt = sidebar_enrich_fallback_prompt(&flow_bundle);
+        assert!(fallback_prompt.contains("\"label\": \"经验流程\""));
+        assert!(!fallback_prompt.contains("content_type"));
+        let ask = sidebar_ask_input(
+            &opened,
+            Some(&flow_bundle),
+            &serde_json::json!({}),
+            "video",
+            0.0,
+            "具体怎么做",
+        );
         assert!(ask.contains("已提取的信息点"));
+        assert!(ask.contains("经验流程"));
         assert!(ask.contains("番茄炒蛋"));
     }
 
