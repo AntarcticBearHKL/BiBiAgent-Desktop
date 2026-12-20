@@ -51,6 +51,7 @@ type AiBundle = {
   insights?: AiInsights;
   clips?: AiClip[];
   clips_mode?: string;
+  agent_warning?: string;
   summary?: string;
   highlights?: AiClip[];
   tags?: string[];
@@ -637,6 +638,20 @@ export default function AiSidebar() {
           {notice ? <div className="ai-notice" role="status">{notice}</div> : null}
 
           <div className="ai-feed">
+            {bundle?.agent_warning ? (
+              <div className="ai-agent-warning" role="status">
+                <span>{bundle.agent_warning}</span>
+                <button
+                  type="button"
+                  className="ai-inline-action"
+                  disabled={analyzing}
+                  onClick={() => void runAnalyze(ctx.bvid, true)}
+                >
+                  {analyzing ? '正在重新分析…' : '重新分析'}
+                </button>
+              </div>
+            ) : null}
+
             {!ctx.bvid ? (
               <div className="ai-card ai-unsupported">
                 当前播放的不是 B 站视频，AI 陪看暂时用不了。打开一个带 BV 号的视频后再试。
