@@ -50,6 +50,7 @@ type AiBundle = {
   overview?: AiOverviewBlock[];
   insights?: AiInsights;
   clips?: AiClip[];
+  clips_mode?: string;
   summary?: string;
   highlights?: AiClip[];
   tags?: string[];
@@ -528,31 +529,44 @@ export default function AiSidebar() {
       .split(',')
       .map((value) => Number(value))
       .filter((ms) => Number.isFinite(ms) && ms >= 0);
+    const queue: { ms: number; requestKey: string }[] = [];
     for (const ms of times) {
       const requestKey = `${videoKey}:${ms}`;
       if (requestedFramesRef.current.has(requestKey)) continue;
       requestedFramesRef.current.add(requestKey);
+      queue.push({ ms, requestKey });
+    }
+    if (!queue.length) return;
+    const loadFrame = async ({ ms, requestKey }: { ms: number; requestKey: string }) => {
+      if (frameEpochRef.current !== epoch) return;
       const frameId = String(ms);
       setPreviewFrames((previous) => ({ ...previous, [frameId]: { loading: true } }));
-      void callRaw<PreviewFrameResult>('ai.sidebar.frame', {
-        bvid: ctx.bvid,
-        cid: ctx.cid,
-        start_s: ms / 1000,
-      })
-        .then((result) => {
-          if (frameEpochRef.current !== epoch) return;
-          if (!result?.data_url) throw new Error('没有预览图');
-          setPreviewFrames((previous) => ({
-            ...previous,
-            [frameId]: { dataUrl: result.data_url, cached: !!result.cached },
-          }));
-        })
-        .catch(() => {
-          if (frameEpochRef.current !== epoch) return;
-          requestedFramesRef.current.delete(requestKey);
-          setPreviewFrames((previous) => ({ ...previous, [frameId]: { error: true } }));
+      try {
+        const result = await callRaw<PreviewFrameResult>('ai.sidebar.frame', {
+          bvid: ctx.bvid,
+          cid: ctx.cid,
+          start_s: ms / 1000,
         });
-    }
+        if (frameEpochRef.current !== epoch) return;
+        if (!result?.data_url) throw new Error('没有预览图');
+        setPreviewFrames((previous) => ({
+          ...previous,
+          [frameId]: { dataUrl: result.data_url, cached: !!result.cached },
+        }));
+      } catch {
+        if (frameEpochRef.current !== epoch) return;
+        requestedFramesRef.current.delete(requestKey);
+        setPreviewFrames((previous) => ({ ...previous, [frameId]: { error: true } }));
+      }
+    };
+    // Full-video chapter guides can contain many segments; extract their
+    // preview frames three at a time instead of spawning a burst of decoders.
+    void (async () => {
+      for (let index = 0; index < queue.length; index += 3) {
+        if (frameEpochRef.current !== epoch) return;
+        await Promise.all(queue.slice(index, index + 3).map((item) => loadFrame(item)));
+      }
+    })();
   }, [bundle, bundle?.bvid, ctx?.playerId, ctx?.bvid, ctx?.cid, highlightsKey]);
 
   const duration = Number(status?.duration) || Number(ctx?.duration) || 0;
@@ -695,10 +709,23 @@ export default function AiSidebar() {
                 <div className="ai-sec-title">
                   <span className="ai-sec-name">片段导引</span>
                   <span className="ai-sec-meta">
-                    <span className="ai-sec-count">{clips.length} 个片段</span>
+                    <span className="ai-sec-count">{clips.length} 段</span>
                     <span className="ai-sec-now">{clock(positionS)}</span>
                   </span>
                 </div>
+                {bundle.clips_mode !== 'chapters' ? (
+                  <div className="ai-clips-legacy">
+                    <span>旧版片段只标了精彩点，还没覆盖整期。</span>
+                    <button
+                      type="button"
+                      className="ai-inline-action"
+                      disabled={analyzing}
+                      onClick={() => void runAnalyze(ctx.bvid, true)}
+                    >
+                      {analyzing ? '正在重新分段…' : '重新分段'}
+                    </button>
+                  </div>
+                ) : null}
                 <div className="ai-highlights" ref={listRef}>
                   <div className="ai-tl" aria-hidden="true">
                     <span className="ai-tl-track" style={{ height: timeline.height }} />
@@ -763,9 +790,9 @@ export default function AiSidebar() {
                           key={`${clip.title}\u0000${clip.reason}`}
                         >
                           <span className="ai-hl-text">{clip.title || '重点片段'}</span>
-                          {clip.reason ? <span className="ai-hl-reason">{clip.reason}</span> : null}
                         </span>
                         <span className="ai-hl-arrow">›</span>
+                        {clip.reason ? <span className="ai-hl-reason">{clip.reason}</span> : null}
                       </button>
                     );
                   })}
