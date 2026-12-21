@@ -1180,17 +1180,17 @@ impl Layout {
             right: info_id.right,
             bottom: copy_top + copy_side,
         };
-        // A four-cell action card, matching the mobile detail page: like,
-        // coin, favourite and share share one equal row.
+        // Four square action cells, like the mobile detail page: like, coin,
+        // favourite and share share one equal row of sharp-cornered squares.
         let action_top = info_stats.bottom + 14.0 * s;
-        let action_w = (sidebar_content.width() - 18.0 * s) / 4.0;
+        let action_side = (sidebar_content.width() - 18.0 * s) / 4.0;
         for (index, rect) in info_actions.iter_mut().enumerate() {
-            let left = sidebar_content.left + index as f32 * (action_w + 6.0 * s);
+            let left = sidebar_content.left + index as f32 * (action_side + 6.0 * s);
             *rect = Rect {
                 left,
                 top: action_top,
-                right: left + action_w,
-                bottom: action_top + 76.0 * s,
+                right: left + action_side,
+                bottom: action_top + action_side,
             };
         }
         let info_description = Rect {
@@ -4317,13 +4317,8 @@ impl Overlay {
                 .pointer
                 .map(|(x, y)| rect.contains(x, y))
                 .unwrap_or(false);
-            let rounded = D2D1_ROUNDED_RECT {
-                rect: to_d2d(rect),
-                radiusX: 12.0 * s,
-                radiusY: 12.0 * s,
-            };
-            self.d2d.FillRoundedRectangle(
-                &rounded,
+            self.d2d.FillRectangle(
+                &to_d2d(rect),
                 if hot {
                     &self.sidebar_hover
                 } else {
@@ -12748,6 +12743,12 @@ mod tests {
         assert!(layout.info_actions[0].top > layout.info_id.bottom);
         assert!((layout.info_actions[3].right - layout.sidebar_content.right).abs() < 0.01);
         assert!((layout.info_actions[0].width() - layout.info_actions[3].width()).abs() < 0.01);
+        for rect in layout.info_actions {
+            assert!(
+                (rect.width() - rect.height()).abs() < 0.01,
+                "each info action button is a square"
+            );
+        }
         assert!(layout.info_description.top > layout.info_actions[0].bottom);
         assert!(layout.fav_picker.left >= layout.sidebar_content.left);
         assert!(layout.fav_picker.right <= layout.sidebar_content.right + 0.01);
