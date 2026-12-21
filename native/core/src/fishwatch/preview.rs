@@ -9,13 +9,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use serde::Serialize;
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::media_cache::{MediaOrigin, RangeProxy};
 use super::proc;
 use crate::bilibili::{PlayInfo, Session, VideoTrack};
 
@@ -269,8 +270,8 @@ pub async fn sidebar_frame(
     }
 
     // Only one initial playurl request per process at a time; after the first
-    // finishes, Session's short-lived playurl cache feeds the other frames.
-    let (urls, headers, source) = {
+    // finishes, Session's five-minute playurl cache feeds the other frames.
+    let (urls, headers, source, track_id, referer) = {
         let gate = PLAYURL_GATE.get_or_init(|| AsyncMutex::new(()));
         let _guard = gate.lock().await;
         let info = session.playurl(bvid, cid).await?;
@@ -290,7 +291,7 @@ pub async fn sidebar_frame(
         } else {
             "video".to_string()
         };
-        (urls, headers, source)
+        (urls, headers, source, track.id, referer)
     };
 
     if let Some(dir) = final_path.parent() {
@@ -303,15 +304,58 @@ pub async fn sidebar_frame(
     let tmp = temp_path(&final_path, stamp);
     let mut last_error: Option<anyhow::Error> = None;
     let mut extracted = false;
-    for url in urls {
-        match extract_frame(ffmpeg, &url, &headers, start_s, &tmp) {
-            Ok(()) => {
-                extracted = true;
-                break;
+    // Shared range-block cache first: repeated previews and watch_clip calls
+    // reuse downloaded 512 KB blocks instead of asking the CDN again.
+    if let Ok(fetcher) = session.media_range_fetcher(&urls[0], &referer) {
+        let origin = MediaOrigin::new(bvid, cid, format!("q{track_id}"), &urls[0], &referer);
+        // `sidebar_frame` runs inside the engine's async runtime, while the
+        // proxy probes/caches with blocking HTTP reads; start it on a worker
+        // thread so no runtime is nested.
+        let started_proxy = tokio::task::spawn_blocking(move || RangeProxy::start(fetcher, origin)).await;
+        match started_proxy {
+            Ok(Ok(proxy)) => {
+                let started = Instant::now();
+                match extract_frame(ffmpeg, &proxy.url(), "", start_s, &tmp) {
+                    Ok(()) => {
+                        crate::debug_log(&format!(
+                            "ai sidebar frame via range bvid={bvid} cid={cid} start_s={start_s:.3} ms={}",
+                            started.elapsed().as_millis()
+                        ));
+                        extracted = true;
+                    }
+                    Err(error) => {
+                        crate::debug_log(&format!(
+                            "ai sidebar frame range failed bvid={bvid}: {error:#}"
+                        ));
+                        let _ = std::fs::remove_file(&tmp);
+                        last_error = Some(error);
+                    }
+                }
+                drop(proxy);
+            }
+            Ok(Err(error)) => {
+                crate::debug_log(&format!(
+                    "ai sidebar frame range cache unavailable bvid={bvid}: {error:#}"
+                ));
             }
             Err(error) => {
-                let _ = std::fs::remove_file(&tmp);
-                last_error = Some(error);
+                crate::debug_log(&format!(
+                    "ai sidebar frame range proxy task failed bvid={bvid}: {error:#}"
+                ));
+            }
+        }
+    }
+    if !extracted {
+        for url in urls {
+            match extract_frame(ffmpeg, &url, &headers, start_s, &tmp) {
+                Ok(()) => {
+                    extracted = true;
+                    break;
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    last_error = Some(error);
+                }
             }
         }
     }

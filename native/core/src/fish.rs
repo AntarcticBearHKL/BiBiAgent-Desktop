@@ -8548,26 +8548,31 @@ impl FishEngine {
             .get("interval_s")
             .and_then(|value| value.as_u64().or_else(|| value.as_f64().map(|f| f.max(1.0) as u64)))
             .unwrap_or(1);
-        if ![1, 5, 10, 20, 30, 60].contains(&interval_s) {
-            bail!("interval_s 只能是 1 / 5 / 10 / 20 / 30 / 60 秒");
-        }
-        // A sheet has 30 slots (6×5). Fill every slot by deriving the end from
-        // the interval instead of accepting an arbitrary shorter end_s.
-        const WATCH_CLIP_FRAMES: u64 = 30;
-        let requested_span = interval_s.saturating_mul(WATCH_CLIP_FRAMES);
-        let desired_end_s = start_s.saturating_add(requested_span);
-        let end_s = desired_end_s.min(duration_s);
-        let trim_note = if end_s < desired_end_s {
-            format!(
-                "视频只到 {}，尾部不足 30 帧，已截到片尾",
-                mmss(duration_s)
-            )
+        let window_s = args.get("window_s").and_then(|value| {
+            if value.is_null() {
+                None
+            } else {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_f64().map(|f| f.max(0.0) as u64))
+            }
+        });
+        let max_sheets = args.get("max_sheets").and_then(|value| {
+            if value.is_null() {
+                None
+            } else {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_f64().map(|f| f.max(0.0) as u64))
+                    .map(|value| value.min(u32::MAX as u64) as u32)
+            }
+        });
+        let plan = lab::plan_clip(duration_s, start_s, interval_s, window_s, max_sheets)?;
+        let trim_note = if plan.clamped {
+            format!("视频只到 {}，尾部已截到片尾", mmss(duration_s))
         } else {
             String::new()
         };
-        if end_s <= start_s {
-            bail!("这段视频没有可看的画面");
-        }
 
         let clip_cues = cues;
         let clip_dir = state
@@ -8575,55 +8580,134 @@ impl FishEngine {
             .join(format!("clip-{:02}", state.clip_count + 1));
         let watch = config.watch_config(true);
         let mut clip: Option<agent_tools::ClipData> = None;
+        let started = Instant::now();
         self.progress_note(format!(
             "截取 {}–{} · 读取远端切片…",
-            mmss(start_s),
-            mmss(end_s)
+            mmss(plan.start_s),
+            mmss(plan.end_s)
         ));
         match runtime().block_on(lab::remote_source(session, &bvid, cid)) {
-            Ok(source) => match lab::build_range_sheets_url(
-                &watch,
-                &source,
-                &clip_dir,
-                start_s,
-                end_s,
-                interval_s,
-                &self.cancel_current,
-            ) {
-                Ok(sheets) => {
-                    self.progress_note(if state.chat {
-                        "生成这一段画面…"
-                    } else {
-                        "读取这一段字幕与弹幕…"
-                    });
-                    match runtime().block_on(agent_tools::clip_from_sheets(
-                        session,
+            Ok(source) => {
+                // 1) Shared HTTP Range block cache through a loopback proxy.
+                // Parallel sheets and repeated calls hit cached 512 KB blocks.
+                let mut proxy: Option<crate::fishwatch::media_cache::RangeProxy> = None;
+                if let Ok(fetcher) = session.media_range_fetcher(&source.url, &source.referer) {
+                    let origin = crate::fishwatch::media_cache::MediaOrigin::new(
+                        &bvid,
                         cid,
-                        start_s,
-                        end_s,
-                        &clip_cues,
-                        !state.chat,
-                        sheets,
-                    )) {
-                        Ok(data) => clip = Some(data),
+                        format!("q{}", source.track_id),
+                        &source.url,
+                        &source.referer,
+                    );
+                    match crate::fishwatch::media_cache::RangeProxy::start(fetcher, origin) {
+                        Ok(started_proxy) => proxy = Some(started_proxy),
                         Err(err) => crate::debug_log(&format!(
-                            "fish agent remote clip post bvid={bvid} failed: {err:#}"
+                            "watch_clip range cache unavailable bvid={bvid}: {err:#}"
                         )),
                     }
                 }
-                Err(err) => crate::debug_log(&format!(
-                    "fish agent remote clip bvid={bvid} start={start_s} failed: {err:#}"
-                )),
-            },
+                if let Some(proxy) = proxy.as_ref() {
+                    let started_sheets = Instant::now();
+                    match lab::build_clip_sheets_url(
+                        &watch,
+                        &proxy.url(),
+                        None,
+                        &clip_dir,
+                        &plan,
+                        &self.cancel_current,
+                    ) {
+                        Ok(sheets) => {
+                            crate::debug_log(&format!(
+                                "watch_clip via range bvid={bvid} sheets={} frames={} ms={}",
+                                sheets.len(),
+                                plan.frame_count,
+                                started_sheets.elapsed().as_millis()
+                            ));
+                            self.progress_note(if state.chat {
+                                "生成这一段画面…"
+                            } else {
+                                "读取这一段字幕与弹幕…"
+                            });
+                            match runtime().block_on(agent_tools::clip_from_sheets(
+                                session,
+                                cid,
+                                plan.start_s,
+                                plan.end_s,
+                                &clip_cues,
+                                !state.chat,
+                                sheets,
+                            )) {
+                                Ok(data) => clip = Some(data),
+                                Err(err) => crate::debug_log(&format!(
+                                    "watch_clip range post bvid={bvid} failed: {err:#}"
+                                )),
+                            }
+                        }
+                        Err(err) => crate::debug_log(&format!(
+                            "watch_clip range failed bvid={bvid}: {err:#}"
+                        )),
+                    }
+                }
+                drop(proxy);
+                // 2) Legacy direct remote URL fallback.
+                if clip.is_none() {
+                    let _ = std::fs::remove_dir_all(&clip_dir);
+                    self.progress_note(format!(
+                        "截取 {}–{} · 读取远端切片…",
+                        mmss(plan.start_s),
+                        mmss(plan.end_s)
+                    ));
+                    let started_sheets = Instant::now();
+                    match lab::build_clip_sheets_url(
+                        &watch,
+                        &source.url,
+                        Some(source.headers.as_str()),
+                        &clip_dir,
+                        &plan,
+                        &self.cancel_current,
+                    ) {
+                        Ok(sheets) => {
+                            crate::debug_log(&format!(
+                                "watch_clip via remote bvid={bvid} sheets={} frames={} ms={}",
+                                sheets.len(),
+                                plan.frame_count,
+                                started_sheets.elapsed().as_millis()
+                            ));
+                            self.progress_note(if state.chat {
+                                "生成这一段画面…"
+                            } else {
+                                "读取这一段字幕与弹幕…"
+                            });
+                            match runtime().block_on(agent_tools::clip_from_sheets(
+                                session,
+                                cid,
+                                plan.start_s,
+                                plan.end_s,
+                                &clip_cues,
+                                !state.chat,
+                                sheets,
+                            )) {
+                                Ok(data) => clip = Some(data),
+                                Err(err) => crate::debug_log(&format!(
+                                    "watch_clip remote post bvid={bvid} failed: {err:#}"
+                                )),
+                            }
+                        }
+                        Err(err) => crate::debug_log(&format!(
+                            "watch_clip remote failed bvid={bvid}: {err:#}"
+                        )),
+                    }
+                }
+            }
             Err(err) => crate::debug_log(&format!(
-                "fish agent remote source bvid={bvid} failed: {err:#}"
+                "watch_clip remote source bvid={bvid} failed: {err:#}"
             )),
         }
         if clip.is_none() {
-            // Fallback for a CDN/ffmpeg combination that refuses ranged reads:
-            // download the whole 720P movie once, then cut locally. The cache
-            // is keyed by target BVID so an independent clip never reuses a
-            // different video's movie.
+            // 3) Last resort: download the whole 720P movie once, then cut
+            // locally. The cache is keyed by target BVID so an independent clip
+            // never reuses a different video's movie.
+            let _ = std::fs::remove_dir_all(&clip_dir);
             self.progress_note("远端切片失败，下载整片后重试…".to_string());
             if state.movie.is_none() || state.movie_bvid != bvid {
                 state.movie = None;
@@ -8647,9 +8731,7 @@ impl FishEngine {
                 state.movie.as_ref().expect("movie cached"),
                 cid,
                 &clip_dir,
-                start_s,
-                end_s,
-                interval_s,
+                &plan,
                 &clip_cues,
                 !state.chat,
                 &self.cancel_current,
@@ -8657,24 +8739,54 @@ impl FishEngine {
         }
         let clip = clip.expect("clip produced");
         state.clip_count += 1;
+        let sheet_total = clip.sheets.len();
         let mut images = Vec::new();
         for (index, sheet) in clip.sheets.iter().enumerate() {
             let bytes = std::fs::metadata(&sheet.path)
                 .map(|meta| meta.len())
                 .unwrap_or(0);
-            images.push(self.register_agent_image(
-                sheet.path.clone(),
-                &format!(
+            let label = if sheet_total > 1 {
+                format!(
+                    "{}–{} · 第 {}/{} 张",
+                    mmss(sheet.from_s),
+                    mmss(sheet.to_s),
+                    index + 1,
+                    sheet_total
+                )
+            } else {
+                format!(
                     "{}–{} · 第 {} 张",
                     mmss(sheet.from_s),
                     mmss(sheet.to_s),
                     index + 1
-                ),
+                )
+            };
+            images.push(self.register_agent_image(
+                sheet.path.clone(),
+                &label,
                 sheet.width,
                 sheet.height,
                 bytes,
             ));
         }
+        let sheet_infos: Vec<serde_json::Value> = plan
+            .sheets
+            .iter()
+            .enumerate()
+            .map(|(index, sheet)| {
+                let frames = clip
+                    .sheets
+                    .get(index)
+                    .map(|built| built.times.len())
+                    .unwrap_or(sheet.times.len());
+                serde_json::json!({
+                    "index": index + 1,
+                    "start_s": sheet.start_s,
+                    "end_s": sheet.end_s,
+                    "frame_count": frames,
+                })
+            })
+            .collect();
         let subtitle_json: Vec<serde_json::Value> = clip
             .subtitles
             .iter()
@@ -8695,26 +8807,48 @@ impl FishEngine {
                 })
             })
             .collect();
-        let image_note = if images.is_empty() { "没有画面" } else { "拼接画面随后附上" };
-        let note = if trim_note.is_empty() {
-            image_note.to_string()
+        let mut note = if images.is_empty() {
+            "没有画面".to_string()
         } else {
-            format!("{trim_note}；{image_note}")
+            format!(
+                "画面拼图随后附上（{} 张，按时间顺序；每张 6×5 格，单格左上角是时间戳）",
+                images.len()
+            )
         };
+        if plan.truncated {
+            let next = plan.next_start_s.unwrap_or(plan.end_s);
+            note.push_str(&format!(
+                "；本次达到 max_sheets={} 张上限，还有画面未返回，下次用 start_s={}（{}）继续",
+                plan.max_sheets,
+                next,
+                mmss(next)
+            ));
+        }
+        if !trim_note.is_empty() {
+            note.push('；');
+            note.push_str(&trim_note);
+        }
         let mut output = serde_json::json!({
             "bvid": bvid,
             "start_s": clip.start_s,
             "end_s": clip.end_s,
-            "requested_span_s": requested_span,
-            "clamped": !trim_note.is_empty(),
+            "requested_span_s": plan.requested_span_s,
+            "requested_end_s": plan.requested_end_s,
+            "clamped": plan.clamped,
+            "truncated": plan.truncated,
             "focus": args.get("focus").and_then(|value| value.as_str()).unwrap_or(""),
             "frame_count": clip.frame_count,
             "image_count": images.len(),
-            "interval_s": interval_s,
-            "frames_per_sheet": 30,
+            "interval_s": plan.interval_s,
+            "frames_per_sheet": lab::CLIP_SHEET_FRAMES,
             "sheet_count": images.len(),
+            "max_sheets": plan.max_sheets,
+            "sheets": sheet_infos,
             "note": note,
         });
+        if let Some(next) = plan.next_start_s {
+            output["next_start_s"] = serde_json::json!(next);
+        }
         if !state.chat {
             output["subtitle_source"] = serde_json::json!(if clip.subtitles.is_empty() {
                 "none"
@@ -8755,7 +8889,7 @@ impl FishEngine {
                 "{}–{} · 每 {}s · {} 帧 / {} 张",
                 mmss(clip.start_s),
                 mmss(clip.end_s),
-                interval_s,
+                plan.interval_s,
                 clip.frame_count,
                 images.len()
             )
@@ -8764,17 +8898,37 @@ impl FishEngine {
                 "{}–{} · 每 {}s · 字幕 {} 句 · 弹幕 {} 条（{} 帧 / {} 张）",
                 mmss(clip.start_s),
                 mmss(clip.end_s),
-                interval_s,
+                plan.interval_s,
                 clip.subtitles.len(),
                 clip.danmaku_total,
                 clip.frame_count,
                 images.len()
             )
         };
+        if plan.truncated {
+            let next = plan.next_start_s.unwrap_or(plan.end_s);
+            summary.push_str(&format!(
+                " · 已达 {} 张上限，下次从 {} 继续",
+                plan.max_sheets,
+                mmss(next)
+            ));
+        }
         if !trim_note.is_empty() {
             summary.push_str(" · ");
             summary.push_str(&trim_note);
         }
+        crate::debug_log(&format!(
+            "watch_clip done bvid={bvid} sheets={} frames={} interval={} span={}-{} next={:?} clamped={} truncated={} ms={}",
+            clip.sheets.len(),
+            clip.frame_count,
+            plan.interval_s,
+            clip.start_s,
+            clip.end_s,
+            plan.next_start_s,
+            plan.clamped,
+            plan.truncated,
+            started.elapsed().as_millis()
+        ));
         Ok(AgentToolOutcome {
             content: pretty_json(&output),
             output: pretty_json(&output),
@@ -10325,8 +10479,8 @@ impl FishEngine {
             .get("interval_s")
             .and_then(|value| value.as_u64())
             .unwrap_or(5);
-        if ![1, 5, 10, 20, 30, 60].contains(&interval_s) {
-            bail!("interval_s 只能是 1 / 5 / 10 / 20 / 30 / 60 秒");
+        if interval_s < 1 || interval_s > lab::CLIP_MAX_INTERVAL_S {
+            bail!("interval_s 要在 1–{} 秒之间", lab::CLIP_MAX_INTERVAL_S);
         }
         let focus = args
             .get("focus")
@@ -15065,6 +15219,27 @@ fn sidebar_watch_clip_key(call: &AgentToolCall, current_bvid: &str) -> (String, 
     (bvid, start_s)
 }
 
+/// Sidebar prewarm keeps the desktop 1-sheet-per-call picture budget: even if
+/// the model asks for `window_s` / `max_sheets`, a sidebar `watch_clip` call
+/// executes with `max_sheets = 1` (30 frames), matching the mobile sidebar.
+fn sidebar_bounded_watch_clip_call(call: &AgentToolCall) -> AgentToolCall {
+    if call.name != "watch_clip" {
+        return call.clone();
+    }
+    let mut args = serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let Some(object) = args.as_object_mut() else {
+        return call.clone();
+    };
+    object.insert("max_sheets".to_string(), serde_json::Value::from(1));
+    let arguments = serde_json::to_string(&args).unwrap_or_else(|_| call.arguments.clone());
+    AgentToolCall {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        arguments,
+    }
+}
+
 fn sidebar_check_watch_clip(
     seen: &mut Vec<(String, u64)>,
     call: &AgentToolCall,
@@ -17598,11 +17773,14 @@ impl FishEngine {
                     let outcome = if let Some(outcome) = skipped_outcome {
                         Ok(outcome)
                     } else {
+                        let bounded_call = (call.name == "watch_clip")
+                            .then(|| sidebar_bounded_watch_clip_call(call));
+                        let exec_call = bounded_call.as_ref().unwrap_or(call);
                         self.sidebar_execute_general_tool(
                             session,
                             config,
                             agent_state,
-                            call,
+                            exec_call,
                             &format!("{prefix}-call"),
                         )
                         .await
@@ -20510,7 +20688,7 @@ fn ranking_prompt(
 }
 
 const ACTIVE_AGENT_SYSTEM_PROMPT: &str = "你是哔哔姬的主动看片 Agent，只分析用户给的一个 BV。\
-你有工具，自己决定先看什么、看多少：open_video 读视频信息和字幕概览，subtitles/danmaku 按时间窗读字幕和弹幕，comments 读评论，video_peaks 找弹幕高能段，search_in_video 在字幕/弹幕/评论里搜关键词，watch_clip 是独立工具：直接传任意 bvid 抽帧看纯画面段落，不需要也不依赖当前打开/播放的视频。\
+你有工具，自己决定先看什么、看多少：open_video 读视频信息和字幕概览，subtitles/danmaku 按时间窗读字幕和弹幕，comments 读评论，video_peaks 找弹幕高能段，search_in_video 在字幕/弹幕/评论里搜关键词，watch_clip 是独立工具：直接传任意 bvid + start_s + interval_s（1–600 秒）抽帧看纯画面段落，可用 window_s 指定看多长、max_sheets 指定最多几张 6×5 拼图（1–6 张，每张 30 帧）；truncated=true 时从 next_start_s 继续。不需要也不依赖当前打开/播放的视频。\
 先用 open_video 打开视频，再根据材料决定下一步；不要假设一定有字幕或弹幕。\
 材料足够时，按讲解逻辑单元分段，每段给时间范围、核心内容、0-10 分和理由；时间段可以不连续，跳过寒暄、广告、重复和空镜。尽量覆盖整支视频。\
 不要给整支视频一个总分；用知识性、乐趣、信息密度、实用性、可信度五个维度分别打 0-10 分，再把 dimensions 和 verdict 一起提交。\
@@ -24836,6 +25014,32 @@ mod tests {
             sidebar_check_watch_clip(&mut seen, &clip_call(900), current),
             SidebarWatchClipGuard::Limit
         ));
+
+        let bounded = sidebar_bounded_watch_clip_call(&AgentToolCall {
+            id: "w1".to_string(),
+            name: "watch_clip".to_string(),
+            arguments: serde_json::json!({
+                "bvid": current,
+                "start_s": 120,
+                "interval_s": 10,
+                "window_s": 600,
+                "max_sheets": 6
+            })
+            .to_string(),
+        });
+        assert_eq!(bounded.id, "w1");
+        let bounded_args: serde_json::Value =
+            serde_json::from_str(&bounded.arguments).expect("bounded args");
+        assert_eq!(bounded_args["max_sheets"], 1);
+        assert_eq!(bounded_args["start_s"], 120);
+        assert_eq!(bounded_args["interval_s"], 10);
+        assert_eq!(bounded_args["window_s"], 600);
+        let untouched = sidebar_bounded_watch_clip_call(&AgentToolCall {
+            id: "w2".to_string(),
+            name: "subtitles".to_string(),
+            arguments: "{\"start_s\":0}".to_string(),
+        });
+        assert_eq!(untouched.arguments, "{\"start_s\":0}");
 
         let payload = serde_json::json!({"ok": true, "revision": 3, "state": {"clips": [1]}});
         let compact = sidebar_compact_mutation_payload(&payload, false);

@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::frames::lab::{self, BuiltSheet, MovieSource};
+use super::frames::lab::{self, BuiltSheet, ClipPlan, MovieSource};
 use super::transcript::{ConclusionGate, Segment};
 use super::WatchConfig;
 use crate::bilibili::{Comment, Season, Session, VideoPart};
@@ -67,7 +67,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "watch_clip",
             label: "分段切片",
-            description: "独立查看任意视频：bvid + 间隔抽帧，固定填满 30 帧（6×5）；结束时间自动推导，只有片尾不足才截断。",
+            description: "独立查看任意视频画面：bvid + start_s + interval_s 抽帧，默认 1 张 6×5 拼图（30 帧）；可用 window_s 看指定时长、max_sheets 一次最多 6 张（180 帧），片尾或超限自动截断并给出 next_start_s。",
             timeout_s: 600,
         },
         AgentToolSpec {
@@ -389,7 +389,7 @@ pub fn tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "watch_clip",
-                "description": "独立查看任意视频的一段：传 bvid + start_s + interval_s。工具自动取满 30 帧（6×5 联系表），结束时间 = start_s + interval_s × 30；只有视频剩余长度不足时才截到片尾。不需要先 open_video，也不依赖当前打开或正在播放的视频。不要再传 end_s，也不要请求少于 30 帧的片段。",
+                "description": "看任意视频某段画面：从 start_s 起每 interval_s 秒抽一帧，每 30 帧拼成一张 6×5 大图（1896×890，单格 316×178，按 DeepSeek 像素预算优化），一次最多 6 张（180 帧）。默认只返回 1 张（30 帧）；给 window_s 表示想看多少秒（自动按需返回 1–6 张），给 max_sheets 表示最多要几张。超过 max_sheets 或到片尾会截断，并在结果里返回 truncated / next_start_s 供继续查看。独立工具，不依赖 open_video 或正在播放的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -400,12 +400,24 @@ pub fn tool_definitions() -> serde_json::Value {
                         "start_s": {
                             "type": "integer",
                             "minimum": 0,
-                            "description": "切片开始时间，秒。"
+                            "description": "开始时间，秒。"
                         },
                         "interval_s": {
                             "type": "integer",
-                            "enum": [1, 5, 10, 20, 30, 60],
-                            "description": "抽帧间隔，默认 1 秒。工具固定填满 30 帧，所以 1 秒约 30 秒、5 秒约 150 秒、10 秒约 300 秒；视频结尾不足 30 帧时自动截到片尾。"
+                            "minimum": 1,
+                            "maximum": 600,
+                            "description": "抽帧间隔，1–600 的任意整数秒；默认 1。常用 1/5/10/20/30/60，也可按「覆盖时长 ÷（张数 × 30）」自选最合适的间隔。"
+                        },
+                        "window_s": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "想看多长一段（从 start_s 起的秒数）。给定时工具会按 interval_s 自动算出需要几张 6×5 拼图并一次返回（最多 6 张，除非 max_sheets 更低）。省略时只覆盖 30 × max_sheets（默认 1 张 = 30 帧）。"
+                        },
+                        "max_sheets": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 6,
+                            "description": "本次最多返回几张拼图，每张 30 帧（6×5，1896×890）。省略时：没有 window_s 默认 1 张（30 帧）；给了 window_s 默认最多 6 张并按区间自动取够。超过上限会截断并返回 truncated=true、next_start_s。"
                         },
                         "focus": {
                             "type": "string",
@@ -482,7 +494,7 @@ pub fn chat_tool_definitions() -> serde_json::Value {
             let description = match name.as_str() {
                 "list_videos" => "读取一批首页推荐视频。用户也可以直接给 BV 号，不一定要用这个。",
                 "open_video" => "打开一个视频，读取完整信息：简介、UP、分区、时长、分P、合集、字幕概览和播放/弹幕/点赞/投币/收藏/评论/分享数据。评论请用 comments 工具。",
-                "watch_clip" => "看任意视频的某一段：传 bvid + start_s + interval_s，固定填满 30 帧（6×5），结束时间自动推导；只有片尾不足 30 帧时才截断。独立工具，不依赖 open_video 或正在播放的视频。",
+                "watch_clip" => "看任意视频某段画面：传 bvid + start_s + interval_s，默认 1 张 6×5 拼图（30 帧）；可用 window_s 看指定时长、max_sheets 一次最多 6 张（180 帧），片尾或超限自动截断并给出 next_start_s。独立工具，不依赖 open_video 或正在播放的视频。",
                 _ => continue,
             };
             function.insert(
@@ -1346,7 +1358,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是哔哔姬（BiBiAgent）的 Bilibili
 - 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
 - 只有用户明确要求点赞、投币、收藏、改收藏夹、关注或发私信时，才执行对应操作，不要替用户做决定。\n\
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
-- 与视频播放完全无关：不要读取、控制、打点或假设任何正在播放/打开的播放器窗口。watch_clip 是独立工具，直接传目标 bvid + start_s + interval_s，可以看任意视频。\n\
+- 与视频播放完全无关：不要读取、控制、打点或假设任何正在播放/打开的播放器窗口。watch_clip 是独立工具，直接传目标 bvid + start_s + interval_s 可以看任意视频；要看更长区间，用 window_s 指定从 start_s 起看多少秒、max_sheets 指定最多要几张 6×5 拼图（1–6 张，每张 30 帧），一次调用就能拿到多张拼图。interval_s 可填 1–600 的任意整数秒（常用 1/5/10/20/30/60，也可按「覆盖时长 ÷（张数 × 30）」自选）。结果里 truncated=true 时表示还有画面未返回，从 next_start_s 接着看。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 用户问「我最近喜欢看什么 / 分析我的口味」时，用 analyze_taste 分析首页视频流加载与点击记录；结果只是基于少量点击的初步假设，必须说明样本范围和不确定性，不要对用户下绝对偏好结论，禁止说「你绝对 / 从不 / 只喜欢 / 讨厌…」。\n\
 - 用户问「我最近看了哪些视频 / 各看了多久 / 观看统计」时，用 watch_stats 查询最近点开过的首页视频及观看时长、进度。\n\
@@ -1370,7 +1382,7 @@ pub const SYSTEM_PROMPT: &str = "你是哔哔姬「养鱼」栏目里的看片 a
 工作流程：\n\
 1. 先获取推荐视频，从首页推荐里按标题、UP 主、时长和播放量挑一个最有意思的。不要随机挑，说明你为什么选它。\n\
 2. 打开视频，读取视频信息、完整简介和评论。看标题与内容是否一致、评论区在争什么；如果一眼就是标题党、广告或完全不感兴趣，可以直接给低分结束。\n\
-3. 决定继续看时，分段看。默认先用 1 秒间隔；只有确认是纯口播、动作慢或只需要看节奏时，才放宽到 5/10/20/30/60 秒。watch_clip 是独立工具：每次传目标 bvid + start_s + interval_s，不需要先打开视频，也不依赖当前播放器；工具会固定取满 30 帧（6×5 联系表），结束时间自动推导；只有视频剩余长度不足 30 帧时才截到片尾，不要传 end_s，也不要主动要求半张图。先看开头，再根据兴趣看中段/高潮/结尾，最多看 4 段。\n\
+3. 决定继续看时，分段看。默认先用 1 秒间隔；只有确认是纯口播、动作慢或只需要看节奏时，才放宽间隔（1–600 的任意整数秒，常用 5/10/20/30/60）。watch_clip 是独立工具：每次传目标 bvid + start_s + interval_s，不需要先打开视频，也不依赖当前播放器；默认返回 1 张 6×5 拼图（30 帧，结束时间自动推导）；也可传 window_s 指定想看多少秒、max_sheets 最多要几张（1–6 张，每张 30 帧），一次拿多张拼图；结果 truncated=true 时从 next_start_s 继续。先看开头，再根据兴趣看中段/高潮/结尾，最多看 4 段。\n\
 4. 任何时候觉得够了，给出评分卡。把分数、看/不看、一句话结论、依据、标签和一句原话写清楚。\n\n\
 规则：\n\
 - 只依据实际获取到的材料判断，不编造剧情、数据或评论。\n\
@@ -1680,30 +1692,30 @@ pub struct ClipData {
     pub bytes: u64,
 }
 
-/// Cut one range from the cached movie and filter the cached cues/danmaku.
+/// Cut one planned range from the cached movie and filter the cached cues/danmaku.
+#[allow(clippy::too_many_arguments)]
 pub async fn build_clip(
     config: &WatchConfig,
     session: &Session,
     movie: &MovieSource,
     cid: u64,
     work: &Path,
-    start_s: u64,
-    end_s: u64,
-    interval_s: u64,
+    plan: &ClipPlan,
     cues: &[Segment],
     include_danmaku: bool,
     cancel: &AtomicBool,
 ) -> Result<ClipData> {
-    let sheets = lab::build_range_sheets(
-        config,
-        movie,
-        work,
-        start_s,
-        end_s,
-        interval_s,
-        cancel,
-    )?;
-    clip_from_sheets(session, cid, start_s, end_s, cues, include_danmaku, sheets).await
+    let sheets = lab::build_clip_sheets_local(config, movie, work, plan, cancel)?;
+    clip_from_sheets(
+        session,
+        cid,
+        plan.start_s,
+        plan.end_s,
+        cues,
+        include_danmaku,
+        sheets,
+    )
+    .await
 }
 
 /// Shared post-processing once the contact sheets exist, whether they came from
@@ -1933,6 +1945,26 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(required.iter().any(|value| value.as_str() == Some("bvid")));
+        let clip_props = &clip["function"]["parameters"]["properties"];
+        for field in ["start_s", "interval_s", "window_s", "max_sheets", "focus"] {
+            assert!(
+                clip_props.get(field).is_some(),
+                "watch_clip schema lost {field}"
+            );
+        }
+        assert_eq!(clip_props["interval_s"]["minimum"], 1);
+        assert_eq!(clip_props["interval_s"]["maximum"], 600);
+        assert!(clip_props["interval_s"].get("enum").is_none());
+        assert_eq!(clip_props["max_sheets"]["minimum"], 1);
+        assert_eq!(clip_props["max_sheets"]["maximum"], 6);
+        let clip_description = clip["function"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(clip_description.contains("window_s"));
+        assert!(clip_description.contains("max_sheets"));
+        assert!(clip_description.contains("next_start_s"));
+        assert!(CHAT_SYSTEM_PROMPT.contains("next_start_s"));
+        assert!(SYSTEM_PROMPT.contains("window_s"));
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
         assert_eq!(chat.len(), 44);
         assert!(!chat.iter().any(|item| item == "recommend_videos"));

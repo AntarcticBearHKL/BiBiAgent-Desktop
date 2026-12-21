@@ -295,149 +295,289 @@ pub async fn download_movie(
     })
 }
 
-/// The requested interval in seconds. The agent may ask for 1, 5, 10, 20, 30
-/// or 60; other values are clamped into that range.
-pub fn clip_interval(requested_s: u64) -> u64 {
-    requested_s.clamp(1, 60)
+/// One 6x5 contact sheet planned for an agent `watch_clip` call. `start_s`
+/// and `end_s` are the sheet's time bounds (end is the next sheet's first
+/// frame or the returned range end); `times` holds one timestamp per cell.
+#[derive(Clone, Debug)]
+pub struct ClipSheetPlan {
+    pub index: usize,
+    pub start_s: u64,
+    pub end_s: u64,
+    pub times: Vec<u64>,
 }
 
-/// Number of frames for a clip. A 60s clip at 1s yields 60 sample points
-/// (0..59), not 61, so a 6×5 sheet packs it exactly.
-pub fn clip_frame_count(duration_s: u64, interval_s: u64) -> usize {
-    duration_s
-        .max(1)
-        .div_ceil(interval_s.max(1))
-        .max(1) as usize
+/// Agent-chosen clip range. Defaults keep the legacy one-sheet/30-frame call;
+/// `window_s` auto-sizes up to `max_sheets` (max 6) and reports where to
+/// continue when the budget truncates the requested window.
+#[derive(Clone, Debug)]
+pub struct ClipPlan {
+    pub start_s: u64,
+    pub end_s: u64,
+    pub interval_s: u64,
+    pub requested_span_s: u64,
+    pub requested_end_s: u64,
+    pub max_sheets: u32,
+    pub truncated: bool,
+    pub next_start_s: Option<u64>,
+    pub clamped: bool,
+    pub frame_count: usize,
+    pub sheets: Vec<ClipSheetPlan>,
 }
 
-/// Cut `[start_s, end_s)` from an already downloaded movie and compose it into
-/// contact sheets. The caller registers the sheet paths with the engine so the
-/// transcript can show exactly what the model saw.
-pub fn build_range_sheets(
+pub const CLIP_SHEET_COLUMNS: u32 = 6;
+pub const CLIP_SHEET_ROWS: u32 = 5;
+pub const CLIP_SHEET_FRAMES: usize = (CLIP_SHEET_COLUMNS * CLIP_SHEET_ROWS) as usize;
+pub const CLIP_CELL_W: u32 = 316;
+pub const CLIP_CELL_H: u32 = 178;
+pub const CLIP_SHEET_WIDTH: u32 = CLIP_SHEET_COLUMNS * CLIP_CELL_W;
+pub const CLIP_SHEET_HEIGHT: u32 = CLIP_SHEET_ROWS * CLIP_CELL_H;
+pub const CLIP_MAX_INTERVAL_S: u64 = 600;
+pub const CLIP_MAX_SHEETS: u32 = 6;
+
+/// Plan an agent `watch_clip` call:
+/// - `interval_s` is any integer 1..=600 seconds, default 1.
+/// - `window_s` asks for a span starting at `start_s`; sheets are sized to
+///   cover it up to `max_sheets` (default 6 when `window_s` is given).
+/// - without `window_s`, `max_sheets` defaults to 1 full sheet (30 frames),
+///   preserving the legacy call shape.
+/// - exceeding the sheet budget or reaching the video end truncates and
+///   returns `next_start_s` when more of the requested window remains.
+pub fn plan_clip(
+    duration_s: u64,
+    start_s: u64,
+    interval_s: u64,
+    window_s: Option<u64>,
+    max_sheets: Option<u32>,
+) -> Result<ClipPlan> {
+    let duration_s = duration_s.max(1);
+    if start_s >= duration_s {
+        bail!("start_s 超出视频时长 {}", mmss(duration_s));
+    }
+    if interval_s < 1 || interval_s > CLIP_MAX_INTERVAL_S {
+        bail!("interval_s 要在 1–{CLIP_MAX_INTERVAL_S} 秒之间");
+    }
+    if let Some(window) = window_s {
+        if window == 0 {
+            bail!("window_s 必须大于 0");
+        }
+    }
+    let has_window = window_s.is_some();
+    let max_sheets = max_sheets
+        .unwrap_or(if has_window { CLIP_MAX_SHEETS } else { 1 })
+        .clamp(1, CLIP_MAX_SHEETS);
+    let max_frames = (max_sheets as usize).saturating_mul(CLIP_SHEET_FRAMES);
+    let requested_span_s = window_s.unwrap_or_else(|| interval_s.saturating_mul(max_frames as u64));
+    let requested_end_s = start_s.saturating_add(requested_span_s);
+    let target_end_s = requested_end_s.min(duration_s);
+    if target_end_s <= start_s {
+        bail!("这段视频没有可看的画面");
+    }
+    let mut times: Vec<u64> = Vec::new();
+    for index in 0..max_frames {
+        let at = start_s.saturating_add((index as u64).saturating_mul(interval_s));
+        if at >= target_end_s {
+            break;
+        }
+        times.push(at);
+    }
+    if times.is_empty() {
+        bail!("这段视频没有可看的画面");
+    }
+    let last_time = *times.last().unwrap_or(&start_s);
+    let next_time = last_time.saturating_add(interval_s);
+    let truncated = next_time < target_end_s;
+    let end_s = if truncated { next_time } else { target_end_s };
+    let clamped = requested_end_s > duration_s && !truncated;
+    let chunks: Vec<&[u64]> = times.chunks(CLIP_SHEET_FRAMES).collect();
+    let mut sheets = Vec::with_capacity(chunks.len());
+    for (index, chunk) in chunks.iter().enumerate() {
+        let sheet_start = *chunk.first().unwrap_or(&start_s);
+        let sheet_end = chunks
+            .get(index + 1)
+            .and_then(|next| next.first().copied())
+            .unwrap_or(end_s);
+        sheets.push(ClipSheetPlan {
+            index: index + 1,
+            start_s: sheet_start,
+            end_s: sheet_end,
+            times: chunk.to_vec(),
+        });
+    }
+    Ok(ClipPlan {
+        start_s,
+        end_s,
+        interval_s,
+        requested_span_s,
+        requested_end_s,
+        max_sheets,
+        truncated,
+        next_start_s: truncated.then_some(next_time),
+        clamped,
+        frame_count: times.len(),
+        sheets,
+    })
+}
+
+/// Source for one clip-sheet extraction: the local cached movie or a remote
+/// (possibly loopback-cached) URL.
+#[derive(Clone, Copy)]
+enum ClipInput<'a> {
+    Local(&'a Path),
+    Remote {
+        url: &'a str,
+        headers: Option<&'a str>,
+    },
+}
+
+/// Extract and compose every planned sheet for a remote URL. Sheets run in
+/// parallel (at most six) and each gets its own source-frame directory so
+/// ffmpeg processes never collide.
+pub fn build_clip_sheets_url(
+    config: &WatchConfig,
+    url: &str,
+    headers: Option<&str>,
+    work: &Path,
+    plan: &ClipPlan,
+    cancel: &AtomicBool,
+) -> Result<Vec<BuiltSheet>> {
+    build_clip_sheets(config, ClipInput::Remote { url, headers }, work, plan, cancel)
+}
+
+/// Cut a planned clip from the full local movie kept in `AgentRunState`.
+pub fn build_clip_sheets_local(
     config: &WatchConfig,
     movie: &MovieSource,
     work: &Path,
-    start_s: u64,
-    end_s: u64,
-    interval_s: u64,
+    plan: &ClipPlan,
     cancel: &AtomicBool,
 ) -> Result<Vec<BuiltSheet>> {
-    let end_s = end_s.max(start_s.saturating_add(1));
-    let duration = end_s.saturating_sub(start_s);
-    let interval = clip_interval(interval_s);
-    let expected = clip_frame_count(duration, interval);
-    if expected == 0 {
-        bail!("切片时长太短，无法抽帧");
+    build_clip_sheets(config, ClipInput::Local(&movie.path), work, plan, cancel)
+}
+
+fn build_clip_sheets(
+    config: &WatchConfig,
+    input: ClipInput<'_>,
+    work: &Path,
+    plan: &ClipPlan,
+    cancel: &AtomicBool,
+) -> Result<Vec<BuiltSheet>> {
+    if plan.sheets.is_empty() {
+        bail!("这段视频没有可看的画面");
     }
     std::fs::create_dir_all(work)
         .with_context(|| format!("创建切片目录失败：{}", work.display()))?;
-    let layout = clip_layout_for(movie.width.max(1), movie.height.max(1));
-    let frames = extract(
-        config,
-        &movie.path,
-        work,
-        interval,
-        expected,
-        layout,
-        start_s,
-        duration,
-        cancel,
-    )?;
-    if frames.is_empty() {
-        bail!("这个时间段没有抽出画面");
+    let results: Vec<Result<BuiltSheet>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(plan.sheets.len());
+        for (index, sheet) in plan.sheets.iter().enumerate() {
+            let sheet_dir = work.join(format!("sheet-{:02}-src", index + 1));
+            let out_path = work.join(format!("sheet-{:02}.jpg", index + 1));
+            let handle = scope.spawn(move || -> Result<BuiltSheet> {
+                if cancelled(cancel) {
+                    bail!("已取消");
+                }
+                let _ = std::fs::remove_dir_all(&sheet_dir);
+                std::fs::create_dir_all(&sheet_dir).with_context(|| {
+                    format!("创建切片目录失败：{}", sheet_dir.display())
+                })?;
+                let started = Instant::now();
+                let frames =
+                    extract_clip_sheet_frames(config, input, &sheet_dir, plan.interval_s, sheet, cancel)?;
+                if frames.is_empty() {
+                    bail!("这个时间段没有抽出画面");
+                }
+                let built = compose_clip_sheet(&frames, &out_path, sheet, cancel)?;
+                crate::debug_log(&format!(
+                    "watch_clip sheet built index={} frames={} start_s={} end_s={} ms={}",
+                    sheet.index,
+                    built.times.len(),
+                    sheet.start_s,
+                    sheet.end_s,
+                    started.elapsed().as_millis()
+                ));
+                Ok(built)
+            });
+            handles.push(handle);
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("抽帧线程异常终止")))
+            })
+            .collect()
+    });
+    let mut sheets = Vec::with_capacity(results.len());
+    for result in results {
+        sheets.push(result?);
     }
-    let (sheets, _) = compose_sheets(&frames, work, layout, None, cancel)?;
     Ok(sheets)
 }
 
-/// Cut a range directly from the signed CDN URL. This is the fast path for the
-/// agent: only the requested seconds are pulled, so a 30-minute video does not
-/// have to download before the first clip.
-pub fn build_range_sheets_url(
+fn extract_clip_sheet_frames(
     config: &WatchConfig,
-    source: &RemoteSource,
-    work: &Path,
-    start_s: u64,
-    end_s: u64,
-    interval_s: u64,
-    cancel: &AtomicBool,
-) -> Result<Vec<BuiltSheet>> {
-    let end_s = end_s.max(start_s.saturating_add(1));
-    let duration = end_s.saturating_sub(start_s);
-    let interval = clip_interval(interval_s);
-    let expected = clip_frame_count(duration, interval);
-    if expected == 0 {
-        bail!("切片时长太短，无法抽帧");
-    }
-    std::fs::create_dir_all(work)
-        .with_context(|| format!("创建切片目录失败：{}", work.display()))?;
-    let layout = clip_layout_for(source.width.max(1), source.height.max(1));
-    let frames = extract_remote(
-        config,
-        source,
-        work,
-        interval,
-        expected,
-        layout,
-        start_s,
-        duration,
-        cancel,
-    )?;
-    if frames.is_empty() {
-        bail!("这个时间段没有抽出画面");
-    }
-    let (sheets, _) = compose_sheets(&frames, work, layout, None, cancel)?;
-    Ok(sheets)
-}
-
-fn extract_remote(
-    config: &WatchConfig,
-    source: &RemoteSource,
+    input: ClipInput<'_>,
     work: &Path,
     interval_s: u64,
-    expected: usize,
-    layout: Layout,
-    start_s: u64,
-    duration_s: u64,
+    sheet: &ClipSheetPlan,
     cancel: &AtomicBool,
 ) -> Result<Vec<ExtractedFrame>> {
-    let scale = if layout.landscape {
-        format!("scale={}:-2", layout.cell_w)
-    } else if layout.square {
-        format!("scale={}:-2", layout.cell_w)
-    } else {
-        format!("scale=-2:{}", layout.cell_h)
-    };
-    let filter = format!("fps=1/{interval_s},{scale}");
+    let expected = sheet.times.len();
+    if expected == 0 {
+        bail!("这段视频没有可看的画面");
+    }
+    let duration_s = sheet.end_s.saturating_sub(sheet.start_s).max(1);
+    // Center-crop into the 316x178 cell while sampling: this matches the mobile
+    // sheet and keeps extracted JPEGs small before composition.
+    let filter = format!(
+        "fps=1/{interval_s},scale={CLIP_CELL_W}:{CLIP_CELL_H}:force_original_aspect_ratio=increase,crop={CLIP_CELL_W}:{CLIP_CELL_H}"
+    );
     let pattern = work.join("f-%03d.jpg");
     let mut command = proc::command(&config.ffmpeg);
     command.args(["-v", "error", "-y"]);
-    command.arg("-headers").arg(&source.headers);
-    if start_s > 0 {
-        command.arg("-ss").arg(start_s.to_string());
+    match input {
+        ClipInput::Local(path) => {
+            if sheet.start_s > 0 {
+                command.arg("-ss").arg(sheet.start_s.to_string());
+            }
+            command.arg("-i").arg(path);
+        }
+        ClipInput::Remote { url, headers } => {
+            if let Some(headers) = headers.filter(|value| !value.trim().is_empty()) {
+                command.arg("-headers").arg(headers);
+            }
+            if sheet.start_s > 0 {
+                command.arg("-ss").arg(sheet.start_s.to_string());
+            }
+            command.arg("-i").arg(url);
+        }
     }
-    command.arg("-i").arg(&source.url);
-    command.arg("-t").arg(duration_s.max(1).to_string());
-    let status = command
+    command.arg("-t").arg(duration_s.to_string());
+    let output = command
         .args([
             "-vf",
             &filter,
             "-frames:v",
-            &expected.max(1).to_string(),
+            &expected.to_string(),
             "-q:v",
             "3",
         ])
         .arg(&pattern)
-        .status()
+        .output()
         .with_context(|| format!("启动 ffmpeg 失败：{}", config.ffmpeg))?;
-    if !status.success() {
-        bail!("远程切片 ffmpeg 退出码 {:?}", status.code());
+    if cancelled(cancel) {
+        bail!("已取消");
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        bail!(
+            "视频切片 ffmpeg 退出码 {:?}：{}",
+            output.status.code(),
+            stderr.trim().chars().take(300).collect::<String>()
+        );
     }
     let mut frames = Vec::new();
     for index in 1..=expected {
-        if cancelled(cancel) {
-            bail!("已取消");
-        }
         let path = work.join(format!("f-{index:03}.jpg"));
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
@@ -445,12 +585,99 @@ fn extract_remote(
         if meta.len() < 500 {
             continue;
         }
-        frames.push(ExtractedFrame {
-            path,
-            at_s: start_s + (index as u64 - 1) * interval_s,
-        });
+        let at_s = sheet
+            .times
+            .get(index - 1)
+            .copied()
+            .unwrap_or(sheet.start_s + (index as u64 - 1) * interval_s);
+        frames.push(ExtractedFrame { path, at_s });
+    }
+    if frames.len() < expected {
+        crate::debug_log(&format!(
+            "watch_clip sheet short start_s={} end_s={} expected={} actual={} stderr={}",
+            sheet.start_s,
+            sheet.end_s,
+            expected,
+            frames.len(),
+            stderr.trim().chars().take(300).collect::<String>()
+        ));
     }
     Ok(frames)
+}
+
+/// Compose up to 30 frames into one fixed 6x5 sheet: 1896x890 pixels with
+/// 316x178 cells, tuned to DeepSeek's 1300x1300 (~1.69M pixel) preprocessing
+/// budget. Unfilled cells stay dark, matching the mobile watch_clip sheet.
+fn compose_clip_sheet(
+    frames: &[ExtractedFrame],
+    out_path: &Path,
+    plan: &ClipSheetPlan,
+    cancel: &AtomicBool,
+) -> Result<BuiltSheet> {
+    if cancelled(cancel) {
+        bail!("已取消");
+    }
+    let background = Rgb([24, 24, 24]);
+    let mut canvas: RgbImage = ImageBuffer::from_pixel(CLIP_SHEET_WIDTH, CLIP_SHEET_HEIGHT, background);
+    let mut times = Vec::with_capacity(frames.len());
+    for (slot, frame) in frames.iter().take(CLIP_SHEET_FRAMES).enumerate() {
+        if cancelled(cancel) {
+            bail!("已取消");
+        }
+        let column = slot as u32 % CLIP_SHEET_COLUMNS;
+        let row = slot as u32 / CLIP_SHEET_COLUMNS;
+        let x = column * CLIP_CELL_W;
+        let y = row * CLIP_CELL_H;
+        let source = image::open(&frame.path)
+            .with_context(|| format!("读取抽帧失败：{}", frame.path.display()))?
+            .to_rgb8();
+        let fitted = cover_into(&source, CLIP_CELL_W, CLIP_CELL_H);
+        let mut cell: RgbImage = ImageBuffer::from_pixel(CLIP_CELL_W, CLIP_CELL_H, background);
+        imageops::overlay(&mut cell, &fitted, 0, 0);
+        draw_label(&mut cell, 8, 8, &mmss(frame.at_s), 3);
+        imageops::overlay(&mut canvas, &cell, x as i64, y as i64);
+        times.push(frame.at_s);
+    }
+    save_jpeg(&canvas, out_path, 80)?;
+    Ok(BuiltSheet {
+        index: plan.index,
+        from_s: plan.start_s,
+        to_s: plan.end_s,
+        times,
+        path: out_path.to_path_buf(),
+        width: CLIP_SHEET_WIDTH,
+        height: CLIP_SHEET_HEIGHT,
+        columns: CLIP_SHEET_COLUMNS,
+        rows: CLIP_SHEET_ROWS,
+    })
+}
+
+/// Center-crop `source` to the target aspect ratio and scale it to fill the
+/// cell exactly (the mobile watch_clip uses the same cover crop).
+fn cover_into(source: &RgbImage, target_w: u32, target_h: u32) -> RgbImage {
+    let source_w = source.width().max(1);
+    let source_h = source.height().max(1);
+    let target_ratio = target_w.max(1) as f32 / target_h.max(1) as f32;
+    let source_ratio = source_w as f32 / source_h as f32;
+    let (crop_w, crop_h) = if source_ratio > target_ratio {
+        (
+            ((source_h as f32 * target_ratio).round() as u32).clamp(1, source_w),
+            source_h,
+        )
+    } else {
+        (
+            source_w,
+            ((source_w as f32 / target_ratio).round() as u32).clamp(1, source_h),
+        )
+    };
+    let x = (source_w - crop_w) / 2;
+    let y = (source_h - crop_h) / 2;
+    let cropped = imageops::crop_imm(source, x, y, crop_w, crop_h).to_image();
+    if cropped.width() == target_w && cropped.height() == target_h {
+        cropped
+    } else {
+        imageops::resize(&cropped, target_w, target_h, imageops::FilterType::Lanczos3)
+    }
 }
 
 pub async fn build_with_meta(
@@ -658,8 +885,10 @@ fn pick_video_track(info: &crate::bilibili::PlayInfo) -> Result<&crate::bilibili
 pub struct RemoteSource {
     pub url: String,
     pub headers: String,
+    pub referer: String,
     pub width: u32,
     pub height: u32,
+    pub track_id: i64,
 }
 
 /// Resolve a playable 720P URL and the session headers for ffmpeg.
@@ -691,8 +920,10 @@ pub async fn remote_source(
     Ok(RemoteSource {
         url,
         headers: session.ffmpeg_headers(&referer),
+        referer,
         width: track.width,
         height: track.height,
+        track_id: track.id,
     })
 }
 
@@ -786,42 +1017,6 @@ fn layout_for(width: u32, height: u32) -> Layout {
             rows: 3,
             cell_w: 620,
             cell_h: 620,
-            landscape: false,
-            square: true,
-        }
-    }
-}
-
-/// The agent's clip sheets pack up to 30 frames (6×5) into one 2048px-wide
-/// image. Benchmarks against deepseek-flash show this keeps ~93% text
-/// similarity; 48 tiles drops to ~88% and larger canvases do not increase the
-/// model's fixed image-token budget.
-fn clip_layout_for(width: u32, height: u32) -> Layout {
-    let aspect = width.max(1) as f32 / height.max(1) as f32;
-    if aspect >= 1.2 {
-        Layout {
-            columns: 6,
-            rows: 5,
-            cell_w: 328,
-            cell_h: 184,
-            landscape: true,
-            square: false,
-        }
-    } else if aspect <= 0.83 {
-        Layout {
-            columns: 6,
-            rows: 5,
-            cell_w: 186,
-            cell_h: 330,
-            landscape: false,
-            square: false,
-        }
-    } else {
-        Layout {
-            columns: 6,
-            rows: 5,
-            cell_w: 300,
-            cell_h: 300,
             landscape: false,
             square: true,
         }
@@ -1490,15 +1685,120 @@ mod tests {
     }
 
     #[test]
-    fn clip_planning_packs_thirty_frames_into_2048px() {
-        assert_eq!(clip_frame_count(60, 1), 60);
-        assert_eq!(clip_frame_count(60, 5), 12);
-        assert_eq!(clip_frame_count(5, 5), 1);
-        let layout = clip_layout_for(1920, 1080);
-        assert_eq!((layout.columns, layout.rows), (6, 5));
-        let sheet_width =
-            layout.columns * layout.cell_w + (layout.columns - 1) * SHEET_GAP + SHEET_PADDING * 2;
-        assert!(sheet_width <= 2048, "sheet width {sheet_width}");
+    fn clip_plan_defaults_to_one_sheet_and_clamps_at_video_end() {
+        let plan = plan_clip(600, 0, 10, None, None).unwrap();
+        assert_eq!(plan.max_sheets, 1);
+        assert_eq!(plan.frame_count, 30);
+        assert_eq!(plan.end_s, 300);
+        assert_eq!(plan.sheets.len(), 1);
+        assert_eq!(plan.sheets[0].times.len(), 30);
+        assert!(!plan.truncated && !plan.clamped);
+        assert_eq!(plan.sheets[0].start_s, 0);
+        assert_eq!(plan.sheets[0].end_s, 300);
+
+        let clamped = plan_clip(20, 0, 1, None, None).unwrap();
+        assert_eq!(clamped.frame_count, 20);
+        assert_eq!(clamped.end_s, 20);
+        assert!(clamped.clamped && !clamped.truncated);
+        assert_eq!(clamped.next_start_s, None);
+        assert_eq!(clamped.sheets.len(), 1);
+
+        assert!(plan_clip(600, 0, 0, None, None).is_err());
+        assert!(plan_clip(600, 0, 601, None, None).is_err());
+        assert!(plan_clip(600, 0, 10, Some(0), None).is_err());
+        assert!(plan_clip(600, 600, 10, None, None).is_err());
+    }
+
+    #[test]
+    fn clip_plan_sizes_sheets_from_window_and_reports_truncation() {
+        let two_minutes = plan_clip(7200, 0, 1, Some(120), None).unwrap();
+        assert_eq!(two_minutes.frame_count, 120);
+        assert_eq!(two_minutes.sheets.len(), 4);
+        assert_eq!(two_minutes.end_s, 120);
+        assert!(!two_minutes.truncated);
+
+        let ten_minutes = plan_clip(7200, 0, 10, Some(600), None).unwrap();
+        assert_eq!(ten_minutes.frame_count, 60);
+        assert_eq!(ten_minutes.sheets.len(), 2);
+        assert_eq!(ten_minutes.end_s, 600);
+
+        let two_hours = plan_clip(7200, 0, 40, Some(7200), None).unwrap();
+        assert_eq!(two_hours.frame_count, 180);
+        assert_eq!(two_hours.sheets.len(), 6);
+        assert_eq!(two_hours.end_s, 7200);
+        assert!(!two_hours.truncated && !two_hours.clamped);
+
+        let one_hour = plan_clip(7200, 0, 10, Some(3600), None).unwrap();
+        assert_eq!(one_hour.frame_count, 180);
+        assert_eq!(one_hour.sheets.len(), 6);
+        assert_eq!(one_hour.end_s, 1800);
+        assert_eq!(one_hour.next_start_s, Some(1800));
+        assert!(one_hour.truncated && !one_hour.clamped);
+        assert_eq!(one_hour.sheets[0].start_s, 0);
+        assert_eq!(one_hour.sheets[0].end_s, 300);
+        assert_eq!(one_hour.sheets[5].start_s, 1500);
+        assert_eq!(one_hour.sheets[5].end_s, 1800);
+
+        let bounded = plan_clip(7200, 0, 10, Some(600), Some(1)).unwrap();
+        assert_eq!(bounded.max_sheets, 1);
+        assert_eq!(bounded.frame_count, 30);
+        assert_eq!(bounded.end_s, 300);
+        assert_eq!(bounded.next_start_s, Some(300));
+        assert!(bounded.truncated);
+    }
+
+    #[test]
+    fn clip_sheet_is_exactly_1896x890_even_when_partial() {
+        let dir = std::env::temp_dir().join(format!(
+            "bibiagent-clip-sheet-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let frame_path = dir.join("f-001.jpg");
+        let frame: RgbImage = ImageBuffer::from_pixel(640, 360, Rgb([120, 130, 140]));
+        save_jpeg(&frame, &frame_path, 80).expect("frame jpeg");
+        let frames: Vec<ExtractedFrame> = (0..3)
+            .map(|index| ExtractedFrame {
+                path: frame_path.clone(),
+                at_s: index * 10,
+            })
+            .collect();
+        let plan = ClipSheetPlan {
+            index: 1,
+            start_s: 0,
+            end_s: 60,
+            times: vec![0, 10, 20],
+        };
+        let cancel = AtomicBool::new(false);
+        let out = dir.join("sheet-01.jpg");
+        let built = compose_clip_sheet(&frames, &out, &plan, &cancel).expect("compose");
+        assert_eq!((built.width, built.height), (1896, 890));
+        assert_eq!((built.columns, built.rows), (6, 5));
+        assert_eq!(built.times, vec![0, 10, 20]);
+        assert_eq!((built.from_s, built.to_s), (0, 60));
+        let decoded = image::open(&out).expect("decode sheet");
+        assert_eq!((decoded.width(), decoded.height()), (1896, 890));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_sheet_layout_matches_the_deepseek_pixel_budget() {
+        assert_eq!((CLIP_SHEET_COLUMNS, CLIP_SHEET_ROWS), (6, 5));
+        assert_eq!((CLIP_CELL_W, CLIP_CELL_H), (316, 178));
+        assert_eq!(
+            (CLIP_SHEET_WIDTH, CLIP_SHEET_HEIGHT),
+            (1896, 890)
+        );
+        assert_eq!(
+            CLIP_SHEET_WIDTH * CLIP_SHEET_HEIGHT,
+            1_687_440
+        );
+        assert!(CLIP_SHEET_WIDTH * CLIP_SHEET_HEIGHT <= 1_690_000);
+        assert_eq!(CLIP_SHEET_FRAMES, 30);
     }
 
     #[test]

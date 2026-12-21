@@ -27,6 +27,7 @@ pub mod coverage;
 pub mod evidence;
 pub mod frames;
 pub mod keywords;
+pub mod media_cache;
 pub mod proc;
 pub mod steps;
 pub mod transcript;

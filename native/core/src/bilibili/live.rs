@@ -1,6 +1,7 @@
 //!  直播：分区索引、房间信息与拉流地址。
 
 use super::*;
+use anyhow::Context as _;
 use serde::Serialize;
 
 const LIVE_INDEX_URL: &str = "https://api.live.bilibili.com/xlive/web-interface/v1/index/getList";
@@ -41,6 +42,90 @@ fn live_stream_client() -> Result<&'static reqwest::Client> {
         .tcp_nodelay(true)
         .build()?;
     Ok(CLIENT.get_or_init(|| client))
+}
+
+/// One HTTP byte-range answer from a media CDN. Status 200 means the CDN
+/// ignored `Range`; its body is deliberately not consumed so a fallback can
+/// avoid downloading the whole video just to discover that fact.
+#[derive(Clone, Debug)]
+pub struct MediaRangeFetcher {
+    client: reqwest::Client,
+    url: String,
+    referer: String,
+    cookie: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MediaRangeResponse {
+    pub status: u16,
+    pub bytes: Vec<u8>,
+    pub total: Option<u64>,
+}
+
+fn content_range_total(value: &str) -> Option<u64> {
+    let (_, total) = value.rsplit_once('/')?;
+    total
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value > 0)
+}
+
+#[cfg(test)]
+impl MediaRangeFetcher {
+    pub(crate) fn for_test(url: &str, referer: &str) -> Result<Self> {
+        Ok(Self {
+            client: reqwest::Client::builder().build()?,
+            url: url.to_string(),
+            referer: referer.to_string(),
+            cookie: None,
+        })
+    }
+}
+
+impl MediaRangeFetcher {
+    /// Request `bytes=start-end` with `Accept-Encoding: identity` so offsets
+    /// match the raw MP4 byte layout. Only 206 bodies are read into memory.
+    pub async fn fetch(&self, start: u64, end_inclusive: u64) -> Result<MediaRangeResponse> {
+        let mut request = self
+            .client
+            .get(&self.url)
+            .version(reqwest::Version::HTTP_11)
+            .header(REFERER, &self.referer)
+            .header(
+                reqwest::header::RANGE,
+                format!("bytes={start}-{end_inclusive}"),
+            )
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if let Some(cookie) = self.cookie.as_deref().filter(|value| !value.is_empty()) {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        let response = request.send().await.context("请求视频流失败")?;
+        let status = response.status().as_u16();
+        let header_total = response
+            .headers()
+            .get("content-range")
+            .and_then(|value| value.to_str().ok())
+            .and_then(content_range_total);
+        if status == 206 {
+            let bytes = response
+                .bytes()
+                .await
+                .context("读取视频流 Range 响应失败")?
+                .to_vec();
+            return Ok(MediaRangeResponse {
+                status,
+                bytes,
+                total: header_total,
+            });
+        }
+        let total = header_total.or_else(|| response.content_length());
+        Ok(MediaRangeResponse {
+            status,
+            bytes: Vec::new(),
+            total,
+        })
+    }
 }
 
 const LIVE_AREA_PAGE: usize = 30;
@@ -263,6 +348,19 @@ impl Session {
         }
         let response = request.send().await?.error_for_status()?;
         Ok(response)
+    }
+
+    /// Build a reusable media-range fetcher for the shared block cache. The
+    /// fetcher owns a cheap clone of the CDN HTTP client and the current login
+    /// cookies, so a loopback cache proxy can issue byte-range requests
+    /// independently of the caller's lifetime.
+    pub fn media_range_fetcher(&self, url: &str, referer: &str) -> Result<MediaRangeFetcher> {
+        Ok(MediaRangeFetcher {
+            client: live_stream_client()?.clone(),
+            url: url.trim().to_string(),
+            referer: referer.to_string(),
+            cookie: self.api_cookie_header(),
+        })
     }
 
     async fn live_json(&self, url: &str, params: &[(&str, String)]) -> Result<serde_json::Value> {

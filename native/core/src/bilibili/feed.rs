@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// media URLs stay valid for roughly an hour, so three minutes is safe and
 /// removes the 200–500 ms resolve round-trip on an already prefetched card.
 const SOURCE_CACHE_TTL: Duration = Duration::from_secs(180);
+/// Signed media URLs stay reusable for five minutes, matching the mobile
+/// watch_clip cache so repeated clips and preview frames skip playurl.
+const PLAYURL_CACHE_TTL: Duration = Duration::from_secs(300);
 const SOURCE_CACHE_MAX: usize = 16;
 
 /// Upper bound for `BILI_FEED_PAGES` (each page is one signed request).
@@ -412,7 +415,7 @@ impl Session {
         let cache_key = (bvid.to_string(), cid);
         if let Ok(cache) = self.sources.playurl.lock() {
             if let Some((at, info)) = cache.get(&cache_key) {
-                if at.elapsed() < SOURCE_CACHE_TTL {
+                if at.elapsed() < PLAYURL_CACHE_TTL {
                     return Ok(info.clone());
                 }
             }
