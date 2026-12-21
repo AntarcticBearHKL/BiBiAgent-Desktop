@@ -308,6 +308,28 @@ CREATE TABLE IF NOT EXISTS chats (
     model_ms      INTEGER NOT NULL DEFAULT 0,
     data          TEXT NOT NULL DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS chat_messages (
+    chat_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    ord     INTEGER NOT NULL DEFAULT 0,
+    rev     INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (chat_id, step_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_chat_ord ON chat_messages(chat_id, ord);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_chat_rev ON chat_messages(chat_id, rev);
+CREATE TABLE IF NOT EXISTS chat_message_deletes (
+    chat_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    rev     INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, step_id, rev)
+);
+CREATE TABLE IF NOT EXISTS chat_sync (
+    chat_id    TEXT PRIMARY KEY,
+    rev        INTEGER NOT NULL DEFAULT 0,
+    meta       TEXT NOT NULL DEFAULT '{}',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS active_findings (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     bvid            TEXT NOT NULL,
@@ -1800,6 +1822,106 @@ struct WatchMark {
 }
 
 /// The 养鱼 engine. Build it once via [`FishEngine::open`] and share the `Arc`.
+/// Mirror one conversation transcript into the normalized SQLite chat tables.
+/// Only rows whose payload changed are written; every change bumps the chat's
+/// sync revision so frontends can poll deltas from the database.
+fn sync_chat_messages_db(
+    db: &mut Connection,
+    chat_id: &str,
+    agent: &AgentView,
+    updated_at: i64,
+) -> Result<()> {
+    if chat_id.trim().is_empty() {
+        return Ok(());
+    }
+    let mut meta_agent = agent.clone();
+    meta_agent.steps.clear();
+    let meta = serde_json::to_string(&meta_agent).unwrap_or_else(|_| "{}".to_string());
+    let (old_rev, old_meta, old_order, old_rows): (i64, String, Vec<String>, HashMap<String, String>) = {
+        let rev_meta = db
+            .query_row(
+                "SELECT rev, meta FROM chat_sync WHERE chat_id=?1",
+                params![chat_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .unwrap_or((0, String::new()));
+        let mut order = Vec::new();
+        let mut rows = HashMap::new();
+        let mut stmt = db.prepare(
+            "SELECT step_id, payload FROM chat_messages WHERE chat_id=?1 ORDER BY ord ASC, step_id ASC",
+        )?;
+        let mapped = stmt.query_map(params![chat_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for item in mapped {
+            let (id, payload) = item?;
+            order.push(id.clone());
+            rows.insert(id, payload);
+        }
+        (rev_meta.0, rev_meta.1, order, rows)
+    };
+    let mut cur_order = Vec::with_capacity(agent.steps.len());
+    let mut cur_rows = HashMap::with_capacity(agent.steps.len());
+    for (index, step) in agent.steps.iter().enumerate() {
+        let id = if step.id.trim().is_empty() {
+            format!("step-{index}")
+        } else {
+            step.id.clone()
+        };
+        let payload = serde_json::to_string(step).unwrap_or_else(|_| "{}".to_string());
+        cur_rows.insert(id.clone(), payload);
+        cur_order.push(id);
+    }
+    let mut changed: Vec<String> = Vec::new();
+    for (id, payload) in &cur_rows {
+        if old_rows.get(id).map(|old| old != payload).unwrap_or(true) {
+            changed.push(id.clone());
+        }
+    }
+    let mut deleted: Vec<String> = Vec::new();
+    for id in old_rows.keys() {
+        if !cur_rows.contains_key(id) {
+            deleted.push(id.clone());
+        }
+    }
+    if changed.is_empty() && deleted.is_empty() && old_meta == meta && old_order == cur_order {
+        return Ok(());
+    }
+    let new_rev = old_rev + 1;
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO chat_sync (chat_id, rev, meta, updated_at) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(chat_id) DO UPDATE SET rev=excluded.rev, meta=excluded.meta, \
+         updated_at=excluded.updated_at",
+        params![chat_id, new_rev, meta, updated_at],
+    )?;
+    for id in &changed {
+        let ord = cur_order.iter().position(|item| item == id).unwrap_or(0) as i64;
+        if let Some(payload) = cur_rows.get(id) {
+            tx.execute(
+                "INSERT INTO chat_messages (chat_id, step_id, ord, rev, payload) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(chat_id, step_id) DO UPDATE SET ord=excluded.ord, \
+                 rev=excluded.rev, payload=excluded.payload",
+                params![chat_id, id, ord, new_rev, payload],
+            )?;
+        }
+    }
+    for id in &deleted {
+        tx.execute(
+            "DELETE FROM chat_messages WHERE chat_id=?1 AND step_id=?2",
+            params![chat_id, id],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO chat_message_deletes (chat_id, step_id, rev) VALUES (?1, ?2, ?3)",
+            params![chat_id, id, new_rev],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub struct FishEngine {
     db: Mutex<Connection>,
     path: PathBuf,
@@ -1854,6 +1976,13 @@ pub struct FishEngine {
     step_hook: Mutex<Option<StepHook>>,
     /// Monotonic counter bumped whenever a saved conversation changes.
     history_revision: AtomicU64,
+    /// Last millisecond timestamp when live Agent rows were mirrored into the
+    /// normalized chat_messages table (throttles streaming updates).
+    live_sync_ms: AtomicU64,
+    /// Conversation id of the AgentView currently mirrored live (set at turn
+    /// start / sidebar install because the main chat session is taken out of
+    /// `chat` while its worker thread runs).
+    live_chat_id: Mutex<String>,
     /// Push-style notification for saved conversation changes (entry id, seq).
     history_hook: Mutex<Option<HistoryHook>>,
     conclusion_gate: Arc<ConclusionGate>,
@@ -2006,6 +2135,8 @@ impl FishEngine {
             hook: Mutex::new(None),
             step_hook: Mutex::new(None),
             history_revision: AtomicU64::new(0),
+            live_sync_ms: AtomicU64::new(0),
+            live_chat_id: Mutex::new(String::new()),
             history_hook: Mutex::new(None),
             conclusion_gate: Arc::new(ConclusionGate::default()),
             paused: AtomicBool::new(false),
@@ -3140,6 +3271,9 @@ impl FishEngine {
             bail!("Agent 会话状态不可用");
         };
         drop(guard);
+        if let Ok(mut slot) = self.live_chat_id.lock() {
+            *slot = chat.id.clone();
+        }
 
         chat.messages.push(serde_json::json!({
             "role": "user",
@@ -3220,6 +3354,10 @@ impl FishEngine {
                     }
                 }
                 engine.chat_busy.store(false, Ordering::SeqCst);
+                // Flush the final idle/error transcript state to SQLite even if
+                // the streaming throttle would otherwise skip this last frame.
+                engine.live_sync_ms.store(0, Ordering::Relaxed);
+                engine.persist_live_agent();
                 engine.publish();
             });
         if spawned.is_err() {
@@ -3251,6 +3389,71 @@ impl FishEngine {
     }
 
     /// Conversations persisted for the standalone Agent window, newest first.
+    /// Stream normalized transcript deltas from SQLite for the chat frontend.
+    /// `since` is the last revision the frontend applied; zero asks for all rows.
+    pub fn chat_poll(&self, id: &str, since: u64) -> Result<serde_json::Value> {
+        let chat_id = id.trim();
+        if chat_id.is_empty() {
+            bail!("缺少对话 id");
+        }
+        let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+        let row: Option<(i64, String)> = db
+            .query_row(
+                "SELECT rev, meta FROM chat_sync WHERE chat_id=?1",
+                params![chat_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((rev, meta_raw)) = row else {
+            return Ok(serde_json::json!({
+                "chat_id": chat_id,
+                "revision": 0,
+                "reset": since == 0,
+                "order": [],
+                "upserts": [],
+                "deleted": [],
+                "meta": {},
+                "missing": true
+            }));
+        };
+        let mut stmt = db.prepare(
+            "SELECT step_id FROM chat_messages WHERE chat_id=?1 ORDER BY ord ASC, step_id ASC",
+        )?;
+        let order = stmt
+            .query_map(params![chat_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = db.prepare(
+            "SELECT payload FROM chat_messages WHERE chat_id=?1 AND rev>?2 ORDER BY ord ASC, step_id ASC",
+        )?;
+        let upserts = stmt
+            .query_map(params![chat_id, since as i64], |row| row.get::<_, String>(0))?
+            .filter_map(|item| item.ok())
+            .filter_map(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .collect::<Vec<_>>();
+        let mut stmt = db.prepare(
+            "SELECT step_id FROM chat_message_deletes WHERE chat_id=?1 AND rev>?2 ORDER BY rev ASC",
+        )?;
+        let raw_deleted = stmt
+            .query_map(params![chat_id, since as i64], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut seen = std::collections::HashSet::new();
+        let deleted = raw_deleted
+            .into_iter()
+            .filter(|item| seen.insert(item.clone()))
+            .collect::<Vec<_>>();
+        let meta: serde_json::Value =
+            serde_json::from_str(&meta_raw).unwrap_or_else(|_| serde_json::json!({}));
+        Ok(serde_json::json!({
+            "chat_id": chat_id,
+            "revision": rev,
+            "reset": since == 0,
+            "order": order,
+            "upserts": upserts,
+            "deleted": deleted,
+            "meta": meta
+        }))
+    }
+
     pub fn chat_list(&self) -> Result<serde_json::Value> {
         self.chat_list_page(0, 100)
     }
@@ -3262,11 +3465,18 @@ impl FishEngine {
     pub fn chat_list_page(&self, offset: usize, limit: usize) -> Result<serde_json::Value> {
         let offset = offset as i64;
         let limit = limit.clamp(1, 200) as i64;
+        let live_id = self
+            .live_chat_id
+            .lock()
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let current = self
             .chat
             .lock()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()));
+            .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()))
+            .or(live_id);
         let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
         let mut statement = db.prepare(
             "SELECT id, title, created_at, updated_at, message_count, \
@@ -3435,7 +3645,15 @@ impl FishEngine {
         } else {
             None
         };
+        let sync_id = saved.id.clone();
+        let sync_agent = saved.agent.clone();
+        if let Ok(mut slot) = self.live_chat_id.lock() {
+            *slot = sync_id.clone();
+        }
         self.install_saved_chat(saved)?;
+        if let Ok(mut db) = self.db.lock() {
+            let _ = sync_chat_messages_db(&mut db, &sync_id, &sync_agent, now());
+        }
         if sidebar_active_bvid.is_some() {
             if let Ok(mut slot) = self.agent.lock() {
                 if let Some(agent) = slot.as_mut() {
@@ -3589,6 +3807,9 @@ impl FishEngine {
         {
             let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
             db.execute("DELETE FROM chats WHERE id = ?1", params![id])?;
+            db.execute("DELETE FROM chat_messages WHERE chat_id = ?1", params![id])?;
+            db.execute("DELETE FROM chat_message_deletes WHERE chat_id = ?1", params![id])?;
+            db.execute("DELETE FROM chat_sync WHERE chat_id = ?1", params![id])?;
         }
         if is_current {
             let next: Option<String> = {
@@ -3650,8 +3871,15 @@ impl FishEngine {
         }
         let cleared = {
             let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
-            db.execute("DELETE FROM chats", [])?
+            let cleared = db.execute("DELETE FROM chats", [])?;
+            db.execute("DELETE FROM chat_messages", [])?;
+            db.execute("DELETE FROM chat_message_deletes", [])?;
+            db.execute("DELETE FROM chat_sync", [])?;
+            cleared
         };
+        if let Ok(mut slot) = self.live_chat_id.lock() {
+            slot.clear();
+        }
         let model = self.config().map(|config| config.model).unwrap_or_default();
         if let Ok(mut slot) = self.agent.lock() {
             *slot = Some(AgentView::begin_chat(&model));
@@ -3724,7 +3952,7 @@ impl FishEngine {
             sidebar_bundle: None,
         };
         let data = serde_json::to_string(&saved)?;
-        let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+        let mut db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
         db.execute(
             "INSERT INTO chats (id, title, created_at, updated_at, message_count, \
              tokens_in, tokens_out, tokens_cached, cost_cny, model_ms, data) \
@@ -3747,6 +3975,7 @@ impl FishEngine {
                 data
             ],
         )?;
+        sync_chat_messages_db(&mut db, &saved.id, &saved.agent, now())?;
         Ok(())
     }
 
@@ -3756,6 +3985,9 @@ impl FishEngine {
             bail!("Agent 正在回复，等它说完");
         }
         let previous = self.chat.lock().ok().and_then(|mut guard| guard.take());
+        if let Ok(mut slot) = self.live_chat_id.lock() {
+            slot.clear();
+        }
         if let Some(session) = previous {
             let sidebar = session.id.starts_with("sidebar-");
             let has_user = session
@@ -6674,6 +6906,52 @@ impl FishEngine {
         self.publish();
     }
 
+    /// Best-effort throttled mirror of the live AgentView into chat_messages so
+    /// streaming rows are visible to frontends polling SQLite.
+    fn persist_live_agent(&self) {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_millis() as u64)
+            .unwrap_or(0);
+        let last = self.live_sync_ms.load(Ordering::Relaxed);
+        if last != 0 && now_ms.saturating_sub(last) < 80 {
+            return;
+        }
+        if self
+            .live_sync_ms
+            .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let chat_id = self
+            .live_chat_id
+            .lock()
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                self.chat
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()))
+            });
+        let Some(chat_id) = chat_id else {
+            return;
+        };
+        let Some(agent) = self
+            .agent
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned())
+        else {
+            return;
+        };
+        if let Ok(mut db) = self.db.lock() {
+            let _ = sync_chat_messages_db(&mut db, &chat_id, &agent, now());
+        }
+    }
+
     fn agent_with<F>(&self, f: F)
     where
         F: FnOnce(&mut AgentView),
@@ -6684,6 +6962,9 @@ impl FishEngine {
             }
         }
         self.publish();
+        if self.chat_busy.load(Ordering::SeqCst) {
+            self.persist_live_agent();
+        }
     }
 
     fn agent_next_id(&self, prefix: &str) -> String {
@@ -17493,6 +17774,9 @@ impl FishEngine {
                     .or_insert_with(|| PathBuf::from(path));
             }
         }
+        if let Ok(mut db) = self.db.lock() {
+            let _ = sync_chat_messages_db(&mut db, &saved.id, &saved.agent, now());
+        }
     }
 
     /// Serialized read-modify-write for one `sidebar-*` history row. Returns
@@ -17562,24 +17846,25 @@ impl FishEngine {
         if self.sidebar_current_chat_id().as_deref() != Some(entry_id) {
             return;
         }
-        let Ok(mut slot) = self.agent.lock() else {
-            return;
-        };
-        let Some(agent) = slot.as_mut() else {
-            return;
-        };
-        let Some(step) = agent.steps.iter_mut().find(|step| step.id == step_id) else {
-            return;
-        };
-        if step.state != "running" {
-            return;
+        let mut changed = false;
+        if let Ok(mut slot) = self.agent.lock() {
+            if let Some(agent) = slot.as_mut() {
+                if let Some(step) = agent.steps.iter_mut().find(|step| step.id == step_id) {
+                    if step.state == "running" {
+                        let next_thinking = clip(thinking, 12_000);
+                        let next_detail = clip(detail, 180);
+                        if step.thinking != next_thinking || step.detail != next_detail {
+                            step.thinking = next_thinking;
+                            step.detail = next_detail;
+                            agent.updated_at = now();
+                            changed = true;
+                        }
+                    }
+                }
+            }
         }
-        let next_thinking = clip(thinking, 12_000);
-        let next_detail = clip(detail, 180);
-        if step.thinking != next_thinking || step.detail != next_detail {
-            step.thinking = next_thinking;
-            step.detail = next_detail;
-            agent.updated_at = now();
+        if changed {
+            self.persist_live_agent();
         }
     }
 
@@ -19166,6 +19451,9 @@ impl FishEngine {
         if let Ok(mut slot) = self.chat.lock() {
             *slot = Some(chat);
         }
+        if let Ok(mut slot) = self.live_chat_id.lock() {
+            *slot = saved.id.clone();
+        }
         if let Ok(mut slot) = self.agent.lock() {
             *slot = Some(saved.agent.clone());
         }
@@ -20171,7 +20459,7 @@ impl FishEngine {
 
     fn persist_sidebar_chat(&self, saved: &SavedChat) -> Result<()> {
         let data = serde_json::to_string(saved)?;
-        let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+        let mut db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
         db.execute(
             "INSERT INTO chats (id, title, created_at, updated_at, message_count, \
              tokens_in, tokens_out, tokens_cached, cost_cny, model_ms, data) \
@@ -20194,6 +20482,7 @@ impl FishEngine {
                 data
             ],
         )?;
+        sync_chat_messages_db(&mut db, &saved.id, &saved.agent, now())?;
         Ok(())
     }
 
@@ -30332,6 +30621,73 @@ mod tests {
         let legacy = engine.chat_list().expect("legacy chat list");
         assert_eq!(legacy["items"].as_array().map(Vec::len), Some(5));
         assert_eq!(legacy["total"], 5);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn chat_poll_streams_behind_revision_from_sqlite() {
+        let path = temp_db("chat-poll");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let mut agent = AgentView::begin_chat("test-model");
+        agent.state = "running".to_string();
+        agent.steps.push(AgentStepView {
+            id: "think-1".to_string(),
+            kind: "thinking".to_string(),
+            state: "running".to_string(),
+            detail: "第一版".to_string(),
+            thinking: "第一版".to_string(),
+            ..AgentStepView::default()
+        });
+        {
+            let mut db = engine.db.lock().expect("db");
+            sync_chat_messages_db(&mut db, "chat-poll-demo", &agent, now()).expect("sync first");
+        }
+        let first = engine.chat_poll("chat-poll-demo", 0).expect("first poll");
+        assert_eq!(first["revision"], 1);
+        assert_eq!(first["meta"]["state"], "running");
+        assert_eq!(first["order"].as_array().map(Vec::len), Some(1));
+        assert_eq!(first["upserts"].as_array().map(Vec::len), Some(1));
+        assert_eq!(first["upserts"][0]["id"], "think-1");
+
+        // Without changes a poll after the same revision returns no row deltas.
+        let idle = engine.chat_poll("chat-poll-demo", 1).expect("idle poll");
+        assert_eq!(idle["revision"], 1);
+        assert_eq!(idle["upserts"].as_array().map(Vec::len), Some(0));
+        assert_eq!(idle["deleted"].as_array().map(Vec::len), Some(0));
+
+        agent.steps[0].state = "ok".to_string();
+        agent.steps[0].thinking = "第二版".to_string();
+        agent.steps.push(AgentStepView {
+            id: "reply-1".to_string(),
+            kind: "assistant".to_string(),
+            state: "ok".to_string(),
+            detail: "最终".to_string(),
+            thinking: "最终".to_string(),
+            ..AgentStepView::default()
+        });
+        {
+            let mut db = engine.db.lock().expect("db");
+            sync_chat_messages_db(&mut db, "chat-poll-demo", &agent, now()).expect("sync second");
+        }
+        let delta = engine.chat_poll("chat-poll-demo", 1).expect("delta poll");
+        assert_eq!(delta["revision"], 2);
+        assert_eq!(delta["order"].as_array().map(Vec::len), Some(2));
+        assert_eq!(delta["upserts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(delta["upserts"][0]["thinking"], "第二版");
+        assert_eq!(delta["upserts"][1]["id"], "reply-1");
+
+        agent.steps.remove(0);
+        {
+            let mut db = engine.db.lock().expect("db");
+            sync_chat_messages_db(&mut db, "chat-poll-demo", &agent, now()).expect("sync delete");
+        }
+        let deleted = engine.chat_poll("chat-poll-demo", 2).expect("delete poll");
+        assert_eq!(deleted["revision"], 3);
+        assert_eq!(deleted["deleted"], serde_json::json!(["think-1"]));
+        assert_eq!(deleted["upserts"].as_array().map(Vec::len), Some(0));
+        assert!(engine.chat_poll("missing-chat", 0).expect("missing")["missing"] == true);
         drop(engine);
         cleanup(&path);
     }

@@ -4,6 +4,7 @@ import { AgentTrace } from '../components/AgentTrace';
 import { useToast } from '../hooks';
 import type {
   FishAgent,
+  FishAgentStep,
   FishChatList,
   FishChatMeta,
   FishState,
@@ -791,6 +792,7 @@ function AgentChat() {
   const [chatsLoadingMore, setChatsLoadingMore] = useState(false);
   const [chatsTotals, setChatsTotals] = useState<FishChatList['totals'] | null>(null);
   const [currentChatId, setCurrentChatId] = useState('');
+  const [dbView, setDbView] = useState<{ id: string; agent: FishAgent } | null>(null);
   const [switchingChat, setSwitchingChat] = useState(false);
   const [chatsRefreshing, setChatsRefreshing] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
@@ -818,6 +820,76 @@ function AgentChat() {
   const modeRef = useRef(mode);
   useEffect(() => {
     currentChatIdRef.current = currentChatId;
+  }, [currentChatId]);
+
+  // The chat transcript is a frontend of the SQLite backend: poll only the
+  // rows whose revision changed and merge them into the local ordered view.
+  useEffect(() => {
+    let disposed = false;
+    let timer = 0;
+    const id = currentChatId;
+    let since = 0;
+    let order: string[] = [];
+    const rows = new Map<string, FishAgentStep>();
+    let metaSig = '';
+    if (!id) {
+      setDbView(null);
+      return;
+    }
+    setDbView(null);
+    const poll = async () => {
+      if (disposed) return;
+      let delay = 550;
+      try {
+        const res = await call<any>('fish.agent.chat.poll', { id, since });
+        if (disposed) return;
+        if (!res || res.missing) {
+          setDbView(null);
+          delay = 700;
+        } else {
+          if (res.reset) {
+            order = [];
+            rows.clear();
+            metaSig = '';
+          }
+          let changed = false;
+          for (const del of res.deleted || []) {
+            if (rows.delete(String(del))) changed = true;
+          }
+          for (const row of res.upserts || []) {
+            if (row && typeof row === 'object' && row.id) {
+              rows.set(String(row.id), row as FishAgentStep);
+              changed = true;
+            }
+          }
+          const nextOrder: string[] = Array.isArray(res.order) ? res.order.map((value: any) => String(value)) : [];
+          if (nextOrder.length !== order.length || nextOrder.some((value, index) => value !== order[index])) {
+            order = nextOrder;
+            changed = true;
+          }
+          const meta = res.meta && typeof res.meta === 'object' ? res.meta : {};
+          const nextMetaSig = JSON.stringify(meta);
+          if (nextMetaSig !== metaSig) {
+            metaSig = nextMetaSig;
+            changed = true;
+          }
+          since = Number(res.revision || 0);
+          if (changed) {
+            const steps = order.map((stepId) => rows.get(stepId)).filter(Boolean) as FishAgentStep[];
+            setDbView({ id, agent: { ...(meta as any), steps } as FishAgent });
+          }
+          delay = Number(meta.busy || 0) > 0 || meta.state === 'running' || changed ? 120 : 550;
+        }
+      } catch {
+        delay = 900;
+      }
+      if (!disposed) timer = window.setTimeout(poll, delay);
+    };
+    timer = window.setTimeout(poll, 0);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
   }, [currentChatId]);
   useEffect(() => {
     chatsRef.current = chats;
@@ -1027,7 +1099,7 @@ function AgentChat() {
       timer = window.setTimeout(() => {
         timer = 0;
         void flush();
-      }, 20);
+      }, 180);
     };
     const flush = async () => {
       if (disposed || busy) return;
@@ -1039,7 +1111,7 @@ function AgentChat() {
         if (disposed) return;
         const current = currentChatIdRef.current;
         if (targetId && targetId === current) {
-          await load(true);
+          // The transcript is streamed from the SQLite backend by chat poll.
           return;
         }
         if (
@@ -1118,7 +1190,9 @@ function AgentChat() {
       state?.snapshot?.state === 'Waiting' ||
       activeJob ||
       posterJob;
-    const delay = chatStreamLive ? 100 : running ? 1000 : 3000;
+    // The chat transcript streams from SQLite via chat.poll, so fish.state only
+    // needs the slower control/inspector cadence.
+    const delay = chatStreamLive ? 800 : running ? 1000 : 3000;
     let stopped = false;
     let timer = 0;
     const tick = async () => {
@@ -1157,7 +1231,8 @@ function AgentChat() {
   }, [menuOpen]);
 
   const snapshot = state?.snapshot;
-  const agent = (snapshot?.agent || null) as FishAgent | null;
+  const dbAgent = dbView && dbView.id === currentChatId ? dbView.agent : null;
+  const agent = (dbAgent || snapshot?.agent || null) as FishAgent | null;
   const posterJob = snapshot?.poster?.job || null;
   const posterJobId = String(posterJob?.id || '');
   const lastPosterNotice = useRef('');

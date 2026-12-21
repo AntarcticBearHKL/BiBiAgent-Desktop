@@ -2113,6 +2113,12 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.refresh_from_settings();
             Ok(json!({ "snapshot": engine.snapshot() }))
         }
+        "fish.agent.chat.poll" => {
+            let engine = fish_engine(app).await?;
+            let id = text(&params, "id");
+            let since = unum(&params, "since");
+            engine.chat_poll(&id, since).map_err(e)
+        }
         "fish.agent.chat.select" => {
             let engine = fish_engine(app).await?;
             let id = text(&params, "id");
