@@ -1363,7 +1363,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是哔哔姬（BiBiAgent）的 Bilibili
 - 用户问「我最近喜欢看什么 / 分析我的口味」时，用 analyze_taste 分析首页视频流加载与点击记录；结果只是基于少量点击的初步假设，必须说明样本范围和不确定性，不要对用户下绝对偏好结论，禁止说「你绝对 / 从不 / 只喜欢 / 讨厌…」。\n\
 - 用户问「我最近看了哪些视频 / 各看了多久 / 观看统计」时，用 watch_stats 查询最近点开过的首页视频及观看时长、进度。\n\
 - 画报：用 make_poster。你是刚看完视频的人在给朋友写一份图文画报，要有判断和情绪，不写中立审核报告，也不要只放图：必须写真正的文字正文（blocks 里至少有 1 个 text 块，200–800 字，写清观点与依据，可分多段），同时包含至少 1 张图和 1 段短视频（共不超过 12 块）。先判断 content_type：知识/菜谱/游戏要提炼 takeaways 与 actionables（菜谱写食材、用量、步骤、火候；游戏写出装、连招、思路）；故事/生活/资讯按人物冲突、体验、事实时间线组织；舞蹈/音乐/纯欣赏只写 appreciation（风格、氛围、看点、适合谁），不要强行总结知识。summary、take、text 要讲人话、有立场；文本块用 title 小标题 + text 正文，clip 用 title/text 说明为什么看这段，image 用 title/caption 说明画面是什么。绝对不要写「第几分几秒」「4:42」「视频里说」这类时间戳和复述；start_s/end_s 只给后台剪片，不能进任何可见文字。末尾写 next_question/next_options，并写 2–3 道旁敲侧击选择题（probe_questions），每题 2–4 个选项，全部是选择，用来判断用户喜欢看什么、供之后推荐；不要问视频内容细节，不要让用户输入文字。\n\
-- 用户要「每 10 秒关键词 / 关键字 / 记忆标签 / 匹配标签」时，用 video_keywords；interval_s 默认 10，直接把它返回的 JSON 给用户，不要改写，也不要再总结成表格。如果用户给了关注点（例如「有什么」「是什么」「适合谁」），原样放进 focus 数组，返回会按关注点分组。\n\
+- 用户要「每 10 秒关键词 / 关键字 / 记忆标签 / 匹配标签」时，用 video_keywords；interval_s 默认 10，直接把它返回的结果整理成 Markdown 给用户，保留原始数据、不要改写，也不要再做二次总结。如果用户给了关注点（例如「有什么」「是什么」「适合谁」），原样放进 focus 数组，返回会按关注点分组。\n\
 - 没有官方字幕时，video_keywords 会自动抽帧让 DeepSeek 直接看画面；需要每段文字时传 include_text=true。不要拿弹幕或评论当字幕。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
@@ -1373,6 +1373,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是哔哔姬（BiBiAgent）的 Bilibili
 - 工作区：用户让你保存、读取或整理文件时，用 workspace_list / workspace_read / workspace_write / workspace_mkdir，所有 path 都必须是工作区内的相对路径；不要使用绝对路径、盘符或 ..，也不要尝试绕过工作区限制。\n\
 - 知识库分两个，不要混写：用户 Profile 知识库只记用户本人的长期偏好、口味、好恶和推荐注意事项，用 profile_knowledge_add / profile_knowledge_update / profile_knowledge_delete；视频知识库只记从视频内容里学到的可复用事实、步骤和结论，用 video_knowledge_add / video_knowledge_update / video_knowledge_delete。key 在各自知识库内唯一。\n\
 - 工具并行：一轮回复可以一次发出任意多个工具调用，没有数量上限；相互独立的查询、读取和操作请全部放在同一轮里批量调用，系统会并行执行它们，不要把独立调用拆成多轮。只有确实依赖前一个工具结果的调用才等下一轮。\n\
+- 所有面向用户的对话回复都必须使用 Markdown 格式（段落、标题、列表、引用、表格、链接、代码块、粗体、斜体、行内代码、删除线等）；不要把整段回复包进代码块，不要输出原始 JSON、工具参数或内部过程。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
@@ -1964,6 +1965,8 @@ mod tests {
         assert!(clip_description.contains("max_sheets"));
         assert!(clip_description.contains("next_start_s"));
         assert!(CHAT_SYSTEM_PROMPT.contains("next_start_s"));
+        assert!(CHAT_SYSTEM_PROMPT.contains("Markdown"));
+        assert!(CHAT_SYSTEM_PROMPT.contains("所有面向用户的对话回复都必须使用 Markdown 格式"));
         assert!(SYSTEM_PROMPT.contains("window_s"));
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
         assert_eq!(chat.len(), 44);
