@@ -2096,7 +2096,22 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         }
         "fish.agent.chats" => {
             let engine = fish_engine(app).await?;
-            engine.chat_list().map_err(e)
+            if params.get("offset").is_some() || params.get("limit").is_some() {
+                let offset = unum(&params, "offset") as usize;
+                let limit = if params.get("limit").is_some() {
+                    unum(&params, "limit").max(1) as usize
+                } else {
+                    20
+                };
+                engine.chat_list_page(offset, limit).map_err(e)
+            } else {
+                engine.chat_list().map_err(e)
+            }
+        }
+        "fish.provider.sync" => {
+            let engine = fish_engine(app).await?;
+            engine.refresh_from_settings();
+            Ok(json!({ "snapshot": engine.snapshot() }))
         }
         "fish.agent.chat.select" => {
             let engine = fish_engine(app).await?;

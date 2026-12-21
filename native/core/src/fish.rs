@@ -1026,14 +1026,46 @@ struct EngineConfig {
 
 impl EngineConfig {
     fn from_settings(settings: &Settings) -> Self {
-        let model = settings::normalise_fish_model(&settings.fish_model);
-        let key = settings.deepseek_key.trim().to_string();
-        // Internal QA/proxy override; normal builds talk to OpenCode Go.
-        let endpoint = std::env::var("BIBIAGENT_MODEL_ENDPOINT")
+        let legacy_model = settings::normalise_fish_model(&settings.fish_model);
+        let legacy_key = settings.deepseek_key.trim().to_string();
+        let gateway = std::env::var("BIBIAGENT_PROVIDER_GATEWAY")
             .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| OPENCODE_GO_URL.to_string());
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty());
+        let (key, model, endpoint) = if let Some(base) = gateway.as_deref() {
+            // Electron owns the multi-provider runtime and exposes one local
+            // OpenAI-compatible gateway. Rust only needs to know whether the
+            // gateway has a usable active provider and which model name to
+            // show in the transcript.
+            let endpoint = format!("{base}/chat/completions");
+            if settings::provider_state_exists() {
+                match settings::provider_active() {
+                    Some(active) if active.usable => {
+                        let display = if !active.model_name.trim().is_empty() {
+                            active.model_name
+                        } else if !active.model_id.trim().is_empty() {
+                            active.model_id
+                        } else {
+                            legacy_model.clone()
+                        };
+                        ("provider-gateway".to_string(), display, endpoint)
+                    }
+                    _ => (String::new(), legacy_model.clone(), endpoint),
+                }
+            } else if !legacy_key.is_empty() {
+                (legacy_key.clone(), legacy_model.clone(), endpoint)
+            } else {
+                (String::new(), legacy_model.clone(), endpoint)
+            }
+        } else {
+            // Standalone engine/QA override: direct OpenAI-chat endpoint.
+            let endpoint = std::env::var("BIBIAGENT_MODEL_ENDPOINT")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| OPENCODE_GO_URL.to_string());
+            (legacy_key.clone(), legacy_model.clone(), endpoint)
+        };
         EngineConfig {
             key: key.clone(),
             model: model.clone(),
@@ -1932,7 +1964,8 @@ impl FishEngine {
             crate::debug_log(&format!("fish requeued running rows={requeued}"));
         }
         let settings = settings::load();
-        let state = if settings.deepseek_key.trim().is_empty() {
+        let initial_config = EngineConfig::from_settings(&settings);
+        let state = if initial_config.key.trim().is_empty() {
             FishState::NeedsKey
         } else {
             FishState::Idle
@@ -1944,7 +1977,7 @@ impl FishEngine {
         let engine = Arc::new(FishEngine {
             db: Mutex::new(db),
             path: path.to_path_buf(),
-            config: Mutex::new(EngineConfig::from_settings(&settings)),
+            config: Mutex::new(initial_config),
             state: Mutex::new(state),
             current: Mutex::new(None),
             progress: Mutex::new(None),
@@ -2781,8 +2814,26 @@ impl FishEngine {
     pub fn refresh_from_settings(&self) {
         let stored = settings::load();
         let next = EngineConfig::from_settings(&stored);
+        let ready = !next.key.trim().is_empty();
         if let Ok(mut config) = self.config.lock() {
             *config = next;
+        }
+        let needs_key = self
+            .state
+            .lock()
+            .ok()
+            .map(|state| matches!(*state, FishState::NeedsKey))
+            .unwrap_or(false);
+        let idle = self
+            .state
+            .lock()
+            .ok()
+            .map(|state| matches!(*state, FishState::Idle))
+            .unwrap_or(false);
+        if needs_key && ready {
+            self.set_state(FishState::Idle);
+        } else if idle && !ready {
+            self.set_state(FishState::NeedsKey);
         }
     }
 
@@ -3015,6 +3066,10 @@ impl FishEngine {
                 return Err(error);
             }
         };
+        if config.key.trim().is_empty() {
+            self.chat_busy.store(false, Ordering::SeqCst);
+            bail!("还没有配置模型服务，请在 设置 → 模型接入 里配置");
+        }
         let mut guard = match self.chat.lock() {
             Ok(guard) => guard,
             Err(_) => {
@@ -3197,6 +3252,16 @@ impl FishEngine {
 
     /// Conversations persisted for the standalone Agent window, newest first.
     pub fn chat_list(&self) -> Result<serde_json::Value> {
+        self.chat_list_page(0, 100)
+    }
+
+    /// One lazily loaded page of saved conversations. The history list asks
+    /// for 20 rows at a time (and prefetches before the last loaded row)
+    /// instead of materialising the whole table, while `total` and `totals`
+    /// still describe every saved conversation for the summary line.
+    pub fn chat_list_page(&self, offset: usize, limit: usize) -> Result<serde_json::Value> {
+        let offset = offset as i64;
+        let limit = limit.clamp(1, 200) as i64;
         let current = self
             .chat
             .lock()
@@ -3206,10 +3271,10 @@ impl FishEngine {
         let mut statement = db.prepare(
             "SELECT id, title, created_at, updated_at, message_count, \
              tokens_in, tokens_out, tokens_cached, cost_cny, model_ms \
-             FROM chats ORDER BY updated_at DESC LIMIT 100",
+             FROM chats ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
         )?;
         let items = statement
-            .query_map([], |row| {
+            .query_map(params![limit, offset], |row| {
                 Ok(ChatMeta {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -3224,10 +3289,47 @@ impl FishEngine {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (total, tokens_in, tokens_out, tokens_cached, cost_cny, model_ms): (
+            i64,
+            i64,
+            i64,
+            i64,
+            f64,
+            i64,
+        ) = db.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), \
+             COALESCE(SUM(tokens_cached), 0), COALESCE(SUM(cost_cny), 0), \
+             COALESCE(SUM(model_ms), 0) FROM chats",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )?;
+        let total = total.max(0) as usize;
+        let loaded = items.len();
         Ok(serde_json::json!({
             "current": current,
             "items": items,
-            "revision": self.history_revision()
+            "revision": self.history_revision(),
+            "offset": offset.max(0) as usize,
+            "limit": limit as usize,
+            "total": total,
+            "has_more": (offset.max(0) as usize).saturating_add(loaded) < total,
+            "totals": {
+                "chats": total,
+                "tokens_in": tokens_in.max(0),
+                "tokens_out": tokens_out.max(0),
+                "tokens_cached": tokens_cached.max(0),
+                "cost_cny": cost_cny.max(0.0),
+                "model_ms": model_ms.max(0),
+            }
         }))
     }
 
@@ -18612,7 +18714,7 @@ impl FishEngine {
         }
         let config = self.config()?;
         if config.key.trim().is_empty() {
-            bail!("还没有配置模型 API Key，先在主窗口 Agent 设置里填写");
+            bail!("还没有配置模型服务，请在 设置 → 模型接入 里配置");
         }
         if self.sidebar_cached_bundle(bvid).is_none() {
             bail!("当前视频还没有 AI 陪看记录");
@@ -19695,7 +19797,7 @@ impl FishEngine {
         }
         let config = self.config()?;
         if config.key.trim().is_empty() {
-            bail!("还没有配置模型 API Key，先在主窗口 Agent 设置里填写");
+            bail!("还没有配置模型服务，请在 设置 → 模型接入 里配置");
         }
         let bvid = bvid.to_string();
         let focus_saved_conversation = |engine: &Arc<FishEngine>| {
@@ -19913,7 +20015,7 @@ impl FishEngine {
         }
         let config = self.config()?;
         if config.key.trim().is_empty() {
-            bail!("还没有配置模型 API Key，先在主窗口 Agent 设置里填写");
+            bail!("还没有配置模型服务，请在 设置 → 模型接入 里配置");
         }
         let bvid = bvid.trim();
         let opened = self.sidebar_opened_or_open(&session, bvid).await?;
@@ -30174,6 +30276,60 @@ mod tests {
             let _ = std::fs::remove_dir_all(&after.work_dir);
         }
         drop(live);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn chat_list_pages_lazily_with_global_totals() {
+        let path = temp_db("chat-pages");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        for index in 1..=5u64 {
+            let saved = SavedChat {
+                id: format!("chat-{index}"),
+                title: format!("对话 {index}"),
+                messages: vec![serde_json::json!({ "role": "user", "content": "你好" })],
+                tokens_in: index * 10,
+                tokens_out: index * 2,
+                tokens_cached: index,
+                cost_cny: index as f64 * 0.01,
+                model_ms: index * 100,
+                ..SavedChat::default()
+            };
+            engine
+                .persist_sidebar_chat(&saved)
+                .expect("persist page fixture");
+        }
+        let first = engine.chat_list_page(0, 2).expect("first page");
+        let first_items = first["items"].as_array().expect("items");
+        assert_eq!(first_items.len(), 2);
+        assert_eq!(first["offset"], 0);
+        assert_eq!(first["limit"], 2);
+        assert_eq!(first["total"], 5);
+        assert_eq!(first["has_more"], true);
+        assert_eq!(first_items[0]["id"], "chat-5");
+        assert_eq!(first_items[1]["id"], "chat-4");
+        assert_eq!(first["totals"]["chats"], 5);
+        assert_eq!(first["totals"]["tokens_in"], 150);
+        assert_eq!(first["totals"]["tokens_out"], 30);
+        assert_eq!(first["totals"]["tokens_cached"], 15);
+        assert!((first["totals"]["cost_cny"].as_f64().unwrap_or(0.0) - 0.15).abs() < 1e-9);
+        assert_eq!(first["totals"]["model_ms"], 1500);
+
+        let third = engine.chat_list_page(4, 2).expect("tail page");
+        let tail_items = third["items"].as_array().expect("tail items");
+        assert_eq!(tail_items.len(), 1);
+        assert_eq!(tail_items[0]["id"], "chat-1");
+        assert_eq!(third["offset"], 4);
+        assert_eq!(third["total"], 5);
+        assert_eq!(third["has_more"], false);
+        let beyond = engine.chat_list_page(10, 2).expect("empty page");
+        assert_eq!(beyond["items"].as_array().map(Vec::len), Some(0));
+        assert_eq!(beyond["has_more"], false);
+        let legacy = engine.chat_list().expect("legacy chat list");
+        assert_eq!(legacy["items"].as_array().map(Vec::len), Some(5));
+        assert_eq!(legacy["total"], 5);
         drop(engine);
         cleanup(&path);
     }

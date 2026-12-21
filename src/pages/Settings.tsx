@@ -4,12 +4,12 @@ import { useApp } from '../context';
 import { SettingsRow, Toggle } from '../components/Common';
 import { FEED_TIME_OPTIONS } from '../feedFilter';
 
-const CATEGORIES = ['账户', '外观', '防干扰', '首页', '播放', '快捷键', '系统', '弹幕', '屏蔽', '智能云屏蔽', '优化'];
+const CATEGORIES = ['账户', '外观', '防干扰', '首页', '播放', '快捷键', '系统', '模型接入', '弹幕', '屏蔽', '智能云屏蔽', '优化'];
 
 const CATEGORY_META: Record<string, string> = {
   账户: '登录与会员', 外观: '主题与玻璃', 防干扰: '精简入口',
   首页: '推荐流筛选', 播放: '画质与解码',
-  快捷键: '播放器按键', 系统: '启动与更新', 弹幕: '样式与区域', 屏蔽: '关键词与用户',
+  快捷键: '播放器按键', 系统: '启动与更新', 模型接入: 'Provider 与模型', 弹幕: '样式与区域', 屏蔽: '关键词与用户',
   智能云屏蔽: 'AI 过滤', 优化: '网络与预取',
 };
 
@@ -46,10 +46,32 @@ export default function SettingsPage() {
   const [updateReady, setUpdateReady] = useState<any>(null);
   const [theme, setTheme] = useState<0 | 1 | 2>(settings.theme === 2 ? 1 : 0);
   const [appVersion, setAppVersion] = useState('0.2.1');
+  const [providerSummary, setProviderSummary] = useState<any>(null);
 
   useEffect(() => {
     window.bibiagent.info().then((info: any) => setAppVersion(info.version || '0.1.0')).catch(() => {});
   }, []);
+
+  const loadProviderSummary = () => {
+    window.bibiagent.provider
+      ?.summary?.()
+      .then((value: any) => setProviderSummary(value || null))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadProviderSummary();
+    const off = window.bibiagent.provider?.onChanged?.((value: any) => {
+      setProviderSummary(value || null);
+    });
+    return () => {
+      if (typeof off === 'function') off();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (category === '模型接入') loadProviderSummary();
+  }, [category]);
 
   useEffect(() => {
     if (theme !== 2) return;
@@ -310,6 +332,41 @@ export default function SettingsPage() {
                 </SettingsRow>
               ))}
               <button className="btn sm" style={{ marginTop: 12 }} onClick={() => saveSettings({ electron_player_keys: [] })}>恢复默认</button>
+            </div>
+          ) : null}
+
+          {category === '模型接入' ? (
+            <div className="card panel">
+              <div className="panel-title">模型接入</div>
+              <div className="provider-card">
+                <div className="provider-card-main">
+                  <span className={`provider-dot${providerSummary?.configured ? ' on' : ''}`} />
+                  <div className="provider-card-text">
+                    <div className="provider-card-name">
+                      {providerSummary?.configured
+                        ? `${providerSummary.providerName || providerSummary.providerId || 'Provider'} · ${providerSummary.modelName || providerSummary.modelId || ''}`
+                        : '还没有配置模型服务'}
+                    </div>
+                    <div className="provider-card-meta">
+                      {providerSummary?.configured
+                        ? `${providerSummary.protocol || 'openai-chat'} · ${providerSummary.baseURL || ''}`
+                        : '打开模型接入设置，添加提供商和模型后，Agent 对话、AI 陪看与工具调用都会统一走当前 Provider。'}
+                    </div>
+                  </div>
+                </div>
+                <button className="btn primary" onClick={() => window.bibiagent.provider.openSettings()}>
+                  打开模型接入设置
+                </button>
+              </div>
+              <div className="provider-feature-grid">
+                <div className="provider-feature"><b>多协议</b><span>OpenAI Chat / Responses、Anthropic Messages、Google Generative / Interactions</span></div>
+                <div className="provider-feature"><b>提供商目录</b><span>内置 336 家提供商与模型目录，支持模型发现、自定义 Base URL、环境变量与请求头</span></div>
+                <div className="provider-feature"><b>连接测试</b><span>接口连接、密钥认证、模型调用、流式输出、工具调用、视觉识别分步诊断</span></div>
+                <div className="provider-feature"><b>调试与生效</b><span>与移动端相同的 Provider 设置页；保存后写入 data/provider.json，所有 AI 请求即时切换</span></div>
+              </div>
+              <div className="provider-note">
+                模型接入设置会在独立窗口中打开完整 Provider 页面（模型目录 / 连接测试 / 调试 / 自定义目录添加），保存后立即生效。
+              </div>
             </div>
           ) : null}
 

@@ -106,4 +106,9 @@ contextBridge.exposeInMainWorld('bibiagent', {
   fish: {
     onHistory: (callback) => on('fish:history', callback),
   },
+  provider: {
+    summary: () => ipcRenderer.invoke('provider:summary'),
+    openSettings: () => ipcRenderer.invoke('provider:open-settings'),
+    onChanged: (callback) => on('provider:changed', callback),
+  },
 });

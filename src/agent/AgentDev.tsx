@@ -767,6 +767,11 @@ export default function AgentPage() {
 
 type AgentMode = 'active' | 'chat' | 'rec' | 'lake' | 'knowledge' | 'history' | 'tools';
 
+/// Saved history loads lazily from fish.agent.chats: 20 rows per page and
+/// another page is prefetched when the list is within five rows of its end.
+const HISTORY_PAGE_SIZE = 20;
+const HISTORY_PREFETCH_ROWS = 5;
+
 /// The Agent conversation column now runs inside the main shell. It is still
 /// a single flat column: no page chrome, no helper copy, no empty-state
 /// instructions. Window chrome lives on the shell, not here.
@@ -779,7 +784,12 @@ function AgentChat() {
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [info, setInfo] = useState<any>(() => agentInfoCache);
+  const [providerStatus, setProviderStatus] = useState<any>(null);
   const [chats, setChats] = useState<FishChatMeta[]>([]);
+  const [chatsTotal, setChatsTotal] = useState(0);
+  const [chatsHasMore, setChatsHasMore] = useState(false);
+  const [chatsLoadingMore, setChatsLoadingMore] = useState(false);
+  const [chatsTotals, setChatsTotals] = useState<FishChatList['totals'] | null>(null);
   const [currentChatId, setCurrentChatId] = useState('');
   const [switchingChat, setSwitchingChat] = useState(false);
   const [chatsRefreshing, setChatsRefreshing] = useState(false);
@@ -800,11 +810,24 @@ function AgentChat() {
   const [posterId, setPosterId] = useState('');
   const autoSelected = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const historyListRef = useRef<HTMLDivElement | null>(null);
   const currentChatIdRef = useRef(currentChatId);
+  const chatsRef = useRef<FishChatMeta[]>([]);
+  const chatsHasMoreRef = useRef(false);
+  const chatsLoadingMoreRef = useRef(false);
   const modeRef = useRef(mode);
   useEffect(() => {
     currentChatIdRef.current = currentChatId;
   }, [currentChatId]);
+  useEffect(() => {
+    chatsRef.current = chats;
+  }, [chats]);
+  useEffect(() => {
+    chatsHasMoreRef.current = chatsHasMore;
+  }, [chatsHasMore]);
+  useEffect(() => {
+    chatsLoadingMoreRef.current = chatsLoadingMore;
+  }, [chatsLoadingMore]);
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
@@ -851,6 +874,22 @@ function AgentChat() {
     }
   }, []);
 
+  useEffect(() => {
+    let alive = true;
+    const apply = (value: any) => {
+      if (alive) setProviderStatus(value || null);
+    };
+    window.bibiagent.provider
+      ?.summary?.()
+      .then(apply)
+      .catch(() => {});
+    const off = window.bibiagent.provider?.onChanged?.(apply);
+    return () => {
+      alive = false;
+      if (typeof off === 'function') off();
+    };
+  }, []);
+
   const loadInfo = useCallback(async () => {
     if (agentInfoCache) {
       setInfo(agentInfoCache);
@@ -865,13 +904,38 @@ function AgentChat() {
     }
   }, []);
 
+  const applyChatPage = useCallback(
+    (data: FishChatList, append: boolean) => {
+      const incoming = Array.isArray(data?.items) ? data.items : [];
+      setChats((previous) => {
+        const next = append
+          ? (() => {
+              const seen = new Set(previous.map((item) => item.id));
+              return [...previous, ...incoming.filter((item) => !seen.has(item.id))];
+            })()
+          : incoming;
+        chatsRef.current = next;
+        return next;
+      });
+      const total = Number.isFinite(Number(data?.total)) ? Number(data.total) : incoming.length;
+      setChatsTotal(total);
+      const hasMore = Boolean(data?.has_more);
+      chatsHasMoreRef.current = hasMore;
+      setChatsHasMore(hasMore);
+      if (data?.totals) setChatsTotals(data.totals);
+    },
+    [],
+  );
+
   const loadChats = useCallback(async () => {
     try {
-      const data = await call<FishChatList>('fish.agent.chats');
+      const loaded = chatsRef.current.length;
+      const limit = Math.min(200, Math.max(HISTORY_PAGE_SIZE, loaded));
+      const data = await call<FishChatList>('fish.agent.chats', { offset: 0, limit });
       const items = Array.isArray(data?.items) ? data.items : [];
+      applyChatPage(data, false);
       const nextCurrent = String(data?.current || '');
       currentChatIdRef.current = nextCurrent;
-      setChats(items);
       setCurrentChatId(nextCurrent);
       if (!data?.current && items.length > 0 && !autoSelected.current) {
         autoSelected.current = true;
@@ -883,7 +947,27 @@ function AgentChat() {
     } catch {
       /* engine may still be booting; the next load retries */
     }
-  }, [load]);
+  }, [applyChatPage, load]);
+
+  const loadMoreChats = useCallback(async () => {
+    if (chatsLoadingMoreRef.current || !chatsHasMoreRef.current) return;
+    const loaded = chatsRef.current.length;
+    if (loaded <= 0) return;
+    chatsLoadingMoreRef.current = true;
+    setChatsLoadingMore(true);
+    try {
+      const data = await call<FishChatList>('fish.agent.chats', {
+        offset: loaded,
+        limit: HISTORY_PAGE_SIZE,
+      });
+      applyChatPage(data, true);
+    } catch {
+      /* the next scroll or focus event retries */
+    } finally {
+      chatsLoadingMoreRef.current = false;
+      setChatsLoadingMore(false);
+    }
+  }, [applyChatPage]);
 
   const refreshChats = useCallback(async () => {
     if (chatsRefreshing) return;
@@ -917,6 +1001,15 @@ function AgentChat() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [mode, loadChats]);
+
+  // If the first page does not fill the history viewport, pull the next page
+  // immediately so lazy loading never shows an empty gap.
+  useEffect(() => {
+    if (mode !== 'history' || !chatsHasMore || chatsLoadingMore) return;
+    const node = historyListRef.current;
+    if (!node) return;
+    if (node.scrollHeight <= node.clientHeight + 72) void loadMoreChats();
+  }, [mode, chats.length, chatsHasMore, chatsLoadingMore, loadMoreChats]);
 
   // The engine pushes `fish:history` after every saved history change: the
   // quick draft, each Agent Loop thinking / tool row, and the final overview.
@@ -1081,14 +1174,20 @@ function AgentChat() {
   const tokensTotal = tokensIn + tokensOut;
   const costCny = Number(agent?.cost_cny || 0);
   const chatModelMs = Number(agent?.model_ms || 0);
-  const chatTotals = chats.reduce(
-    (totals, chat) => ({
-      tokens: totals.tokens + Number(chat.tokens_in || 0) + Number(chat.tokens_out || 0),
-      cost: totals.cost + Number(chat.cost_cny || 0),
-      elapsed: totals.elapsed + chatElapsed(chat),
-    }),
-    { tokens: 0, cost: 0, elapsed: 0 },
-  );
+  const chatTotals = chatsTotals
+    ? {
+        tokens: Number(chatsTotals.tokens_in || 0) + Number(chatsTotals.tokens_out || 0),
+        cost: Number(chatsTotals.cost_cny || 0),
+        elapsed: Number(chatsTotals.model_ms || 0),
+      }
+    : chats.reduce(
+        (totals, chat) => ({
+          tokens: totals.tokens + Number(chat.tokens_in || 0) + Number(chat.tokens_out || 0),
+          cost: totals.cost + Number(chat.cost_cny || 0),
+          elapsed: totals.elapsed + chatElapsed(chat),
+        }),
+        { tokens: 0, cost: 0, elapsed: 0 },
+      );
   const usageTitle = tokensTotal > 0 || chatModelMs > 0
     ? `本对话累计：输入 ${tokensIn}（缓存命中 ${tokensCached} / 未命中 ${Math.max(0, tokensIn - tokensCached)}） · 输出 ${tokensOut} · 合计 ${tokensTotal} tokens\n用时 ${usageDuration(chatModelMs)}（模型调用累计）\n按 DeepSeek V4.1 Flash 官网价（峰/闲）估算，未扣法定节假日。`
     : '';
@@ -1365,6 +1464,21 @@ function AgentChat() {
                 </div>
               ) : state ? (
                 <>
+                  {providerStatus && providerStatus.configured === false ? (
+                    <div className="agent-provider-empty" role="status">
+                      <div>
+                        <b>还没有配置模型服务</b>
+                        <span>在 设置 → 模型接入 里添加并启用一个 Provider，Agent 对话和 AI 陪看才能开始工作。</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="agent-dev-chats-new"
+                        onClick={() => window.bibiagent.provider?.openSettings?.()}
+                      >
+                        配置模型服务
+                      </button>
+                    </div>
+                  ) : null}
                   <AgentTrace key={`agent-${currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} rawTools />
                   {errorText ? (
                     <div className="agent-dev-error">
@@ -1441,7 +1555,18 @@ function AgentChat() {
           </footer>
             </>
           ) : mode === 'history' ? (
-            <main className="agent-history-page">
+            <main
+              className="agent-history-page"
+              ref={historyListRef}
+              onScroll={(event) => {
+                const node = event.currentTarget;
+                if (chatsLoadingMore || !chatsHasMore) return;
+                const remainingRows = Math.ceil(
+                  (node.scrollHeight - node.scrollTop - node.clientHeight) / 72,
+                );
+                if (remainingRows <= HISTORY_PREFETCH_ROWS) void loadMoreChats();
+              }}
+            >
               <section className="agent-lake-head">
                 <div>
                   <h2>历史记录</h2>
@@ -1492,7 +1617,7 @@ function AgentChat() {
                   className="agent-dev-chats-summary"
                   title="按每个对话累计的模型调用用时、token 和 DeepSeek 官网价估算"
                 >
-                  {chats.length} 个对话 · 用时 {usageDuration(chatTotals.elapsed)} ·{' '}
+                  {chatsTotal || chats.length} 个对话 · 用时 {usageDuration(chatTotals.elapsed)} ·{' '}
                   {formatCount(chatTotals.tokens)} tok · ¥{chatTotals.cost.toFixed(4)}
                 </div>
               ) : null}
@@ -1542,6 +1667,16 @@ function AgentChat() {
                 ) : (
                   <div className="agent-dev-chats-empty">还没有对话记录</div>
                 )}
+                {chats.length && chatsHasMore ? (
+                  <button
+                    type="button"
+                    className="agent-history-more"
+                    disabled={chatsLoadingMore}
+                    onClick={() => void loadMoreChats()}
+                  >
+                    {chatsLoadingMore ? '正在加载更多…' : `加载更多（已显示 ${chats.length} / ${chatsTotal}）`}
+                  </button>
+                ) : null}
               </div>
             </main>
           ) : mode === 'tools' ? (

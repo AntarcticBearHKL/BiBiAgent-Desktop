@@ -548,6 +548,19 @@ export interface FishChatMeta {
 export interface FishChatList {
   current: string | null;
   items: FishChatMeta[];
+  revision?: number;
+  offset?: number;
+  limit?: number;
+  total?: number;
+  has_more?: boolean;
+  totals?: {
+    chats: number;
+    tokens_in: number;
+    tokens_out: number;
+    tokens_cached: number;
+    cost_cny: number;
+    model_ms: number;
+  };
 }
 
 /// One video inside a recommendation group shown by the Agent.

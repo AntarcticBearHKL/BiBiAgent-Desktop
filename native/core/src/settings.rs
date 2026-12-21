@@ -1531,6 +1531,246 @@ pub fn settings_path() -> PathBuf {
     crate::paths::root().join("settings.json")
 }
 
+/// Resolved active model provider from desktop `provider.json` (written by the
+/// Electron provider runtime / settings page). Rust only needs the display
+/// model and whether the runtime can serve requests; protocol translation and
+/// API keys stay inside the Electron provider gateway.
+#[derive(Clone, Debug, Default)]
+pub struct ProviderActive {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub model_id: String,
+    pub model_name: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub usable: bool,
+}
+
+pub fn provider_state_path() -> PathBuf {
+    crate::paths::root().join("provider.json")
+}
+
+pub fn provider_state_exists() -> bool {
+    provider_state_path().is_file()
+}
+
+fn provider_text(value: &serde_json::Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn provider_truthy(value: &serde_json::Value, key: &str) -> bool {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn provider_substitute_vars(text: &str, env: Option<&serde_json::Value>) -> String {
+    if !text.contains("${") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find('}') {
+            let name = &after[..end];
+            let valid = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            let replacement = if valid {
+                env.and_then(|values| values.get(name))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            match replacement {
+                Some(value) => out.push_str(&value),
+                None => {
+                    out.push_str("${");
+                    out.push_str(name);
+                    out.push('}');
+                }
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str("${");
+            rest = after;
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn provider_key_from_env(env: Option<&serde_json::Value>) -> String {
+    let Some(map) = env.and_then(serde_json::Value::as_object) else {
+        return String::new();
+    };
+    for (name, value) in map {
+        let upper = name.to_ascii_uppercase();
+        if ["API_KEY", "APIKEY", "TOKEN", "PAT", "CREDENTIAL"]
+            .iter()
+            .any(|suffix| upper.ends_with(suffix))
+        {
+            if let Some(text) = value.as_str() {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn provider_protocol_from_api(api: &str) -> &'static str {
+    match api {
+        "chat-completions" => "openai-chat",
+        "responses" => "openai-responses",
+        "messages" => "anthropic-messages",
+        "interactions" => "google-interactions",
+        "converse" => "bedrock-converse",
+        _ => "",
+    }
+}
+
+pub fn provider_active_from_state(state: &serde_json::Value) -> Option<ProviderActive> {
+    let providers = state.get("providers")?.as_array()?;
+    let provider = providers
+        .iter()
+        .find(|item| provider_truthy(item, "enabled"))?;
+    let models = provider.get("models").and_then(serde_json::Value::as_array);
+    let model = models
+        .and_then(|list| {
+            list.iter()
+                .find(|item| provider_truthy(item, "enabled"))
+        })
+        .or_else(|| {
+            let remembered = provider_text(provider, "_activeModelId");
+            if remembered.is_empty() {
+                None
+            } else {
+                models.and_then(|list| {
+                    list.iter().find(|item| provider_text(item, "id") == remembered)
+                })
+            }
+        })
+        .or_else(|| models.and_then(|list| list.first()))?;
+
+    let catalog_id = provider_text(provider, "catalogId");
+    let preset_id = provider_text(provider, "presetId");
+    let raw_id = provider_text(provider, "id");
+    let provider_id = if !catalog_id.is_empty() {
+        catalog_id
+    } else if !preset_id.is_empty() {
+        preset_id
+    } else if !raw_id.is_empty() {
+        raw_id
+    } else {
+        "custom".to_string()
+    };
+    let raw_name = provider_text(provider, "name");
+    let provider_name = if raw_name.is_empty() {
+        provider_id.clone()
+    } else {
+        raw_name
+    };
+    let model_id = provider_text(model, "id");
+    let raw_model_name = provider_text(model, "name");
+    let model_name = if raw_model_name.is_empty() {
+        model_id.clone()
+    } else {
+        raw_model_name
+    };
+    let mut protocol = provider_text(model, "protocol");
+    if protocol.is_empty() {
+        protocol = provider_text(provider, "protocol");
+    }
+    if protocol.is_empty() {
+        let api = provider_text(model, "api");
+        let api = if api.is_empty() {
+            provider_text(provider, "api")
+        } else {
+            api
+        };
+        protocol = provider_protocol_from_api(&api).to_string();
+    }
+    if protocol.is_empty() {
+        protocol = "openai-chat".to_string();
+    }
+
+    let env = provider.get("envValues");
+    let model_base = {
+        let base = provider_text(model, "baseUrl");
+        if base.is_empty() {
+            provider_text(model, "baseUrlTemplate")
+        } else {
+            base
+        }
+    };
+    let provider_base = provider_text(provider, "baseUrl");
+    let custom = provider_truthy(provider, "custom");
+    let customized = provider_truthy(provider, "baseUrlCustomized");
+    let base_raw = if custom {
+        provider_base
+    } else if customized && !provider_base.is_empty() {
+        provider_base
+    } else if !model_base.is_empty() {
+        model_base
+    } else if !provider_base.is_empty() {
+        provider_base
+    } else {
+        provider_text(provider, "baseUrlTemplate")
+    };
+    let base_url = provider_substitute_vars(&base_raw, env)
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+
+    let mut secret = provider_text(provider, "secret");
+    if secret.is_empty() {
+        secret = provider_text(provider, "apiKey");
+    }
+    let auth_none = provider_truthy(provider, "authNone");
+    let local = provider_truthy(provider, "local");
+    let key_optional = provider_truthy(provider, "optionalKey")
+        || auth_none
+        || local
+        || provider_truthy(provider, "noKey");
+    let mut api_key = secret.trim().to_string();
+    if api_key.is_empty() && (!auth_none || local) {
+        api_key = provider_key_from_env(env);
+    }
+    let has_key = !api_key.is_empty();
+    let usable = !base_url.is_empty() && !model_id.is_empty() && (has_key || key_optional);
+    Some(ProviderActive {
+        provider_id,
+        provider_name,
+        model_id,
+        model_name,
+        protocol,
+        base_url,
+        usable,
+    })
+}
+
+pub fn provider_active() -> Option<ProviderActive> {
+    let text = std::fs::read_to_string(provider_state_path()).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    provider_active_from_state(&value)
+}
+
 /// Load preferences, clamping corrupted values and falling back to defaults.
 ///
 /// The theme is the one value that MIGRATES rather than merely clamping: a
@@ -2901,5 +3141,65 @@ mod tests {
         assert_eq!(decoded.fish_vision_detail, "original");
         assert_eq!(decoded.fish_frame_interval_s, 45);
         Ok(())
+    }
+
+    #[test]
+    fn provider_state_resolves_active_provider_and_model() {
+        let state = serde_json::json!({
+            "providers": [
+                { "id": "off", "enabled": false, "models": [{ "id": "x", "enabled": true }] },
+                {
+                    "id": "p1",
+                    "catalogId": "anthropic-main",
+                    "name": "Anthropic Main",
+                    "enabled": true,
+                    "baseUrl": "https://${REGION}.example.com/v1/",
+                    "envValues": { "REGION": "eu", "ANTHROPIC_API_KEY": "sk-env" },
+                    "extraSettings": { "X-Test": "1" },
+                    "models": [
+                        { "id": "m-off", "enabled": false },
+                        {
+                            "id": "claude-sonnet",
+                            "name": "Claude Sonnet",
+                            "enabled": true,
+                            "protocol": "anthropic-messages",
+                            "out": "64k"
+                        }
+                    ]
+                }
+            ]
+        });
+        let active = provider_active_from_state(&state).expect("active provider");
+        assert_eq!(active.provider_id, "anthropic-main");
+        assert_eq!(active.provider_name, "Anthropic Main");
+        assert_eq!(active.model_id, "claude-sonnet");
+        assert_eq!(active.model_name, "Claude Sonnet");
+        assert_eq!(active.protocol, "anthropic-messages");
+        assert_eq!(active.base_url, "https://eu.example.com/v1");
+        assert!(active.usable, "env API key should satisfy the credential check");
+
+        let remembered = serde_json::json!({
+            "providers": [{
+                "id": "local",
+                "enabled": true,
+                "authNone": true,
+                "baseUrl": "http://127.0.0.1:11434/v1",
+                "models": [
+                    { "id": "a", "enabled": false },
+                    { "id": "b", "name": "Model B", "enabled": false }
+                ],
+                "_activeModelId": "b"
+            }]
+        });
+        let active = provider_active_from_state(&remembered).expect("remembered model");
+        assert_eq!(active.model_id, "b");
+        assert_eq!(active.model_name, "Model B");
+        assert_eq!(active.protocol, "openai-chat");
+        assert!(active.usable);
+
+        let no_enabled = serde_json::json!({
+            "providers": [{ "id": "p", "enabled": false, "models": [{ "id": "m", "enabled": true }] }]
+        });
+        assert!(provider_active_from_state(&no_enabled).is_none());
     }
 }

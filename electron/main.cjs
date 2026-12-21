@@ -79,6 +79,10 @@ let engineSeq = 1;
 let enginePending = new Map();
 let engineStarting = false;
 let quitting = false;
+let providerRuntime = null;
+let providerRuntimeInfo = null;
+let providerWindow = null;
+let providerWatch = null;
 let trayHintShown = false;
 let windowDrag = null;
 let windowResize = null;
@@ -220,6 +224,157 @@ function findFfmpegDir() {
   return candidates.find((dir) => fs.existsSync(path.join(dir, 'ffmpeg.exe'))) || '';
 }
 
+function readDesktopSettingsFile() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dataRoot(), 'settings.json'), 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function providerThemeName() {
+  const saved = readDesktopSettingsFile();
+  if (saved.theme === 2) return 'dark';
+  if (saved.theme === 1) return 'light';
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+}
+
+function providerLegacyAi() {
+  const saved = readDesktopSettingsFile();
+  const key = String(saved.deepseek_key || '').trim();
+  if (!key) return null;
+  const model = String(saved.fish_model || 'deepseek-v4.1-flash').trim() || 'deepseek-v4.1-flash';
+  return { key, model, baseUrl: 'https://opencode.ai/zen/go/v1' };
+}
+
+async function ensureProviderRuntime() {
+  if (providerRuntime) return providerRuntime;
+  const { createProviderRuntime } = require('./provider-runtime.cjs');
+  providerRuntime = createProviderRuntime({
+    dataRoot: dataRoot(),
+    assetsDir: path.join(ROOT, 'assets', 'provider'),
+    getTheme: providerThemeName,
+    getLegacyAi: providerLegacyAi,
+  });
+  providerRuntimeInfo = await providerRuntime.start();
+  console.log(`provider runtime ${providerRuntimeInfo.baseUrl}`);
+  return providerRuntime;
+}
+
+async function providerSummaryData() {
+  try {
+    await ensureProviderRuntime();
+  } catch (error) {
+    console.error('provider runtime unavailable', error?.message || error);
+  }
+  let summary = {};
+  try {
+    if (providerRuntime?.summary) summary = providerRuntime.summary() || {};
+  } catch {
+    summary = {};
+  }
+  return {
+    ...summary,
+    settingsUrl: providerRuntimeInfo?.baseUrl ? `${providerRuntimeInfo.baseUrl}/index.html` : '',
+  };
+}
+
+async function syncProviderState() {
+  try {
+    const result = providerRuntime?.reloadFromDisk ? providerRuntime.reloadFromDisk() : null;
+    if (result && typeof result.then === 'function') await result;
+  } catch {
+    /* runtime reads the file directly on each request */
+  }
+  try {
+    if (engineReady) await engineCall('fish.provider.sync', {}, 15000);
+  } catch {
+    /* engine may be restarting */
+  }
+  const summary = await providerSummaryData();
+  broadcast('provider:changed', summary);
+  return summary;
+}
+
+function watchProviderState() {
+  if (providerWatch) return;
+  const statePath = path.join(dataRoot(), 'provider.json');
+  let last = '';
+  let timer = null;
+  const stop = () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+    providerWatch = null;
+  };
+  timer = setInterval(() => {
+    try {
+      if (!fs.existsSync(statePath)) {
+        if (last !== '') {
+          last = '';
+          void syncProviderState();
+        }
+        return;
+      }
+      const stat = fs.statSync(statePath);
+      const signature = `${stat.mtimeMs}:${stat.size}`;
+      if (signature === last) return;
+      last = signature;
+      void syncProviderState();
+    } catch {
+      /* file is being replaced atomically; the next tick sees it */
+    }
+  }, 350);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  providerWatch = { stop };
+}
+
+async function openProviderSettingsWindow() {
+  await ensureProviderRuntime();
+  const base = providerRuntimeInfo?.baseUrl;
+  if (!base) throw new Error('模型接入服务尚未启动');
+  if (providerWindow && !providerWindow.isDestroyed()) {
+    if (providerWindow.isMinimized()) providerWindow.restore();
+    providerWindow.show();
+    providerWindow.focus();
+    return { ok: true, url: `${base}/index.html` };
+  }
+  const dark = providerThemeName() === 'dark';
+  providerWindow = new BrowserWindow({
+    width: 1180,
+    height: 880,
+    minWidth: 880,
+    minHeight: 620,
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+    show: false,
+    title: '模型接入 · 设置',
+    backgroundColor: dark ? '#111211' : '#f4f4f3',
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  providerWindow.once('ready-to-show', () => {
+    if (providerWindow && !providerWindow.isDestroyed()) providerWindow.show();
+  });
+  providerWindow.on('closed', () => {
+    providerWindow = null;
+  });
+  providerWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url) && !url.startsWith(base)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  providerWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(base)) {
+      event.preventDefault();
+      if (/^https?:/i.test(url)) shell.openExternal(url);
+    }
+  });
+  await providerWindow.loadURL(`${base}/index.html`);
+  return { ok: true, url: `${base}/index.html` };
+}
+
 function startEngine() {
   if (engineProcess || engineStarting) return;
   const exe = findEngine();
@@ -235,6 +390,9 @@ function startEngine() {
     BIBIAGENT_HOME: home,
     BILI_FEED_PAGES: '1',
   };
+  if (providerRuntimeInfo && providerRuntimeInfo.gatewayBaseUrl) {
+    env.BIBIAGENT_PROVIDER_GATEWAY = providerRuntimeInfo.gatewayBaseUrl;
+  }
   const ffmpeg = findFfmpegDir();
   if (ffmpeg) {
     env.BILI_FFMPEG_DIR = ffmpeg;
@@ -1381,7 +1539,7 @@ app.on('web-contents-created', (_event, contents) => {
 
 app.on('before-quit', stopWindowDrag);
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   app.setAppUserModelId('com.bibiagent.app');
   cleanInstalledUpdates();
   copyRuntimeAssets();
@@ -1427,6 +1585,12 @@ app.whenReady().then(() => {
   );
   migrateLegacyData(dataRoot());
   ensureWorkspace();
+  try {
+    await ensureProviderRuntime();
+    watchProviderState();
+  } catch (error) {
+    console.error('provider runtime failed', error?.message || error);
+  }
   startEngine();
   createWindow(true);
   createTray();
@@ -1484,6 +1648,14 @@ ipcMain.handle('engine:call', async (event, method, params) => {
 });
 
 ipcMain.handle('engine:status', () => ({ ready: engineReady, error: engineReady ? null : '正在启动视频引擎…' }));
+ipcMain.handle('provider:summary', () => providerSummaryData());
+ipcMain.handle('provider:open-settings', async () => {
+  try {
+    return await openProviderSettingsWindow();
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+});
 
 ipcMain.handle('app:info', () => ({
   version: APP_VERSION,
