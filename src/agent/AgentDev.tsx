@@ -1104,6 +1104,10 @@ function AgentChat() {
   const sidebarChat = currentChatId.startsWith('sidebar-');
   const systemPrompt = sidebarChat ? '' : String(agent?.system_prompt || info?.system_prompt || '');
   const sidebarBvid = String(agent?.bvid || currentChatId.replace(/^sidebar-/, ''));
+  // A sidebar conversation is generated in its own background loop (not the
+  // ordinary chat slot), so the owner may keep browsing other chats while it
+  // streams; only an ordinary chat turn locks navigation.
+  const sidebarRunOnly = sidebarChat && agentBusy && !snapshot?.chat_busy;
 
   const wasBusy = useRef(false);
   useEffect(() => {
@@ -1113,7 +1117,7 @@ function AgentChat() {
 
   const sendChat = async () => {
     const text = chatText.trim();
-    if (!text || sending || agentBusy) return;
+    if (!text || sending || (agentBusy && !sidebarChat)) return;
     setSending(true);
     try {
       if (sidebarChat) {
@@ -1148,7 +1152,7 @@ function AgentChat() {
   };
 
   const resetChat = async () => {
-    if (agentBusy || switchingChat) return;
+    if ((agentBusy && !sidebarRunOnly) || switchingChat) return;
     try {
       autoSelected.current = true;
       await call('fish.agent.chat.new');
@@ -1162,7 +1166,7 @@ function AgentChat() {
   };
 
   const selectChat = async (id: string) => {
-    if (!id || agentBusy || switchingChat) return;
+    if (!id || (agentBusy && !sidebarRunOnly) || switchingChat) return;
     setDeleteConfirmId('');
     if (id === currentChatId) {
       switchMode('chat');
@@ -1340,7 +1344,7 @@ function AgentChat() {
                   className="agent-dev-icon"
                   title="新对话"
                   onClick={resetChat}
-                  disabled={agentBusy || switchingChat}
+                  disabled={(agentBusy && !sidebarRunOnly) || switchingChat}
                 >
                   <PlusIcon />
                 </button>
@@ -1420,12 +1424,12 @@ function AgentChat() {
                 if (event.key !== 'Enter' || event.shiftKey) return;
                 if (event.nativeEvent.isComposing) return;
                 event.preventDefault();
-                if (!agentBusy) void sendChat();
+                if (!agentBusy || sidebarChat) void sendChat();
               }}
               onPointerDown={(event) => event.stopPropagation()}
               spellCheck={false}
             />
-            {agentBusy ? (
+            {agentBusy && !(sidebarChat && chatText.trim()) ? (
               <button type="button" className="agent-dev-send" title="停止" onClick={cancelChat}>
                 <StopIcon />
               </button>
@@ -1457,7 +1461,7 @@ function AgentChat() {
                     type="button"
                     className="agent-dev-chats-new"
                     onClick={() => void resetChat()}
-                    disabled={agentBusy || switchingChat}
+                    disabled={(agentBusy && !sidebarRunOnly) || switchingChat}
                   >
                     新对话
                   </button>
@@ -1500,7 +1504,7 @@ function AgentChat() {
                         type="button"
                         className={`agent-dev-chat${chat.id === currentChatId ? ' active' : ''}`}
                         onClick={() => selectChat(chat.id)}
-                        disabled={agentBusy || switchingChat}
+                        disabled={(agentBusy && !sidebarRunOnly) || switchingChat}
                       >
                         <span className="agent-dev-chat-title">{chat.title || '新对话'}</span>
                         <span className="agent-dev-chat-meta">

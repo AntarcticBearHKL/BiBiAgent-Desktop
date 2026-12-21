@@ -408,13 +408,13 @@ export default function AiSidebar() {
     };
   }, [ctx?.playerId, ctx?.bvid, ctx?.cid, acceptBundle, runAnalyze]);
 
-  // While the agent loop is enriching the JSON, poll the revision and merge
-  // tool-call updates into the view. Stops as soon as the phase becomes ready.
+  // The sidebar is only a display for the backend bundle. While the Agent is
+  // drafting/finalizing poll quickly; once ready, poll slowly so follow-up
+  // tool calls made in the conversation still reach the sidebar live.
   const bundlePhase = bundle?.phase;
-  const shouldPollBundle =
-    !!ctx?.bvid && !!bundle && (bundlePhase === 'draft' || bundlePhase === 'enriching');
+  const bundlePolling = !!ctx?.bvid && !!bundle;
   useEffect(() => {
-    if (!shouldPollBundle || !ctx?.bvid) return;
+    if (!bundlePolling || !ctx?.bvid) return;
     const key = activeKeyRef.current;
     const bvid = ctx.bvid;
     let alive = true;
@@ -428,14 +428,15 @@ export default function AiSidebar() {
       }
     };
     void pull();
+    const interval = bundlePhase === 'draft' || bundlePhase === 'enriching' ? 250 : 1200;
     const timer = window.setInterval(() => {
       void pull();
-    }, 250);
+    }, interval);
     return () => {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [shouldPollBundle, ctx?.bvid, ctx?.playerId, ctx?.cid, acceptBundle]);
+  }, [bundlePolling, bundlePhase, ctx?.bvid, ctx?.playerId, ctx?.cid, acceptBundle]);
 
   useEffect(() => {
     if (!ctx?.playerId) return;
@@ -594,6 +595,8 @@ export default function AiSidebar() {
   const pastLast = times.length > 0 && positionS >= times[times.length - 1];
   const headVisible = timeline.tops.length > 0 && !pastLast && positionS > 0.05;
   const showRating = ended || rating !== '';
+  const bundleInProgress = bundle?.phase === 'draft' || bundle?.phase === 'enriching';
+  const sidebarEmpty = overviewBlocks.length === 0 && clips.length === 0 && !insights;
 
   const seekTo = async (startSeconds: number) => {
     if (!ctx?.playerId) return;
@@ -658,7 +661,7 @@ export default function AiSidebar() {
               </div>
             ) : null}
 
-            {ctx.bvid && bundle ? (
+            {ctx.bvid && bundle && overviewBlocks.length ? (
               <section className="ai-section ai-hero">
                 <div className="ai-sec-title"><span className="ai-sec-name">视频速览</span></div>
                 <div className="ai-summary">
@@ -710,7 +713,7 @@ export default function AiSidebar() {
               </section>
             ) : null}
 
-            {ctx.bvid && !bundle && bundleLoaded && !(analyzeError && !analyzing) ? (
+            {ctx.bvid && bundleLoaded && !(analyzeError && !analyzing) && sidebarEmpty && (!bundle || bundleInProgress) ? (
               <section className="ai-card ai-skeleton-card" aria-busy="true">
                 <div className="ai-sec-title"><span className="ai-sec-name">视频速览</span></div>
                 <div className="ai-skeleton-line" />
