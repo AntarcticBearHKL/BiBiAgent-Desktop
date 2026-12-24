@@ -36,15 +36,15 @@ try {
   npm run build:renderer
   if ($LASTEXITCODE -ne 0) { throw 'renderer build failed' }
   # The AI sidebar is rendered by WebView2 inside the native owned sidebar
-  # window, so stage its small bundle (html + ai/api chunks + fonts) next to
-  # the engine runtime where the player resolves resources/runtime/ai/ai.html.
+  # window, so stage its bundle next to the engine runtime where the player
+  # resolves resources/runtime/ai/ai.html. Copy the whole Vite asset folder:
+  # Rollup emits shared chunks under feature names (for example RichText-*.js)
+  # that ai.html imports, and missing one leaves the sidebar completely blank.
   $aiRuntime = Join-Path $runtime 'ai'
   if (Test-Path $aiRuntime) { Remove-Item $aiRuntime -Recurse -Force }
-  New-Item -ItemType Directory -Force (Join-Path $aiRuntime 'assets') | Out-Null
+  New-Item -ItemType Directory -Force $aiRuntime | Out-Null
   Copy-Item (Join-Path $root 'dist\ai.html') (Join-Path $aiRuntime 'ai.html') -Force
-  Get-ChildItem (Join-Path $root 'dist\assets') -File |
-    Where-Object { $_.Name -like 'ai-*' -or $_.Name -like 'api-*' } |
-    ForEach-Object { Copy-Item $_.FullName (Join-Path $aiRuntime 'assets') -Force }
+  Copy-Item (Join-Path $root 'dist\assets') (Join-Path $aiRuntime 'assets') -Recurse -Force
   Copy-Item (Join-Path $root 'dist\fonts') (Join-Path $aiRuntime 'fonts') -Recurse -Force
   npx electron-builder --win --x64
   if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }

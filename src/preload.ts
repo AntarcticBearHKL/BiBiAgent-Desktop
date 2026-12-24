@@ -195,7 +195,6 @@ export async function preloadPages(
   if (account) {
     jobs.push(
       { method: 'favorites.folders.all', params: {} },
-      { method: 'history.list', params: { max: 100, viewAt: 0 } },
       { method: 'downloads.list', params: {} },
       { method: 'dynamic.list', params: { offset: '', type: 'all' } },
       { method: 'messages.unread', params: {} },

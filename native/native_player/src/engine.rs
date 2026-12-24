@@ -1974,8 +1974,13 @@ impl Engine {
             speed: self.speed as f64,
             volume: self.volume,
             muted: self.muted,
-            cache_key: if self.is_live || self.source.audio_url.is_none() {
+            cache_key: if self.is_live {
                 None
+            } else if self.source.audio_url.is_none() {
+                // A combined audio+video stream: share the video's cache so the
+                // audio child reads the already downloaded muxed file instead
+                // of hitting the CDN as a second direct FFmpeg input.
+                crate::source::media_cache_key(&self.source, false)
             } else {
                 crate::source::media_cache_key(&self.source, true)
             },

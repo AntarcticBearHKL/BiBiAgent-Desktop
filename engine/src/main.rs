@@ -1791,7 +1791,8 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let session = app.session().await?;
             let max = num(&params, "max");
             let view_at = num(&params, "viewAt");
-            rv(session.history(max, view_at, "").await.map_err(e)?)
+            let business = text(&params, "business");
+            rv(session.history(max, view_at, &business).await.map_err(e)?)
         }
         "history.delete" => {
             let session = app.session().await?;

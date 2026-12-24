@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { call } from '../api';
+import { call, callRaw } from '../api';
 import { useApp } from '../context';
 import type { HistoryItem, HistoryPage } from '../types';
 import { Empty, ErrorBox, SkeletonGrid, VideoGrid } from '../components/Common';
@@ -21,7 +21,7 @@ export default function History() {
   const [error, setError] = useState('');
 
   const allRef = useRef<HistoryItem[]>([]);
-  const cursorRef = useRef(0);
+  const cursorRef = useRef<HistoryPage['cursor']>(null);
   const moreRef = useRef(true);
   const requestRef = useRef(0);
 
@@ -29,7 +29,7 @@ export default function History() {
     const token = ++requestRef.current;
     if (reset) {
       allRef.current = [];
-      cursorRef.current = 0;
+      cursorRef.current = null;
       moreRef.current = true;
     }
     let items = allRef.current;
@@ -40,17 +40,31 @@ export default function History() {
     setError('');
     try {
       while (items.length < needed && more) {
-        const data = await call<HistoryPage>('history.list', { max: size, viewAt: cursor });
+        const data = await callRaw<HistoryPage>('history.list', cursor
+          ? { max: cursor.max, viewAt: cursor.view_at, business: cursor.business || '' }
+          : { max: 0, viewAt: 0, business: '' });
         if (token !== requestRef.current) return false;
         const seen = new Set(items.map((row) => row.kid));
         const fresh = (data.items || []).filter((row) => row.kid && !seen.has(row.kid));
         items = items.concat(fresh);
-        const previousCursor = cursor;
-        const nextCursor = data.cursor?.view_at ?? 0;
-        cursor = nextCursor;
+        const next = data.cursor
+          ? {
+              max: Number(data.cursor.max) || 0,
+              view_at: Number(data.cursor.view_at) || 0,
+              business: data.cursor.business || '',
+            }
+          : null;
+        const previous = cursor;
+        const advanced = Boolean(next) && (
+          !previous
+          || next!.max !== previous.max
+          || next!.view_at !== previous.view_at
+          || next!.business !== previous.business
+        );
+        cursor = next;
         // A cursor that did not advance would refetch the same 30 entries
         // forever (the old page did exactly that); stop instead.
-        more = Boolean(data.has_more && data.cursor && nextCursor !== previousCursor);
+        more = Boolean(data.has_more && next && next.max !== 0 && advanced);
         if (!(data.items || []).length) break;
       }
       allRef.current = items;
@@ -68,20 +82,34 @@ export default function History() {
     }
   }, []);
 
+  const reload = useCallback(() => {
+    setPage(0);
+    setAllItems([]);
+    setApiMore(true);
+    return ensure(0, max, true);
+  }, [ensure, max]);
+
   useEffect(() => {
     ensure(0, 100, true);
   }, [ensure]);
 
   useEffect(() => {
-    const onRefresh = () => {
-      setPage(0);
-      setAllItems([]);
-      setApiMore(true);
-      ensure(0, max, true);
-    };
+    const onRefresh = () => { void reload(); };
     window.addEventListener('bibiagent:refresh', onRefresh);
-    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
-  }, [ensure, max]);
+    // The History page can stay mounted while a native player window records
+    // a new watch on the account. Refresh when the shell regains focus so the
+    // newest row appears without a restart.
+    window.addEventListener('focus', onRefresh);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') onRefresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('bibiagent:refresh', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [reload]);
 
   const items = allItems.slice(page * max, page * max + max);
   const canPrev = page > 0;
@@ -106,7 +134,7 @@ export default function History() {
     setPage(0);
     setAllItems([]);
     setApiMore(true);
-    ensure(0, size, true);
+    void ensure(0, size, true);
   };
 
   const remove = async (item: HistoryItem) => {
@@ -126,7 +154,7 @@ export default function History() {
       await call('history.clear');
       requestRef.current += 1;
       allRef.current = [];
-      cursorRef.current = 0;
+      cursorRef.current = null;
       moreRef.current = false;
       setAllItems([]);
       setApiMore(false);
@@ -138,10 +166,7 @@ export default function History() {
   };
 
   const retry = () => {
-    setPage(0);
-    setAllItems([]);
-    setApiMore(true);
-    ensure(0, max, true);
+    void reload();
   };
 
   return (

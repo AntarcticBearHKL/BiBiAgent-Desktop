@@ -445,7 +445,7 @@ export default function PlayerApp() {
 
   useEffect(() => {
     if (side !== 3) return;
-    call('history.list', { max: 50, viewAt: 0 }).then((page: any) => setHistory(page.items || [])).catch(() => {});
+    call('history.list', { max: 0, viewAt: 0, business: '' }).then((page: any) => setHistory(page.items || [])).catch(() => {});
     if (activeCid) {
       setHistoryLoading(true);
       call<string[]>('danmaku.dates', { cid: activeCid })

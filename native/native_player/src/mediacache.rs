@@ -503,6 +503,14 @@ pub fn cached_url(url: &str, headers: &[(String, String)], key: &str) -> Option<
     cached_url_from(url, headers, key, 0)
 }
 
+/// Like [`cached_url`], but also serves short DASH audio segments below
+/// [`MIN_CACHE_BYTES`]. The audio child is handed to ffmpeg directly when the
+/// cache declines a file; some CDN mirrors (Akamai) answer ffmpeg's
+/// `Range: bytes=0-` with 403 while accepting the cache's bounded ranges.
+pub fn cached_url_small(url: &str, headers: &[(String, String)], key: &str) -> Option<String> {
+    cached_url_with_min(url, headers, key, 0, 1)
+}
+
 /// Like [`cached_url`], but starts the workers at the byte offset the player
 /// will first read. A seek to minute 10 must not spend its first 16 requests
 /// on byte zero while the picture waits for the new position.
@@ -512,10 +520,20 @@ pub fn cached_url_from(
     key: &str,
     start_offset: u64,
 ) -> Option<String> {
+    cached_url_with_min(url, headers, key, start_offset, MIN_CACHE_BYTES)
+}
+
+fn cached_url_with_min(
+    url: &str,
+    headers: &[(String, String)],
+    key: &str,
+    start_offset: u64,
+    min_bytes: u64,
+) -> Option<String> {
     if url.trim().is_empty() || key.trim().is_empty() {
         return None;
     }
-    let media = prepare(url, headers, key, start_offset)?;
+    let media = prepare(url, headers, key, start_offset, min_bytes)?;
     // A complete file is read directly. The loopback server exists so ffmpeg
     // can block on chunks that are still downloading; a finished 4K file has
     // no such chunks, and serving it over TCP added a full extra copy of
@@ -693,12 +711,13 @@ pub fn warm_source(source: &crate::source::MediaSource) -> bool {
             0,
             Some(8),
             None,
+            MIN_CACHE_BYTES,
         )
         .is_some();
     }
     if let Some(url) = source.audio_url.as_deref() {
         if let Some(key) = crate::source::media_cache_key(source, true) {
-            ok &= prepare_workers(url, &source.headers, &key, 0, Some(4), None).is_some();
+            ok &= prepare_workers(url, &source.headers, &key, 0, Some(4), None, 1).is_some();
         }
     }
     ok
@@ -725,7 +744,9 @@ pub fn prewarm_prefix(
         let headers = source.headers.clone();
         let handle = std::thread::Builder::new()
             .name("prefetch-video-cache".into())
-            .spawn(move || prepare_workers(&url, &headers, &key, 0, Some(2), Some(wanted)))
+            .spawn(move || {
+                prepare_workers(&url, &headers, &key, 0, Some(2), Some(wanted), MIN_CACHE_BYTES)
+            })
             .ok();
         (wanted, handle)
     });
@@ -736,7 +757,9 @@ pub fn prewarm_prefix(
             let headers = source.headers.clone();
             let handle = std::thread::Builder::new()
                 .name("prefetch-audio-cache".into())
-                .spawn(move || prepare_workers(&url, &headers, &key, 0, Some(1), Some(wanted)))
+                .spawn(move || {
+                    prepare_workers(&url, &headers, &key, 0, Some(1), Some(wanted), 1)
+                })
                 .ok();
             (wanted, handle)
         })
@@ -801,13 +824,13 @@ pub fn prewarm_prefix(
 pub fn prefetch_source(source: &crate::source::MediaSource) -> bool {
     let mut ok = true;
     if let Some(key) = crate::source::media_cache_key(source, false) {
-        if let Some(media) = prepare(&source.video_url, &source.headers, &key, 0) {
+        if let Some(media) = prepare(&source.video_url, &source.headers, &key, 0, MIN_CACHE_BYTES) {
             ok &= media.wait_complete().is_ok();
         }
     }
     if let Some(url) = source.audio_url.as_deref() {
         if let Some(key) = crate::source::media_cache_key(source, true) {
-            if let Some(media) = prepare(url, &source.headers, &key, 0) {
+            if let Some(media) = prepare(url, &source.headers, &key, 0, 1) {
                 ok &= media.wait_complete().is_ok();
             }
         }
@@ -820,8 +843,9 @@ fn prepare(
     headers: &[(String, String)],
     key: &str,
     start_offset: u64,
+    min_bytes: u64,
 ) -> Option<Arc<CachedMedia>> {
-    prepare_workers(url, headers, key, start_offset, None, None)
+    prepare_workers(url, headers, key, start_offset, None, None, min_bytes)
 }
 
 /// Reuse an already-open cache entry. A full `prepare` (player open) raises
@@ -871,6 +895,7 @@ fn prepare_workers(
     start_offset: u64,
     workers_override: Option<usize>,
     chunk_limit: Option<usize>,
+    min_bytes: u64,
 ) -> Option<Arc<CachedMedia>> {
     let id = media_id(key);
     if let Ok(map) = registry().lock() {
@@ -910,7 +935,7 @@ fn prepare_workers(
     // A completed file survives app restarts; no network request is needed.
     if let Ok(text) = std::fs::read_to_string(&marker) {
         if let Ok(total) = text.trim().parse::<u64>() {
-            if file_len(&path) == Some(total) && total >= MIN_CACHE_BYTES {
+            if file_len(&path) == Some(total) && total >= min_bytes {
                 let file = File::open(&path).ok()?;
                 let media = Arc::new(CachedMedia {
                     id: id.clone(),
@@ -951,7 +976,7 @@ fn prepare_workers(
     let mut resume: Option<(u64, Vec<usize>)> = None;
     if let Ok(text) = std::fs::read_to_string(&state_path) {
         if let Some(header_total) = text.lines().nth(1).and_then(|line| line.trim().parse::<u64>().ok()) {
-            if file_len(&path) == Some(header_total) && header_total >= MIN_CACHE_BYTES {
+            if file_len(&path) == Some(header_total) && header_total >= min_bytes {
                 resume = read_resume_state(&state_path, Some(header_total));
             }
         }
@@ -992,7 +1017,7 @@ fn prepare_workers(
             return None;
         }
         let total = content_range_total(&content_range)?;
-        if total < MIN_CACHE_BYTES {
+        if total < min_bytes {
             return None;
         }
         let file = OpenOptions::new()

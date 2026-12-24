@@ -95,7 +95,7 @@ impl AudioEngine {
             let _ = std::thread::Builder::new()
                 .name("player-audio-cache".into())
                 .spawn(move || {
-                    let resolved = crate::mediacache::cached_url(
+                    let resolved = crate::mediacache::cached_url_small(
                         &resolver_url,
                         &resolver_headers,
                         &key,
