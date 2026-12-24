@@ -13,6 +13,7 @@ futures = "0.3"
 # The QA screenshot hook writes a PNG; the external verification uses
 # CopyFromScreen, but `BILI_PLAYER_QA=shot` needs its own save.
 image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
 # 弹幕 block rules: already in the workspace lock via the root crate.
 regex = "1"
 # Disk-backed media prefetch uses blocking range requests and a loopback

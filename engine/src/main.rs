@@ -2535,7 +2535,8 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let engine = fish_engine(app).await?;
             let bvid = text(&params, "bvid");
             let bundle = engine.sidebar_cached_bundle(&bvid);
-            Ok(json!({ "bundle": bundle }))
+            let qa = engine.sidebar_qa_history(&bvid);
+            Ok(json!({ "bundle": bundle, "qa": qa }))
         }
         "ai.sidebar.forget" => {
             let engine = fish_engine(app).await?;
@@ -2604,9 +2605,45 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .get("position_s")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
+            let image = text(&params, "image");
+            let image = if image.trim().is_empty() {
+                text(&params, "image_data_url")
+            } else {
+                image
+            };
+            let image = if image.trim().is_empty() {
+                text(&params, "imageDataUrl")
+            } else {
+                image
+            };
+            let image_label = {
+                let label = text(&params, "image_label");
+                if !label.trim().is_empty() {
+                    label
+                } else {
+                    let alt = text(&params, "label");
+                    if !alt.trim().is_empty() {
+                        alt
+                    } else {
+                        text(&params, "imageLabel")
+                    }
+                }
+            };
             let started = Instant::now();
             let answer = engine
-                .sidebar_ask(session, &bvid, &question, &scope, position_s)
+                .sidebar_ask_with_image(
+                    session,
+                    &bvid,
+                    &question,
+                    &scope,
+                    position_s,
+                    if image.trim().is_empty() {
+                        None
+                    } else {
+                        Some(image.as_str())
+                    },
+                    &image_label,
+                )
                 .await
                 .map_err(e)?;
             bibiagent::debug_log(&format!(
@@ -2639,6 +2676,19 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .sidebar_make_poster(session, &bvid)
                 .await
                 .map_err(e)
+        }
+        "ai.retention.sweep" => {
+            let engine = fish_engine(app).await?;
+            let ttl_ms = opt_i64(&params, "ttlMs").unwrap_or(3 * 24 * 60 * 60 * 1000);
+            let mut protect = string_list(&params, "bvids");
+            for key in ["bvid", "protectBvid"] {
+                let value = text(&params, key);
+                if !value.trim().is_empty() {
+                    protect.push(value);
+                }
+            }
+            let removed = engine.cleanup_expired_ai(ttl_ms, &protect).map_err(e)?;
+            Ok(json!({ "ok": true, "removed": removed }))
         }
         "ai.sidebar.rate" => {
             let engine = fish_engine(app).await?;

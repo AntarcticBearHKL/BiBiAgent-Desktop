@@ -37,6 +37,14 @@ const CATALOG_PROVIDERS = 336;
 const MAX_BODY = 16 * 1024 * 1024;
 const DEFAULT_MODEL = 'deepseek-v4.1-flash';
 const OPENCODE_GO_URL = 'https://opencode.ai/zen/go/v1/chat/completions';
+// Trial HKL provider bound to the published app. Used whenever provider.json is
+// missing/invalid or yields no usable provider, so model access works out of the
+// box. Saving a usable provider state overrides it.
+const TRIAL_PROVIDER_ID = 'hkl';
+const TRIAL_PROVIDER_NAME = 'HKL';
+const TRIAL_MODEL_ID = 'DefaultModel';
+const TRIAL_BASE_URL = 'http://47.84.187.29:9473/v1';
+const TRIAL_API_KEY = 'dstran-d3e7343084c5e4779d1af6d7043f9b6d';
 
 const STREAM_TEST_PASSAGE = 'Streaming responses let a language model deliver an answer while it is still being written. Instead of waiting for the final sentence, the client receives small chunks of text as soon as each part is generated. The first chunk arrives after the time to first token, and every later chunk extends the same message in order. Because the connection stays open, a user can begin reading immediately, stop a long answer that is no longer useful, or keep the conversation moving without waiting for a full page of output. A relay or gateway should pass these chunks through without collecting them into one response, because buffering hides the incremental progress and makes fast models feel slow. Well behaved streaming endpoints also send usage counts and a finish reason at the end, which lets clients report token speed and detect answers that were cut off by a length limit. When testing a provider, a longer sample gives a steadier measurement than a very short reply. Short replies finish so quickly that connection setup and the first chunk dominate the result, while a paragraph of a few hundred tokens shows how the service behaves during sustained generation. For that reason, benchmarks often ask the model to reproduce a fixed passage and then compare the time to first text with the number of output tokens produced per second.';
 const STREAM_TEST_PROMPT = 'Copy the following text exactly as your reply. Output only the copied text, with no introduction, explanation or extra words.\n\n' + STREAM_TEST_PASSAGE;
@@ -138,6 +146,13 @@ function optLong(obj, key, fallback) {
 
 function clampInt(value, min, max) {
   return Math.max(min, Math.min(max, value));
+}
+
+/** Reject empty / literal "null" tool function names some models stream. */
+function validToolName(value) {
+  const name = value == null ? '' : String(value).trim();
+  if (!name || name.toLowerCase() === 'null') return '';
+  return name;
 }
 
 function trimBase(base) {
@@ -473,6 +488,109 @@ function legacyConfig(legacy) {
   return cfg;
 }
 
+function trialConfig() {
+  const cfg = emptyConfig();
+  cfg.providerId = TRIAL_PROVIDER_ID;
+  cfg.providerName = TRIAL_PROVIDER_NAME;
+  cfg.modelId = TRIAL_MODEL_ID;
+  cfg.modelName = TRIAL_MODEL_ID;
+  cfg.protocol = 'openai-chat';
+  cfg.baseURL = TRIAL_BASE_URL;
+  cfg.apiKey = TRIAL_API_KEY;
+  cfg.keyOptional = false;
+  cfg.authNone = false;
+  cfg.local = false;
+  cfg.timeoutSec = 300;
+  cfg.retries = 3;
+  cfg.env = {};
+  cfg.extraHeaders = {};
+  cfg.caps = ['tools'];
+  cfg.priceIn = 0;
+  cfg.priceOut = 0;
+  cfg.priceUnknown = true;
+  cfg.priceLocal = false;
+  cfg.maxOutputTokens = 384000;
+  cfg.usable = configUsable(cfg);
+  return cfg;
+}
+
+/** Full provider-page state matching the built-in HKL trial configuration. */
+function trialState() {
+  const model = {
+    id: TRIAL_MODEL_ID,
+    name: TRIAL_MODEL_ID,
+    ctx: '1M',
+    out: '384k',
+    caps: ['tools'],
+    enabled: true,
+    priceIn: 0,
+    priceOut: 0,
+    priceCacheRead: null,
+    priceUnknown: true,
+    reasoning: '可配置',
+    local: false,
+    api: 'chat-completions',
+    protocol: 'openai-chat',
+    baseUrl: TRIAL_BASE_URL,
+    baseUrlTemplate: TRIAL_BASE_URL,
+    runtime: 'compat',
+  };
+  const provider = {
+    id: TRIAL_PROVIDER_ID,
+    presetId: TRIAL_PROVIDER_ID,
+    catalogId: TRIAL_PROVIDER_ID,
+    custom: false,
+    name: TRIAL_PROVIDER_NAME,
+    initials: 'HKL',
+    desc: '1 个模型 · openai-chat',
+    protocol: 'openai-chat',
+    protocols: ['openai-chat'],
+    baseUrl: TRIAL_BASE_URL,
+    baseUrlDefault: TRIAL_BASE_URL,
+    baseUrlTemplate: TRIAL_BASE_URL,
+    baseUrlCustomized: false,
+    status: 'ready',
+    keyMasked: TRIAL_API_KEY.slice(0, 3) + '…' + TRIAL_API_KEY.slice(-4),
+    keySource: 'stored',
+    secret: TRIAL_API_KEY,
+    enabled: true,
+    latency: null,
+    lastTest: '尚未测试',
+    errorMessage: '',
+    local: false,
+    authNone: false,
+    optionalKey: false,
+    models: [model],
+    env: ['HKL_API_KEY'],
+    envValues: {},
+    extraSettings: null,
+    pkg: '@opencode/ai/providers/openai-compatible',
+    runtime: 'compat',
+    discovery: TRIAL_PROVIDER_ID,
+    keyHeader: null,
+    placeholder: '',
+    requiresBaseUrl: false,
+    docsUrl: '',
+    plugin: null,
+    reasoningEffort: '',
+    timeout: 300,
+    retries: 3,
+    _activeModelId: TRIAL_MODEL_ID,
+  };
+  return {
+    v: 1,
+    theme: 'light',
+    expandedProviderId: TRIAL_PROVIDER_ID,
+    selectedTab: 'models',
+    providers: [provider],
+  };
+}
+
+function stateOrDefault(dataRoot) {
+  const saved = loadState(dataRoot);
+  return saved !== null ? saved : trialState();
+}
+
 function loadState(dataRoot) {
   if (!dataRoot) return null;
   try {
@@ -505,11 +623,18 @@ function saveStateAtomic(dataRoot, stateObj) {
   }
 }
 
-/** Mirrors ProviderStore.active(context). Returns a full config object or null. */
+/** Mirrors ProviderStore.active(context): saved provider.json wins when usable,
+ *  then legacy desktop AI settings, then the built-in HKL trial provider. */
 function loadActiveConfig(dataRoot, getLegacyAi) {
   const state = loadState(dataRoot);
-  if (state !== null) return configFromState(state); // state wins even when it yields no active model
-  return legacyConfig(readLegacyAi(getLegacyAi));
+  if (state !== null) {
+    const cfg = configFromState(state);
+    if (cfg && cfg.usable) return cfg;
+    return trialConfig();
+  }
+  const legacy = legacyConfig(readLegacyAi(getLegacyAi));
+  if (legacy && legacy.usable) return legacy;
+  return trialConfig();
 }
 
 function summaryFromConfig(cfg) {
@@ -1520,6 +1645,7 @@ async function generateOnce(cfg, messages, tools, maxTokens, stream, listener, h
       parseNonStream(cfg.protocol, json, result);
     }
 
+    result.toolCalls = result.toolCalls.filter((call) => !!validToolName(call && call.name));
     result.durationMs = elapsed();
     if (stream) finalizeStreamMetrics(result);
     if (result.error) {
@@ -1660,12 +1786,12 @@ function mergeToolCalls(result, calls) {
     if (id) slot.id = id;
     const fn = isPlainObject(row.function) ? row.function : null;
     if (fn) {
-      const name = optString(fn, 'name', '');
+      const name = validToolName(optString(fn, 'name', ''));
       if (name) slot.name = name;
       const args = stringValue(fn, 'arguments');
       if (args) slot.arguments += args;
     } else {
-      const name = optString(row, 'name', '');
+      const name = validToolName(optString(row, 'name', ''));
       if (name) slot.name = name;
       const args = stringValue(row, 'arguments');
       if (args) slot.arguments += args;
@@ -1711,9 +1837,9 @@ function applyStreamEvent(protocol, ev, listener, result, started) {
       if (item && optString(item, 'type', '') === 'function_call') {
         const call = newToolCall();
         call.id = optString(item, 'call_id', optString(item, 'id', 'call_' + result.toolCalls.length));
-        call.name = optString(item, 'name', '');
+        call.name = validToolName(optString(item, 'name', ''));
         call.arguments = optString(item, 'arguments', '');
-        result.toolCalls.push(call);
+        if (call.name) result.toolCalls.push(call);
       }
     } else if (type === 'response.function_call_arguments.delta') {
       const itemId = optString(ev, 'item_id', optString(ev, 'call_id', ''));
@@ -1731,7 +1857,8 @@ function applyStreamEvent(protocol, ev, listener, result, started) {
         let call = findToolCall(result, optString(item, 'call_id', optString(item, 'id', '')), -1);
         if (!call) { call = newToolCall(); result.toolCalls.push(call); }
         call.id = optString(item, 'call_id', optString(item, 'id', call.id));
-        call.name = optString(item, 'name', call.name);
+        const doneName = validToolName(optString(item, 'name', call.name));
+        if (doneName) call.name = doneName;
         call.arguments = optString(item, 'arguments', call.arguments);
       }
     } else if (type === 'response.completed') {
@@ -1788,11 +1915,11 @@ function applyStreamEvent(protocol, ev, listener, result, started) {
           const call = newToolCall();
           const id = optString(step, 'id', '');
           call.id = id || ('call_' + index);
-          call.name = optString(step, 'name', '');
+          call.name = validToolName(optString(step, 'name', ''));
           const args = step.arguments;
           call.arguments = isPlainObject(args) && Object.keys(args).length > 0 ? JSON.stringify(args) : '';
           call.streamIndex = index;
-          result.toolCalls.push(call);
+          if (call.name) result.toolCalls.push(call);
         }
       }
     } else if (eventType === 'step.delta') {
@@ -1861,10 +1988,10 @@ function applyStreamEvent(protocol, ev, listener, result, started) {
       if (block && optString(block, 'type', '') === 'tool_use') {
         const call = newToolCall();
         call.id = optString(block, 'id', 'call_' + index);
-        call.name = optString(block, 'name', '');
+        call.name = validToolName(optString(block, 'name', ''));
         call.arguments = '';
         call.streamIndex = index;
-        result.toolCalls.push(call);
+        if (call.name) result.toolCalls.push(call);
       }
     } else if (type === 'content_block_delta') {
       const delta = isPlainObject(ev.delta) ? ev.delta : null;
@@ -1941,8 +2068,9 @@ function parseNonStream(protocol, json, result) {
         const call = newToolCall();
         call.id = optString(row, 'id', 'call_' + i);
         const fn = isPlainObject(row.function) ? row.function : row;
-        call.name = optString(fn, 'name', '');
+        call.name = validToolName(optString(fn, 'name', ''));
         call.arguments = optString(fn, 'arguments', '');
+        if (!call.name) continue;
         result.toolCalls.push(call);
       }
     }
@@ -1950,9 +2078,9 @@ function parseNonStream(protocol, json, result) {
       const fn = msg.function_call;
       const call = newToolCall();
       call.id = 'call_' + result.toolCalls.length;
-      call.name = optString(fn, 'name', '');
+      call.name = validToolName(optString(fn, 'name', ''));
       call.arguments = optString(fn, 'arguments', '');
-      result.toolCalls.push(call);
+      if (call.name) result.toolCalls.push(call);
     }
     return;
   }
@@ -1983,11 +2111,11 @@ function parseNonStream(protocol, json, result) {
         } else if (type === 'tool_use') {
           const call = newToolCall();
           call.id = optString(block, 'id', 'call_' + i);
-          call.name = optString(block, 'name', '');
+          call.name = validToolName(optString(block, 'name', ''));
           const input = block.input;
           call.arguments = (input === undefined || input === null) ? '{}'
             : (typeof input === 'string' ? input : JSON.stringify(input));
-          result.toolCalls.push(call);
+          if (call.name) result.toolCalls.push(call);
         }
       }
     }
@@ -2025,9 +2153,9 @@ function parseResponsesOutput(json, ph) {
     } else if (type === 'function_call') {
       const call = newToolCall();
       call.id = optString(item, 'call_id', optString(item, 'id', 'call_' + ph.toolCalls.length));
-      call.name = optString(item, 'name', '');
+      call.name = validToolName(optString(item, 'name', ''));
       call.arguments = optString(item, 'arguments', '');
-      ph.toolCalls.push(call);
+      if (call.name) ph.toolCalls.push(call);
     } else if (type === 'reasoning') {
       const summary = Array.isArray(item.summary) ? item.summary : null;
       if (summary) {
@@ -2069,10 +2197,10 @@ function parseGeminiPayload(json, ph) {
       const call = newToolCall();
       const hasId = Object.prototype.hasOwnProperty.call(fc, 'id') && fc.id !== null && fc.id !== undefined;
       call.id = hasId ? optString(fc, 'id', '') : 'call_' + (ph.toolCalls.length + 100);
-      call.name = optString(fc, 'name', '');
+      call.name = validToolName(optString(fc, 'name', ''));
       const args = fc.args;
       call.arguments = (args === undefined || args === null) ? '{}' : (typeof args === 'string' ? args : JSON.stringify(args));
-      ph.toolCalls.push(call);
+      if (call.name) ph.toolCalls.push(call);
     }
   }
 }
@@ -3383,7 +3511,8 @@ function serveIndex(res, headOnly, ctx) {
   }
   const saved = loadState(ctx.dataRoot);
   const legacy = saved === null ? readLegacyAi(ctx.getLegacyAi) : null;
-  const stateJson = saved === null ? 'null' : escapeScriptJson(JSON.stringify(saved));
+  const stateObj = saved !== null ? saved : (legacy === null ? trialState() : null);
+  const stateJson = stateObj === null ? 'null' : escapeScriptJson(JSON.stringify(stateObj));
   const legacyJson = legacy === null ? 'null' : escapeScriptJson(JSON.stringify(legacy));
   let theme = '"light"';
   try {
@@ -3509,7 +3638,7 @@ async function handleHttpRequest(req, res, ctx) {
       return;
     }
     if (pathname === '/api/state') {
-      writeJson(res, 200, { ok: true, state: loadState(ctx.dataRoot) }, headOnly);
+      writeJson(res, 200, { ok: true, state: stateOrDefault(ctx.dataRoot) }, headOnly);
       return;
     }
     if (pathname === '/api/provider/summary') {
@@ -3766,6 +3895,9 @@ module.exports = {
   createProviderRuntime,
   loadActiveConfig,
   providerSummary,
+  trialConfig,
+  trialState,
+  stateOrDefault,
   PROTOCOLS,
 };
 

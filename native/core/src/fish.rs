@@ -1056,29 +1056,29 @@ impl EngineConfig {
             .filter(|value| !value.is_empty());
         let (key, model, endpoint) = if let Some(base) = gateway.as_deref() {
             // Electron owns the multi-provider runtime and exposes one local
-            // OpenAI-compatible gateway. Rust only needs to know whether the
-            // gateway has a usable active provider and which model name to
-            // show in the transcript.
+            // OpenAI-compatible gateway. The gateway always resolves a usable
+            // provider (saved provider/model, legacy key, or the built-in HKL
+            // trial fallback), so the engine only needs a gateway model label.
             let endpoint = format!("{base}/chat/completions");
-            if settings::provider_state_exists() {
+            let display = if settings::provider_state_exists() {
                 match settings::provider_active() {
                     Some(active) if active.usable => {
-                        let display = if !active.model_name.trim().is_empty() {
+                        if !active.model_name.trim().is_empty() {
                             active.model_name
                         } else if !active.model_id.trim().is_empty() {
                             active.model_id
                         } else {
                             legacy_model.clone()
-                        };
-                        ("provider-gateway".to_string(), display, endpoint)
+                        }
                     }
-                    _ => (String::new(), legacy_model.clone(), endpoint),
+                    _ => "DefaultModel".to_string(),
                 }
             } else if !legacy_key.is_empty() {
-                (legacy_key.clone(), legacy_model.clone(), endpoint)
+                legacy_model.clone()
             } else {
-                (String::new(), legacy_model.clone(), endpoint)
-            }
+                "DefaultModel".to_string()
+            };
+            ("provider-gateway".to_string(), display, endpoint)
         } else {
             // Standalone engine/QA override: direct OpenAI-chat endpoint.
             let endpoint = std::env::var("BIBIAGENT_MODEL_ENDPOINT")
@@ -2188,8 +2188,15 @@ impl FishEngine {
         if bytes.len() > 16 * 1024 * 1024 {
             bail!("拼图过大，拒绝发送");
         }
+        let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+            "image/png"
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        };
         Ok(format!(
-            "data:image/jpeg;base64,{}",
+            "data:{mime};base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
         ))
     }
@@ -2458,7 +2465,8 @@ impl FishEngine {
         bytes: u64,
     ) -> AgentImageView {
         let key = format!(
-            "img-{}",
+            "img-{}-{}",
+            now_ms(),
             self.agent_image_seq.fetch_add(1, Ordering::SeqCst)
         );
         if let Ok(mut map) = self.agent_images.lock() {
@@ -3888,6 +3896,180 @@ impl FishEngine {
         self.set_state(FishState::Idle);
         self.publish();
         Ok(cleared)
+    }
+
+    fn ai_work_active(&self) -> bool {
+        if self.chat_busy.load(Ordering::SeqCst)
+            || self.active_running.load(Ordering::SeqCst)
+            || self.worker.load(Ordering::SeqCst)
+            || self.worker_generation.load(Ordering::SeqCst) != 0
+        {
+            return true;
+        }
+        if self
+            .sidebar_enriching
+            .lock()
+            .map(|map| !map.is_empty())
+            .unwrap_or(true)
+        {
+            return true;
+        }
+        if self
+            .sidebar_inflight
+            .lock()
+            .map(|list| !list.is_empty())
+            .unwrap_or(true)
+        {
+            return true;
+        }
+        if self
+            .sidebar_pending_says
+            .lock()
+            .map(|map| map.values().any(|items| !items.is_empty()))
+            .unwrap_or(true)
+        {
+            return true;
+        }
+        false
+    }
+
+    fn prune_ai_caches(&self, cutoff_ms: i64, protected_bvids: &HashSet<String>) -> usize {
+        let root = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let sidebar_dir = root.join("ai_sidebar");
+        let frame_dir = crate::fishwatch::preview::frame_cache_dir();
+        prune_old_cache_files(&sidebar_dir, cutoff_ms, Some(".json"), protected_bvids, false)
+            + prune_old_cache_files(&frame_dir, cutoff_ms, None, protected_bvids, true)
+    }
+
+    /// Delete AI conversations whose last update is older than `ttl_ms`, plus
+    /// their generated work dirs/images and stale sidebar/frame caches. Skips
+    /// while any AI work is active and protects caches for currently open
+    /// videos. Mirrors mobile AgentRetention/AgentStore.pruneExpired.
+    pub fn cleanup_expired_ai(&self, ttl_ms: i64, protect_bvids: &[String]) -> Result<usize> {
+        if ttl_ms <= 0 || self.ai_work_active() {
+            return Ok(0);
+        }
+        let cutoff_ms = now_ms().saturating_sub(ttl_ms);
+        let cutoff_sec = cutoff_ms / 1000;
+        if cutoff_sec <= 0 {
+            return Ok(0);
+        }
+        let mut protected: HashSet<String> = protect_bvids
+            .iter()
+            .map(|bvid| bvid.trim().to_string())
+            .filter(|bvid| !bvid.is_empty())
+            .collect();
+        if let Ok(guard) = self.current.lock() {
+            if let Some((bvid, _)) = guard.as_ref() {
+                let bvid = bvid.trim();
+                if !bvid.is_empty() {
+                    protected.insert(bvid.to_string());
+                }
+            }
+        }
+        if let Ok(guard) = self.active_current.lock() {
+            if let Some((bvid, _)) = guard.as_ref() {
+                let bvid = bvid.trim();
+                if !bvid.is_empty() {
+                    protected.insert(bvid.to_string());
+                }
+            }
+        }
+        let current_chat = self.sidebar_current_chat_id().or_else(|| {
+            self.live_chat_id
+                .lock()
+                .ok()
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+        });
+        let rows: Vec<(String, i64, i64, String)> = {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            let mut statement = db.prepare("SELECT id, created_at, updated_at, data FROM chats")?;
+            let mapped = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut expired: Vec<(String, Option<SavedChat>)> = Vec::new();
+        let mut surviving_bvids: HashSet<String> = protected.clone();
+        for (id, created_at, updated_at, data) in rows {
+            let saved = serde_json::from_str::<SavedChat>(&data).ok();
+            let sidebar_bvid = saved.as_ref().and_then(saved_chat_sidebar_bvid);
+            let stamp = created_at.max(updated_at);
+            let is_open = current_chat.as_deref() == Some(id.as_str());
+            let protected_video = sidebar_bvid
+                .as_ref()
+                .map(|bvid| protected.contains(bvid))
+                .unwrap_or(false);
+            if stamp > 0 && stamp < cutoff_sec && !is_open && !protected_video {
+                expired.push((id, saved));
+            } else if let Some(bvid) = sidebar_bvid {
+                surviving_bvids.insert(bvid);
+            }
+        }
+        if expired.is_empty() {
+            self.prune_ai_caches(cutoff_ms, &surviving_bvids);
+            return Ok(0);
+        }
+        let mut dropped_bvids: HashSet<String> = HashSet::new();
+        for (_, saved) in &expired {
+            if let Some(saved) = saved {
+                if let Some(bvid) = saved_chat_sidebar_bvid(saved) {
+                    if !surviving_bvids.contains(&bvid) {
+                        dropped_bvids.insert(bvid);
+                    }
+                }
+            }
+        }
+        {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            for (id, _) in &expired {
+                let _ = db.execute("DELETE FROM chats WHERE id = ?1", params![id]);
+                let _ = db.execute("DELETE FROM chat_messages WHERE chat_id = ?1", params![id]);
+                let _ = db.execute(
+                    "DELETE FROM chat_message_deletes WHERE chat_id = ?1",
+                    params![id],
+                );
+                let _ = db.execute("DELETE FROM chat_sync WHERE chat_id = ?1", params![id]);
+            }
+        }
+        for (_, saved) in &expired {
+            if let Some(saved) = saved {
+                for path in saved.images.values() {
+                    remove_generated_agent_path(Path::new(path));
+                }
+                if !saved.work_dir.trim().is_empty() {
+                    remove_generated_agent_path(Path::new(saved.work_dir.trim()));
+                }
+            }
+        }
+        for bvid in &dropped_bvids {
+            let _ = std::fs::remove_file(self.sidebar_cache_path(bvid));
+            if let Ok(mut map) = self.sidebar_opened.lock() {
+                map.remove(bvid);
+            }
+            if let Ok(mut map) = self.sidebar_bundles.lock() {
+                map.remove(bvid);
+            }
+            if let Ok(mut map) = self.sidebar_generations.lock() {
+                map.remove(bvid);
+            }
+        }
+        let pruned = self.prune_ai_caches(cutoff_ms, &surviving_bvids);
+        crate::debug_log(&format!(
+            "ai retention sweep removed={} caches={pruned} ttl_ms={ttl_ms}",
+            expired.len()
+        ));
+        Ok(expired.len())
     }
 
     fn persist_current_chat(&self) -> Result<()> {
@@ -8192,12 +8374,17 @@ impl FishEngine {
         state: &mut AgentRunState,
         args: &serde_json::Value,
     ) -> Result<AgentToolOutcome> {
-        let bvid = args
+        let mut bvid = args
             .get("bvid")
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .trim()
             .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
+        }
         if bvid.is_empty() {
             bail!("open_video 需要 bvid");
         }
@@ -8386,20 +8573,43 @@ impl FishEngine {
             .unwrap_or(120)
             .clamp(10, 600);
         let end_s = start_s.saturating_add(window_s).min(duration_s);
-        let items: Vec<serde_json::Value> = cues
+        const SUBTITLE_CONTENT_BUDGET: usize = 12_000;
+        let mut items: Vec<serde_json::Value> = Vec::new();
+        let mut used = 0usize;
+        let mut truncated = false;
+        let mut next_start_s = end_s;
+        for cue in cues
             .iter()
             .filter(|cue| cue.end_s > start_s as f64 && cue.start_s < end_s as f64)
-            .map(|cue| {
-                serde_json::json!({
-                    "at": mmss(cue.start_s.max(0.0) as u64),
-                    "start_s": (cue.start_s * 10.0).round() / 10.0,
-                    "end_s": (cue.end_s * 10.0).round() / 10.0,
-                    "text": clip(&cue.text, 300),
-                })
-            })
-            .collect();
+        {
+            let row = serde_json::json!({
+                "at": mmss(cue.start_s.max(0.0) as u64),
+                "start_s": (cue.start_s * 10.0).round() / 10.0,
+                "end_s": (cue.end_s * 10.0).round() / 10.0,
+                "text": clip(&cue.text, 300),
+            });
+            let size = serde_json::to_string(&row)
+                .map(|text| text.chars().count())
+                .unwrap_or(0)
+                + 1;
+            if !items.is_empty() && used + size > SUBTITLE_CONTENT_BUDGET {
+                truncated = true;
+                let boundary = cue.start_s.max(0.0).ceil() as u64;
+                next_start_s = start_s.saturating_add(1).max(boundary.min(end_s));
+                break;
+            }
+            used += size;
+            items.push(row);
+        }
         let count = items.len();
-        let has_more = end_s < duration_s;
+        let has_more = truncated || end_s < duration_s;
+        let next_start = if truncated {
+            next_start_s
+        } else if end_s < duration_s {
+            end_s
+        } else {
+            duration_s
+        };
         let output = serde_json::json!({
             "bvid": bvid,
             "subtitle_source": if cues.is_empty() { "none" } else { "official" },
@@ -8407,18 +8617,24 @@ impl FishEngine {
             "end_s": end_s,
             "window_s": window_s,
             "count": count,
+            "truncated": truncated,
             "has_more": has_more,
-            "next_start_s": if has_more { end_s } else { duration_s },
+            "next_start_s": next_start,
             "cues": items,
         });
         Ok(plain_tool_outcome(
             output,
             format!(
-                "字幕 {}–{} · {} 句{}",
+                "字幕 {}–{} · {} 句{}{}",
                 mmss(start_s),
                 mmss(end_s),
                 count,
-                if has_more { " · 还有下一段" } else { "" }
+                if has_more { " · 还有下一段" } else { "" },
+                if truncated {
+                    " · 输出较长已截断，从 next_start_s 继续"
+                } else {
+                    ""
+                }
             ),
         ))
     }
@@ -8468,22 +8684,45 @@ impl FishEngine {
             .and_then(|value| value.as_u64())
             .unwrap_or(160)
             .clamp(1, 300) as usize;
-        let items: Vec<serde_json::Value> = agent_tools::sample_danmaku(&rows, limit)
-            .into_iter()
-            .filter_map(|item| {
-                let text = clip(item.text.trim(), 160);
-                if text.is_empty() {
-                    return None;
-                }
-                Some(serde_json::json!({
-                    "at_s": (item.progress_ms as f64 / 1000.0 * 10.0).round() / 10.0,
-                    "at": mmss((item.progress_ms / 1000) as u64),
-                    "text": text,
-                }))
-            })
-            .collect();
+        const DANMAKU_CONTENT_BUDGET: usize = 12_000;
+        let mut items: Vec<serde_json::Value> = Vec::new();
+        let mut used = 0usize;
+        let mut truncated = false;
+        let mut next_start_s = end_s;
+        for item in agent_tools::sample_danmaku(&rows, limit) {
+            let text = clip(item.text.trim(), 160);
+            if text.is_empty() {
+                continue;
+            }
+            let at_s = (item.progress_ms as f64 / 1000.0 * 10.0).round() / 10.0;
+            let row = serde_json::json!({
+                "at_s": at_s,
+                "at": mmss((item.progress_ms / 1000) as u64),
+                "text": text,
+            });
+            let size = serde_json::to_string(&row)
+                .map(|text| text.chars().count())
+                .unwrap_or(0)
+                + 1;
+            if !items.is_empty() && used + size > DANMAKU_CONTENT_BUDGET {
+                truncated = true;
+                let seconds = item.progress_ms as f64 / 1000.0;
+                let boundary = seconds.max(0.0).ceil() as u64;
+                next_start_s = start_s.saturating_add(1).max(boundary.min(end_s));
+                break;
+            }
+            used += size;
+            items.push(row);
+        }
         let count = items.len();
-        let has_more = end_s < duration_s;
+        let has_more = truncated || end_s < duration_s;
+        let next_start = if truncated {
+            next_start_s
+        } else if end_s < duration_s {
+            end_s
+        } else {
+            duration_s
+        };
         let output = serde_json::json!({
             "bvid": bvid,
             "start_s": start_s,
@@ -8491,18 +8730,24 @@ impl FishEngine {
             "window_s": window_s,
             "total": total,
             "count": count,
+            "truncated": truncated,
             "has_more": has_more,
-            "next_start_s": if has_more { end_s } else { duration_s },
+            "next_start_s": next_start,
             "danmaku": items,
         });
         Ok(plain_tool_outcome(
             output,
             format!(
-                "弹幕 {}–{} · {} 条{}",
+                "弹幕 {}–{} · {} 条{}{}",
                 mmss(start_s),
                 mmss(end_s),
                 total,
-                if has_more { " · 还有下一段" } else { "" }
+                if has_more { " · 还有下一段" } else { "" },
+                if truncated {
+                    " · 输出较长已截断，从 next_start_s 继续"
+                } else {
+                    ""
+                }
             ),
         ))
     }
@@ -8995,8 +9240,17 @@ impl FishEngine {
         }
         let interval_s = args
             .get("interval_s")
-            .and_then(|value| value.as_u64().or_else(|| value.as_f64().map(|f| f.max(1.0) as u64)))
-            .unwrap_or(1);
+            .and_then(|value| {
+                if value.is_null() {
+                    None
+                } else {
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_f64().map(|f| f.max(0.0) as u64))
+                }
+            })
+            .unwrap_or(1)
+            .clamp(1, lab::CLIP_MAX_INTERVAL_S);
         let window_s = args.get("window_s").and_then(|value| {
             if value.is_null() {
                 None
@@ -12124,6 +12378,23 @@ impl FishEngine {
         max_tokens: u32,
     ) -> Result<Asked> {
         let body = deepseek_request(model, system, user, max_tokens);
+        self.ask_json_body(config, &body).await
+    }
+
+    async fn ask_with_image(
+        &self,
+        config: &EngineConfig,
+        model: &str,
+        system: &str,
+        user: &str,
+        image_data_url: &str,
+        max_tokens: u32,
+    ) -> Result<Asked> {
+        let body = deepseek_multimodal_request(model, system, user, image_data_url, max_tokens);
+        self.ask_json_body(config, &body).await
+    }
+
+    async fn ask_json_body(&self, config: &EngineConfig, body: &serde_json::Value) -> Result<Asked> {
         let response = self
             .http
             .post(&config.endpoint)
@@ -13283,40 +13554,61 @@ fn local_watch_marks() -> HashMap<String, WatchMark> {
     marks
 }
 
-const SIDEBAR_QUICK_PROMPT: &str = r#"你是哔哔姬 AI 陪看的快速初稿生成器。请只根据下面给出的当前视频材料，通过工具直接写出一版快速初稿，供前台视频窗口立刻展示；稍后会再输入定稿提示词，把整期内容补充完整。
+macro_rules! sidebar_json_rule {
+    () => {
+        "工具参数严格 JSON：字符串里的引号用中文引号「」或转义 \\\"，不要直接写未转义的英文双引号；单次写入内容多时拆成多次小调用。"
+    };
+}
+const SIDEBAR_JSON_RULE: &str = sidebar_json_rule!();
 
-这一轮只做有把握的粗稿，所有内容都必须通过工具写入右侧展示，不要只在回复正文里写内容：
-- 速览：调用 overview_add 写入 60–150 字的摘要（一次写入 1 段；需要分段时可以多次调用 overview_add），说明视频主题和大致内容，不要分点或编号。
-- 分段：调用 clips_set 提交覆盖整期视频的完整分段（粗略版），必须从 0 秒到片尾连续覆盖，相邻段首尾相接，不留空、不重叠。按能看出的内容板块粗略分成 3–6 段（很短的视频可以 1–3 段）；每段 title 用简短标题点明这一段讲什么，reason 用一句话总结这一段内容。
-- start_s 和 end_s 都是视频总秒数（纯数字，end_s 必须大于 start_s；例如字幕 6:32 要写 392，不能写成 632）。
-- 把 overview_add 和 clips_set 放在同一轮工具调用里，并把该轮 assistant 的 content 写成“完成”；系统执行完这轮后会立即收尾，不再额外请求模型。回复正文只写“完成”，不要输出摘要、解释或任何额外文字。
-- 只写材料里能直接确认的内容，不确定的细节直接省略或写得保守一些，不要编造，也不要写“视频里演示了”这类占位句。"#;
+macro_rules! sidebar_bvid_rule {
+    () => {
+        "调用需要 bvid 的工具时可省略或使用当前视频 BV，不要填 BV1 或猜其他编号；默认只围绕当前视频，不主动使用知识库、收藏夹、私信、工作区、画报等无关或有副作用的工具。"
+    };
+}
+const SIDEBAR_BVID_RULE: &str = sidebar_bvid_rule!();
 
-const SIDEBAR_FINAL_GUIDE: &str = r#"你是哔哔姬 AI 陪看的定稿生成器。请根据下面给出的当前视频材料、快速初稿和工具返回结果，生成最终版的视频速览、结构化信息点和整期完整分段。你可以使用和主 Agent 相同的完整工具集（video_keywords、watch_clip、open_video、make_poster、知识库、收藏夹、私信、搜索、工作区等全部可用）。默认只围绕当前视频整理，不主动使用知识库、收藏夹、私信、工作区、画报等与当前视频整理无关的工具，也不要做有副作用的操作。
+const SIDEBAR_QUICK_PROMPT: &str = concat!(
+    r#"你是哔哔姬 AI 陪看的快速初稿生成器。只根据当前视频材料，通过工具写入有把握的粗稿，后续定稿再补充完整：
+- 速览：overview_add 写入 60–150 字摘要（需要时可多段），说明主题和大致内容，不分点编号。
+- 分段：clips_set 提交覆盖整期的粗略分段（0 秒到片尾连续覆盖、首尾相接，3–6 段；很短的视频 1–3 段），每段 title 简短点题、reason 一句话总结。
+- 时间用视频总秒数（纯数字，end_s > start_s，例如 6:32 写 392）。
+- 把 overview_add 和 clips_set 放在同一轮调用，并把该轮 assistant 的 content 写成“完成”；回复正文只写“完成”，不输出摘要或解释。
+- 只写材料能直接确认的内容，不确定的细节省略或写得保守，不编造、不写占位句。
+- "#,
+    sidebar_json_rule!()
+);
 
-工作方式：
-- 初始 JSON 只是快速初稿：有 summary 速览和粗略 clips，insights 为空。保留仍然正确的 id 和内容，在此基础上补充完善成定稿。
-- 先判断现有材料是否足以覆盖整期：如果官方字幕只是节选，必须分段调用 subtitles 读完整期字幕（同一段字幕窗口只读一次，不要重复读取已经覆盖的时间段）；需要评论、弹幕时在同一轮一起读取。材料已经足够时不要为了读取而读取。
-- 没有官方字幕时，不要调用全片 video_keywords 扫描（很慢）；用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面即可，同一段画面不要重复请求。
-- 调用需要 bvid 的工具时使用当前视频 BV 或直接省略，绝对不要填 BV1，也不要猜别的视频编号。
-- 同一轮可以并行发出多个互不依赖的工具调用：需要读取材料时，把同一轮要读的字幕窗口、评论、弹幕一次发完，不要一轮只发一个。材料足够后，在同一轮一次性调用 clips_set、insight_set 和所有需要修改的 overview_*（overview_add / overview_update / overview_remove 可以同轮发出），不要拆成多轮；并在该轮 assistant 的 content 写成“完成”——系统执行完这一轮会立即收尾，不再额外请求模型。如果确实还需要下一轮查看或修改，content 留空；只有不需要调用工具时，也只回复“完成”（这段文字不会展示给用户）。
-- 初始材料已包含视频信息、简介、官方字幕节选和弹幕高能段。需要补全整期内容时，分段调用 subtitles 读取整期字幕，也可用 search_in_video 定位内容转折点；每次修改工具返回里的 state 是最新 JSON（同轮多个修改只在本轮最后一个结果里返回完整 state）。
-- 只通过工具修改内容。回复正文只写“完成”，不要输出摘要、解释或任何额外文字。
+const SIDEBAR_FINAL_GUIDE: &str = concat!(
+    r#"你是哔哔姬 AI 陪看的定稿生成器。你可以使用完整工具集，但默认只整理当前视频："#,
+    sidebar_bvid_rule!(),
+    r#"
+
+工作方式（边读边写）：
+- 当前 JSON 可能是空的（初稿在后台并行生成）：先看 state 里的 overview / clips / insights。已有内容正确时保留原 id 和内容并在此基础上补充。overview 为空先用 overview_add；clips 为空或没有完整覆盖整期时，必须先调用 clips_set 提交覆盖 0 秒到视频结尾的完整 clips 数组，不能用 clip_add / clip_update 在空分段上细化。
+- 读完一块材料或想到一条内容，就立刻用 overview_*、insight_add、clip_add / clip_update 写入，再继续读下一块或思考；修改工具请随想随写、分多轮逐步调用，不要攒到最后一次性批量写入，也不要连续只读不写。已经写入的内容不要重复写。只有确实还需要下一轮查看或修改时 content 留空；全部写完且不再调用工具的最后一轮 content 写成“完成”，系统会直接收尾。
+- 相互独立的读取可同轮并行发出（同一轮把需要的字幕窗口、评论、弹幕一次发完）；每个字幕窗口和每段画面只读一次，不重复已经覆盖的时间段。材料已足够覆盖整期时不要为了读取而读取。
+- 官方字幕只是节选时，分段调用 subtitles 读完整期。没有官方字幕时不要调用全片 video_keywords（很慢），用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面即可。
 
 内容要求：
-- overview 最终写成 2–3 段连贯自然段，合计约 220–380 字（每段 140 字以内），写清视频主题、展开思路、关键内容、亮点和结尾；禁止分点、编号和一行一条要点。
-- insights 用 insight_set 写入：先通读整期内容，看清它真正讲了什么、提供了什么价值，再决定最贴合的组织方式。label、分组标题、要点和详略都由你根据这期内容自拟，具体问题具体分析，不套固定分类或模板；分组按内容本身的逻辑来，不要照时间顺序流水账式复述，也不要为了凑格式硬分组。每条要点要具体、自足（是什么，以及怎么做、为什么、条件、例子、边界），写出这期视频独有的干货、因果、关键细节、反直觉之处和容易被忽略的点，覆盖整期，不遗漏重要信息，不重复，不凑数；用户之后会基于这些信息点继续做衍生 AI 对话。只写材料支持的内容，不得编造；不确定的细节直接省略或注明视频未展开，不要写空泛占位句或免责声明（不要提及“字幕信息有限”之类的话）。
-- clips 是整期视频的完整分段与逐段总结，不是精彩片段摘选：用 clips_set 提交完整的 clips 数组（包含所有段，不要只提交新增或修改的几段），必须从 0 秒到视频结尾连续覆盖，相邻段首尾相接，不留空、不重叠、不漏段。按讲解、内容或情节的真实转折切分，不按固定时长机械均分，也不设数量上限；段数由视频长度和内容密度决定，直到整期每一段都有清晰主题，不要为了凑段数硬拆。初始 clips 只是粗略分段，必须掌握整期内容后用 clips_set 重写为完整分段。
-- 每段必须同时有 start_s 和 end_s（视频总秒数、纯数字，end_s 必须大于 start_s；把 mm:ss 换算成秒：字幕 6:32 要写 392，不能写成 632）。title 用简短标题点明这一段讲什么；reason 用 1 句完整的话总结这一段的核心内容、结论或关键细节（约 20–50 字），不能只写“很精彩”之类的空话。提交前检查：第一段 start_s = 0，最后一段 end_s = 视频总时长，每一段 end_s 等于下一段 start_s；如果 clips_set 返回覆盖或连续性校验错误，按错误指出的空隙、重叠或边界修正后重新提交完整 clips 数组。
-- 同一时间段不要重复切分；段落在完整表达的同时尽量精炼。"#;
+- overview：最终 2–3 段连贯自然段，合计约 220–380 字（每段≤140 字），写清主题、展开思路、关键内容、亮点和结尾；禁止分点、编号或一行一条要点。用 overview_add / overview_update / overview_remove 写入或调整。
+- insights：用 insight_add 逐条写入（section 同名追加、不存在则自动新建；每条含短标题 title 和具体说明 text：是什么、怎么做、为什么、条件、例子或边界）。label、分组和要点都由你根据内容自拟，按内容逻辑组织，不套模板、不按时间流水账、不为了凑格式硬分组；每条要具体自足，写出这期独有的干货、因果、关键细节、反直觉之处和容易被忽略的点，覆盖整期、不重复、不凑数。单条修改用 insight_update（按 state 中的条目 id；也可传 key/value），只有确实需要整体重组或替换全部分组时才用 insight_set（内容多时优先拆条写 insight_add，避免输出过长被截断）。只写材料支持的内容，不编造，不确定的细节直接省略或注明未展开，不写空泛占位句或免责声明（不要提“字幕信息有限”之类的话）；用户之后会基于这些信息点做衍生 AI 对话，要准确、可直接引用。
+- clips：是整期视频的完整分段与逐段总结，不是精彩片段摘选。已有完整分段后，可用 clip_add 在确认的边界插入或切分（自动切开重叠原分段并保持整期连续覆盖），用 clip_update 按 state 里的 id 完善 title / reason；需要整体重写或 clips 为空/未完整覆盖整期时，用 clips_set 提交包含所有段的完整 clips 数组：从 0 秒到视频结尾连续覆盖（第一段 start_s=0，最后一段 end_s=视频总时长，相邻段 end_s=下一段 start_s），不留空、不重叠、不漏段。按真实内容或讲解转折切分，不按固定时长机械均分，不设数量上限，也不为了凑段数硬拆；同一时间段不要重复切分。每段必须同时有 start_s 和 end_s（视频总秒数纯数字，end_s > start_s；mm:ss 先换算：6:32=392），title 简短点题（约≤48 字），reason 用 1 句完整的话（约 20–50 字）总结核心内容、结论或关键细节，不能写空话。若 clips_set 返回覆盖或连续性错误，按错误修正后重新提交完整数组。
+- 工具参数严格 JSON：字符串里的引号优先用中文引号「」或转义 \"，不要直接写未转义的英文双引号；一次修改内容很多时拆成多次小调用（例如逐条 insight_add）；如果工具返回 JSON 解析失败或参数被截断，立即缩小单次写入量重试。
+- 每次修改工具返回里的 state 是最新 JSON（同轮多个修改只在本轮最后一个结果里带完整 state）。只通过工具修改内容，回复正文只写“完成”，不要输出摘要、解释或额外文字。"#
+);
 
-const SIDEBAR_FOLLOWUP_GUIDE: &str = r#"你是哔哔姬 AI 陪看的编辑助手。用户在观看视频时对当前右侧内容提出了补充、修改或问题。请根据当前视频、当前右侧 JSON 和用户的话处理；需要时调用工具更新 JSON。回复正文要尽可能少：能用 1 句确认就不要展开，最多 1 句、尽量不超过 20 字；不要复述 JSON、不要解释过程、不要列出改动。需要回复用户时必须使用 Markdown 格式（按需使用加粗、列表、行内代码等，保持极简）。
-
-规则：
-- 修改速览用 overview_add / overview_update / overview_remove；修改信息点用 insight_set；修改分段必须用 clips_set 提交完整 clips 数组并继续覆盖整期（从 0 秒到片尾、相邻段首尾相接、不留空不重叠），每段同时有 start_s 和 end_s（视频总秒数，mm:ss 要换算成秒，例如 6:32 写 392，不能写 632）。
-- 修改信息点时保留原有正确内容与组织方式，只增改需要的部分；用户要求换一种整理方式时可以重新组织，label、分组和要点由内容或用户要求决定，不套固定分类或模板。
-- 调用需要 bvid 的工具时使用当前视频 BV 或省略，不要填 BV1 或猜别的视频编号。默认只围绕当前视频，用户明确要求时才使用其他工具。
-- 不需要修改 JSON 时直接极简回答用户；需要修改时只通过工具修改，回复正文只做一句极简确认，不要描述修改过程。"#;
+const SIDEBAR_FOLLOWUP_GUIDE: &str = concat!(
+    r#"你是哔哔姬 AI 陪看的编辑助手。用户在观看视频时对当前右侧内容提出补充、修改或问题；只依据当前视频材料，不编造，根据当前右侧 JSON 和用户补充处理，需要时调用工具更新 JSON。
+- 回复极简：能用 1 句确认就不展开，最多 1 句、尽量不超过 20 字；需要回复用户时使用 Markdown 格式（按需加粗/列表/行内代码，保持极简）；不复述 JSON、不解释过程、不列改动。不需要改 JSON 时直接极简回答；需要修改时只通过工具修改，回复正文只做一句极简确认。
+- 修改速览用 overview_add / overview_update / overview_remove；修改单条信息点用 insight_update（按 id，或按 key/value）或 insight_add 新增，整体重构才用 insight_set；修改分段必须用 clips_set 提交完整 clips 数组并继续覆盖整期（从 0 秒到片尾、相邻段首尾相接、不留空不重叠，每段有 start_s / end_s / title / reason，时间为总秒数，mm:ss 先换算：6:32=392）。
+- 修改信息点时保留原有正确内容与组织方式，只增改需要的部分；用户要求换一种整理方式时可重新组织，label、分组和要点由内容或用户要求决定，不套固定分类或模板。
+- "#,
+    sidebar_json_rule!(),
+    "
+- ",
+    sidebar_bvid_rule!()
+);
 
 const SIDEBAR_ASK_SYSTEM: &str = r#"你是哔哔姬的“AI 陪看”助手，正在陪用户看当前视频。根据提供的视频信息、已有速览、字幕和口味记忆回答用户的问题。只使用材料里的事实，信息不足时直接说明，不要编造画面或情节。
 回答简洁、具体、口语化，2–4 句为宜。只输出一个 JSON 对象，不要 Markdown，不要代码块：
@@ -13502,7 +13794,7 @@ fn sidebar_clean_tags(raw: Option<&serde_json::Value>, tname: &str) -> Vec<Strin
     tags
 }
 
-const SIDEBAR_MAX_INSIGHT_SECTIONS: usize = 12;
+const SIDEBAR_MAX_INSIGHT_SECTIONS: usize = 20;
 const SIDEBAR_MAX_INSIGHT_ITEMS: usize = 120;
 
 /// Normalize free-form structured information points. The model chooses the
@@ -13950,8 +14242,17 @@ fn sidebar_next_overview_id(used: &HashSet<String>) -> String {
 }
 
 fn sidebar_clean_block(text: &str, max_chars: usize) -> String {
-    let cleaned = sidebar_strip_disclaimers(&sidebar_clean_text(text.trim()));
-    clip(cleaned.trim(), max_chars)
+    let base = sidebar_clean_text(text.trim());
+    let cleaned = sidebar_strip_disclaimers(&base);
+    let trimmed = cleaned.trim();
+    // Never turn a factual sentence (e.g. "这个视频没有字幕，只有简介")
+    // into an empty field just because it mentions a subtitle keyword.
+    let kept = if trimmed.is_empty() && base.trim().chars().count() >= 12 {
+        base.trim()
+    } else {
+        trimmed
+    };
+    clip(kept, max_chars)
 }
 
 fn sidebar_round_ms(start_s: f64) -> u64 {
@@ -14301,7 +14602,7 @@ fn sidebar_quick_prompt(opened: &OpenedVideo, peaks: &str) -> String {
         user.push_str("\n## 弹幕高能片段\n（当前没有弹幕高能片段，请使用其他现有材料写简短初稿。）\n");
     }
     user.push_str(&format!(
-        "\n请现在通过工具写入这版快速初稿：调用 overview_add 写入 60–150 字摘要，并在同一轮调用 clips_set 提交覆盖整期视频的完整分段——从 0 秒到 {} 秒连续覆盖整期，首尾相接、不留空、不重叠，第一段 start_s 为 0，最后一段 end_s 为 {}，每段写短标题和一句内容总结，时间用视频总秒数。",
+        "\n请立即写入快速初稿：同一轮调用 overview_add 与 clips_set（覆盖 0–{} 秒，首段 start_s=0，末段 end_s={}）。",
         opened.duration_s, opened.duration_s
     ));
     user
@@ -14364,12 +14665,12 @@ fn sidebar_enrich_input(
         }
     }
     if opened.cues.is_empty() {
-        user.push_str("\n## 无字幕提示\n这期视频没有官方字幕：不要调用全片 video_keywords（非常慢）。用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面掌握内容，随后立即完成 clips_set、insight_set 和 overview_* 修改；同一段画面不要重复请求。\n");
+        user.push_str("\n## 无字幕提示\n没有官方字幕：不要调用全片 video_keywords（很慢）。用 comments / danmaku 和最多 4 段不同起点的 watch_clip 掌握内容；每看完一段立即写 overview_* / insight_add，同一段画面不要重复请求；clips 为空时先 clips_set 建立完整分段。\n");
     }
-    user.push_str("\n## 当前初始 JSON（快速初稿，在此基础上补充完善）\n");
+    user.push_str("\n## 当前初始 JSON（初稿可能仍在并行生成；为空时直接从以上材料完成定稿）\n");
     user.push_str(&pretty_json(&state));
     user.push_str(&format!(
-        "\n\n## 本次定稿任务\n请基于以上材料和快速初稿完成定稿，并让右侧 JSON 立刻发生变化：\n- 先判断材料是否覆盖整期。需要补读时在同一轮并行发出所有读取调用（例如覆盖整期的全部 subtitles 窗口；评论、弹幕同轮一起发），每个字幕窗口只读一次，不要重复已经覆盖的时间段。没有官方字幕时不要调用全片 video_keywords（很慢），用 comments / danmaku 和最多 4 段不同起点的 watch_clip 画面即可。\n- 材料足够后，在同一轮一次性调用 clips_set、insight_set 和所有需要修改的 overview_*（overview_update / overview_add / overview_remove 可以同轮发出），不要拆成多轮；并把该轮 assistant 的 content 写成“完成”，系统执行完这轮工具后会直接结束，不再额外请求模型。若还需要下一轮查看，content 留空。\n- 用 clips_set 提交完整的 clips 数组：从 0 秒到视频结尾（{duration} 秒）连续覆盖整期——第一段 start_s = 0，最后一段 end_s = {duration}，相邻段上一段 end_s = 下一段 start_s，不留空、不重叠、不漏段；按真实内容或讲解转折切分，不按固定时长机械均分，不设数量上限；每段 title 简短具体，reason 用 1 句（约 20–50 字）总结这一段的核心内容、结论或关键细节。初始 clips 只是粗略分段，必须掌握整期内容后用 clips_set 重写为完整分段。\n- 用 insight_set 写入结构化信息点：先看清这期视频真正讲了什么、适合按什么维度整理，label、分组和要点都由你自拟，具体问题具体分析，不套固定模板；按内容本身的逻辑组织，不要流水账式复述，写出这期视频独有的干货、因果、关键细节、反直觉之处和它们之间的联系，覆盖整期、不重复不凑数。只写材料支持的内容，不编造，用户会基于这些信息点和分段继续做衍生 AI 对话；信息要具体、准确、可直接引用。\n- clips_set 的 start_s/end_s 都是视频总秒数：字幕或弹幕里的 mm:ss 要先换算成秒，例如 6:32 = 392，不能写成 632；end_s 必须大于 start_s。若 clips_set 返回覆盖或连续性校验错误，必须按错误指出的空隙、重叠或边界修正后重新提交完整 clips 数组，不要只提交片段或留下空档。\n- 当前视频 BV 已在材料中给出；调用需要 bvid 的工具时直接省略 bvid 或用当前视频 BV，绝对不要填 BV1 或猜别的 BV 号。",
+        "\n\n## 本次任务\n基于以上材料渐进完成定稿（已有初稿则保留正确内容并在其上完善）：\n- 先判断材料是否覆盖整期；需要补读时同轮并行发出读取调用（规则见上；每个字幕窗口/每段画面只读一次）。\n- 边读边写：每确认一部分立即用 overview_add / overview_update、insight_add 写入；clips 为空或未完整覆盖时先调用 clips_set 提交 0–{duration} 秒完整 clips 数组，已有完整分段后再用 clip_add / clip_update 细化。\n- 最终 overview 2–3 段约 220–380 字、clips 覆盖 0–{duration} 秒、insights 覆盖整期且不重复不凑数；全部完成后本轮 assistant content 写“完成”，还需下一轮查看或修改时留空。",
         duration = opened.duration_s
     ));
     user
@@ -14465,7 +14766,7 @@ fn sidebar_mutation_tool_definitions() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "insight_set",
-                "description": "写入或整体替换当前视频的结构化信息点分析 insights。先看清整期内容真正讲了什么、有什么价值，再决定最贴合它的组织方式；label、title、分组和条目都由你根据这期内容自拟，具体问题具体分析，不套固定分类或模板。分组按内容本身的逻辑组织，不要照时间顺序流水账式复述或为了凑格式硬分组；每条要点要具体、自足（是什么，以及怎么做、为什么、条件、例子、边界），覆盖整期、不重复不凑数；信息点必须来自视频材料，不得编造；用户之后会基于这些信息点继续做衍生对话，务必完整、准确、可直接引用。",
+                "description": "写入或整体替换当前视频的结构化信息点分析 insights。先看清整期内容真正讲了什么、有什么价值，再决定最贴合它的组织方式；label、title、分组和条目都由你根据这期内容自拟，具体问题具体分析，不套固定分类或模板。分组按内容本身的逻辑组织，不要照时间顺序流水账式复述或为了凑格式硬分组；每条要点要具体、自足（是什么，以及怎么做、为什么、条件、例子、边界），覆盖整期、不重复不凑数；信息点必须来自视频材料，不得编造；用户之后会基于这些信息点继续做衍生对话，务必完整、准确、可直接引用。单次调用不要塞入整期全部要点（内容过长会被输出上限截断导致 JSON 解析失败），优先用 insight_add 分条增量写入；insight_set 仅用于整体重组。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -14500,6 +14801,40 @@ fn sidebar_mutation_tool_definitions() -> serde_json::Value {
         {
             "type": "function",
             "function": {
+                "name": "insight_add",
+                "description": "向结构化信息点 insights 增量插入一条要点：想到一条就立刻调用一次，不用等所有内容想完再整体 insight_set。section 使用已有分组标题会追加到该分组末尾，不存在会自动新建；label / headline 可设置或更新标签与总标题。只有需要整体重组或替换全部分组时才用 insight_set。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "label": { "type": "string", "description": "信息点标签（2–6 字，自拟）。第一次写入时传入；省略则沿用当前标签，首次省略默认为“信息点”" },
+                        "headline": { "type": "string", "description": "所有信息点的总标题（可选）；第一次写入或需要更新时传入，省略沿用当前标题" },
+                        "section": { "type": "string", "description": "分组标题（自拟）；已有同名分组则追加到该组末尾，不存在则自动新建分组" },
+                        "title": { "type": "string", "description": "这条要点的短标题：一句具体、有信息量的短标题" },
+                        "text": { "type": "string", "description": "这条要点的具体说明：做法、原因、条件、细节、依据、例子或边界等" }
+                    },
+                    "required": ["section", "title", "text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "insight_update",
+                "description": "修改当前视频 insights 中已有的一条信息点（按 id 精确更新，只传要改的 title 或 text）。新增信息点用 insight_add，整体重组或替换才用 insight_set。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "要修改的信息点 id（如 si-1-3，来自当前 JSON insights 的条目；也接受 key）" },
+                        "title": { "type": "string", "description": "可选：新的要点短标题" },
+                        "text": { "type": "string", "description": "可选：新的要点说明（也接受 value）" }
+                    },
+                    "required": ["id"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "clips_set",
                 "description": "整体写入当前视频的完整分段（覆盖整期视频，不是精彩片段摘选）。clips 必须从 0 秒开始到最后一段视频总时长结束，按讲解/内容/情节的真实转折切分，相邻段首尾相接（上一段 end_s = 下一段 start_s），不留空、不重叠、不漏段；不设数量上限，段数由视频长度和内容密度决定，不要按固定时长机械均分，也不要为了凑段数硬拆。每段 title 用简短标题点明这一段讲什么，reason 用 1 句完整的话（约 20–50 字）总结这一段的核心内容、结论或关键细节；修改任何分段都必须提交包含所有段的完整 clips 数组。start_s 和 end_s 都是视频总秒数（纯数字），必须把 mm:ss 换算成秒：字幕 6:32 写 392，不能写成 632；end_s 必须大于 start_s；第一段 start_s 必须是 0，最后一段 end_s 必须等于视频总时长。若校验提示有空隙、重叠或未覆盖整期，按错误修正后重新提交完整 clips 数组。",
                 "parameters": {
@@ -14521,6 +14856,39 @@ fn sidebar_mutation_tool_definitions() -> serde_json::Value {
                         }
                     },
                     "required": ["clips"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "clip_add",
+                "description": "在现有完整分段中插入或覆盖一个时间段的片段（增量细化分段）：会自动切开重叠的原分段并保持整期连续覆盖。读到或确认一个段落边界、或想把某个粗略分段改得更准确时，立刻用 clip_add 写入这一段；需要整体重写时才用 clips_set。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "start_s": { "type": "number", "description": "新增/覆盖分段的开始总秒数（纯数字，例如 6:32 写 392，不要写 632）" },
+                        "end_s": { "type": "number", "description": "新增/覆盖分段的结束总秒数（纯数字），必须大于 start_s" },
+                        "title": { "type": "string", "description": "分段标题（4–16 字左右，具体点明这一段讲什么）" },
+                        "reason": { "type": "string", "description": "这一段的内容总结（1 句，约 20–50 字，讲清核心内容、结论或关键细节）" }
+                    },
+                    "required": ["start_s", "end_s", "title", "reason"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "clip_update",
+                "description": "修改已有分段的标题或内容总结；只传需要修改的字段。id 必须原样取自当前 state.clips[].id，不要按秒数猜。时间边界变化请用 clip_add 覆盖区间（当前必须有完整分段），或用 clips_set 整体重写。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "要修改的分段 id，例如 c60000（来自当前 clips 或 clip_add/clips_set 的结果）" },
+                        "title": { "type": "string", "description": "可选：新的分段标题" },
+                        "reason": { "type": "string", "description": "可选：新的分段内容总结（1 句，约 20–50 字）" }
+                    },
+                    "required": ["id"]
                 }
             }
         }
@@ -14803,6 +15171,117 @@ fn sidebar_parse_chapter_clips_set(
 /// Apply one JSON mutation tool call from the enrichment agent. Validation
 /// happens before the arrays change; success bumps `revision` and refreshes
 /// the mirrored `summary` / `highlights` fields used by older callers.
+fn sidebar_available_ids(items: &[serde_json::Value]) -> String {
+    items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn sidebar_available_insight_ids(insights: &serde_json::Value) -> String {
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(sections) = insights.get("sections").and_then(serde_json::Value::as_array) {
+        for section in sections {
+            if let Some(items) = section.get("items").and_then(serde_json::Value::as_array) {
+                for item in items {
+                    if let Some(id) = item.get("id").and_then(serde_json::Value::as_str) {
+                        let id = id.trim();
+                        if !id.is_empty() {
+                            ids.push(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids.join(", ")
+}
+
+fn sidebar_clips_cover_full(clips: &[serde_json::Value], duration_s: f64) -> bool {
+    if clips.is_empty() {
+        return false;
+    }
+    let first = clips
+        .first()
+        .and_then(|item| item.get("start_s"))
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(f64::NAN);
+    let last = clips
+        .last()
+        .and_then(|item| item.get("end_s"))
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(f64::NAN);
+    if !first.is_finite() || !last.is_finite() {
+        return false;
+    }
+    if first > SIDEBAR_CLIP_BOUNDARY_TOLERANCE_S {
+        return false;
+    }
+    if duration_s > 0.0 && last < duration_s - SIDEBAR_CLIP_BOUNDARY_TOLERANCE_S {
+        return false;
+    }
+    for pair in clips.windows(2) {
+        let prev_end = pair[0]
+            .get("end_s")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(f64::NAN);
+        let next_start = pair[1]
+            .get("start_s")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(f64::NAN);
+        if !prev_end.is_finite() || !next_start.is_finite() {
+            return false;
+        }
+        if (next_start - prev_end).abs() > SIDEBAR_CLIP_BOUNDARY_TOLERANCE_S {
+            return false;
+        }
+    }
+    true
+}
+
+fn sidebar_bundle_completion_issues(bundle: Option<&serde_json::Value>) -> Vec<&'static str> {
+    let Some(bundle) = bundle else {
+        return vec!["速览为空", "完整分段未覆盖整期视频", "信息点为空"];
+    };
+    let mut issues = Vec::new();
+    let has_overview = bundle
+        .get("overview")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| !items.is_empty())
+        .unwrap_or(false);
+    if !has_overview {
+        issues.push("速览为空");
+    }
+    let duration_s = bundle
+        .get("duration_s")
+        .and_then(|value| {
+            value
+                .as_f64()
+                .or_else(|| value.as_u64().map(|number| number as f64))
+        })
+        .unwrap_or(0.0);
+    let clips = bundle
+        .get("clips")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !sidebar_clips_cover_full(&clips, duration_s) {
+        issues.push("完整分段未覆盖整期视频");
+    }
+    let (_, insight_items) = sidebar_insight_counts(
+        bundle
+            .get("insights")
+            .unwrap_or(&serde_json::Value::Null),
+    );
+    if insight_items == 0 {
+        issues.push("信息点为空");
+    }
+    issues
+}
+
 fn sidebar_apply_mutation(
     bundle: &mut serde_json::Value,
     tool: &str,
@@ -14846,7 +15325,12 @@ fn sidebar_apply_mutation(
                 let pos = overview
                     .iter()
                     .position(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(after))
-                    .ok_or_else(|| anyhow!("overview_add: after 指定的段落不存在：{after}"))?;
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "overview_add: after 指定的段落不存在：{after}；当前可用 id：{}",
+                            sidebar_available_ids(overview)
+                        )
+                    })?;
                 pos + 1
             };
             overview.insert(insert_at, serde_json::json!({ "id": id, "text": text }));
@@ -14872,10 +15356,11 @@ fn sidebar_apply_mutation(
                 .get_mut("overview")
                 .and_then(serde_json::Value::as_array_mut)
                 .ok_or_else(|| anyhow!("overview 数据损坏"))?;
+            let available = sidebar_available_ids(overview);
             let item = overview
                 .iter_mut()
                 .find(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(id))
-                .ok_or_else(|| anyhow!("overview_update: 段落不存在：{id}"))?;
+                .ok_or_else(|| anyhow!("overview_update: 段落不存在：{id}；当前可用 id：{available}"))?;
             item["text"] = serde_json::Value::String(text);
             serde_json::json!({ "action": "overview_update", "id": id })
         }
@@ -14895,10 +15380,11 @@ fn sidebar_apply_mutation(
             if overview.len() <= 1 {
                 bail!("至少保留一段速览，不能删除最后一段");
             }
+            let available = sidebar_available_ids(overview);
             let pos = overview
                 .iter()
                 .position(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(id))
-                .ok_or_else(|| anyhow!("overview_remove: 段落不存在：{id}"))?;
+                .ok_or_else(|| anyhow!("overview_remove: 段落不存在：{id}；当前可用 id：{available}"))?;
             overview.remove(pos);
             serde_json::json!({ "action": "overview_remove", "id": id })
         }
@@ -14933,6 +15419,197 @@ fn sidebar_apply_mutation(
                 "items": item_count,
             })
         }
+        "insight_add" => {
+            let string_arg = |names: &[&str]| -> String {
+                names
+                    .iter()
+                    .find_map(|name| args.get(*name).and_then(serde_json::Value::as_str))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            };
+            let section_title = sidebar_clean_block(&string_arg(&["section", "section_title", "group", "group_title"]), 40);
+            if section_title.is_empty() {
+                bail!("insight_add 需要 section（分组标题）");
+            }
+            let item_title = sidebar_clean_block(&string_arg(&["title", "point", "point_title", "name"]), 60);
+            let item_text = sidebar_clean_block(&string_arg(&["text", "content", "detail"]), 600);
+            if item_title.is_empty() {
+                bail!("insight_add 需要要点短标题 title");
+            }
+            if item_text.is_empty() {
+                bail!("insight_add 需要要点说明 text");
+            }
+            let mut insights = sidebar_normalize_insights(
+                &bundle
+                    .get("insights")
+                    .filter(|value| !value.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({ "label": "信息点", "title": "", "sections": [] })),
+            );
+            let label_arg = sidebar_clean_block(&string_arg(&["label"]), 20);
+            if !label_arg.is_empty() {
+                insights["label"] = serde_json::Value::String(label_arg);
+            }
+            let headline_arg = sidebar_clean_block(&string_arg(&["headline", "insight_title", "overall_title"]), 80);
+            if !headline_arg.is_empty() {
+                insights["title"] = serde_json::Value::String(headline_arg);
+            }
+            if !insights.get("sections").map(serde_json::Value::is_array).unwrap_or(false) {
+                insights["sections"] = serde_json::Value::Array(Vec::new());
+            }
+            let sections = insights["sections"].as_array_mut().expect("sections array");
+            let target_index = sections.iter().position(|section| {
+                section
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    == Some(section_title.as_str())
+            });
+            let target_index = if let Some(index) = target_index {
+                index
+            } else {
+                if sections.len() >= SIDEBAR_MAX_INSIGHT_SECTIONS {
+                    let names = sections
+                        .iter()
+                        .filter_map(|section| section.get("title").and_then(serde_json::Value::as_str))
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    bail!(
+                        "insight_add 分组数量已达上限 {}（当前分组：{}），请继续写到已有分组或改用 insight_set 精简合并",
+                        SIDEBAR_MAX_INSIGHT_SECTIONS,
+                        names
+                    );
+                }
+                sections.push(serde_json::json!({ "title": section_title, "items": [] }));
+                sections.len() - 1
+            };
+            // Duplicate detection across every section; a repeated point is a
+            // model loop smell and should be rejected instead of silently added.
+            for section in sections.iter() {
+                if let Some(items) = section.get("items").and_then(serde_json::Value::as_array) {
+                    for item in items {
+                        let existing_title = item.get("title").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+                        let existing_text = item.get("text").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+                        if existing_title == item_title && existing_text == item_text {
+                            bail!("insight_add: 这条信息点已经存在，不要重复写入；请继续写入下一条或读取下一段材料");
+                        }
+                    }
+                }
+            }
+            let before_items: usize = sections
+                .iter()
+                .map(|section| {
+                    section
+                        .get("items")
+                        .and_then(serde_json::Value::as_array)
+                        .map(Vec::len)
+                        .unwrap_or(0)
+                })
+                .sum();
+            if before_items >= SIDEBAR_MAX_INSIGHT_ITEMS {
+                bail!("insight_add 信息点数量已达上限 {}", SIDEBAR_MAX_INSIGHT_ITEMS);
+            }
+            let target = &mut sections[target_index];
+            if !target.get("items").map(serde_json::Value::is_array).unwrap_or(false) {
+                target["items"] = serde_json::Value::Array(Vec::new());
+            }
+            target["items"]
+                .as_array_mut()
+                .expect("target items array")
+                .push(serde_json::json!({ "title": item_title, "text": item_text }));
+            let insights = sidebar_normalize_insights(&insights);
+            let (section_count, item_count) = sidebar_insight_counts(&insights);
+            let label = insights.get("label").and_then(serde_json::Value::as_str).unwrap_or("信息点").to_string();
+            bundle["insights"] = insights;
+            serde_json::json!({
+                "action": "insight_add",
+                "label": label,
+                "title": item_title,
+                "section": section_title,
+                "sections": section_count,
+                "items": item_count,
+            })
+        }
+        "insight_update" => {
+            let string_arg = |names: &[&str]| -> String {
+                names
+                    .iter()
+                    .find_map(|name| args.get(*name).and_then(serde_json::Value::as_str))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            };
+            let id = string_arg(&["id", "key", "item_id"]);
+            if id.is_empty() {
+                bail!("insight_update 缺少 id");
+            }
+            let item_title = sidebar_clean_block(&string_arg(&["title", "name"]), 60);
+            let item_text = sidebar_clean_block(&string_arg(&["text", "value", "content", "detail"]), 600);
+            if item_title.is_empty() && item_text.is_empty() {
+                bail!("insight_update 至少需要 title 或 text");
+            }
+            let mut insights = sidebar_normalize_insights(
+                &bundle
+                    .get("insights")
+                    .filter(|value| !value.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({ "label": "信息点", "title": "", "sections": [] })),
+            );
+            let available = sidebar_available_insight_ids(&insights);
+            let mut found = false;
+            if let Some(sections) = insights.get_mut("sections").and_then(serde_json::Value::as_array_mut) {
+                for section in sections {
+                    if let Some(items) = section.get_mut("items").and_then(serde_json::Value::as_array_mut) {
+                        for item in items {
+                            if item.get("id").and_then(serde_json::Value::as_str).map(str::trim) == Some(id.as_str()) {
+                                if !item_title.is_empty() {
+                                    item["title"] = serde_json::Value::String(item_title.clone());
+                                }
+                                if !item_text.is_empty() {
+                                    item["text"] = serde_json::Value::String(item_text.clone());
+                                }
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !found {
+                bail!("insight_update: 信息点不存在：{id}；当前可用 id：{available}");
+            }
+            let insights = sidebar_normalize_insights(&insights);
+            let label = insights.get("label").and_then(serde_json::Value::as_str).unwrap_or("信息点").to_string();
+            let updated_title = insights
+                .get("sections")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|sections| {
+                    sections.iter().find_map(|section| {
+                        section
+                            .get("items")
+                            .and_then(serde_json::Value::as_array)
+                            .and_then(|items| {
+                                items.iter().find_map(|item| {
+                                    if item.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str()) {
+                                        item.get("title").and_then(serde_json::Value::as_str).map(str::to_string)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                    })
+                })
+                .unwrap_or_default();
+            bundle["insights"] = insights;
+            serde_json::json!({
+                "action": "insight_update",
+                "id": id,
+                "title": updated_title,
+                "label": label,
+            })
+        }
         "clips_set" => {
             let clips = sidebar_parse_chapter_clips_set(args, duration_s)?;
             let count = clips.len();
@@ -14948,6 +15625,189 @@ fn sidebar_apply_mutation(
                 "count": count,
                 "last_end_s": last_end,
             })
+        }
+        "clip_add" => {
+            let start_raw = sidebar_parse_time(args.get("start_s"))
+                .ok_or_else(|| anyhow!("clip_add 的 start_s 无效（需要视频总秒数，例如 6:32 写 392）"))?;
+            let end_raw = sidebar_parse_time(args.get("end_s"))
+                .ok_or_else(|| anyhow!("clip_add 的 end_s 无效（需要视频总秒数）"))?;
+            if !start_raw.is_finite() || start_raw < 0.0 {
+                bail!("clip_add 的 start_s 无效");
+            }
+            if !end_raw.is_finite() {
+                bail!("clip_add 的 end_s 无效");
+            }
+            if duration_s > 0.0 {
+                if start_raw > duration_s + 1.0 {
+                    bail!("clip_add 的 start_s 超出视频时长 {duration_s} 秒");
+                }
+                if end_raw > duration_s + 1.0 {
+                    bail!("clip_add 的 end_s 超出视频时长 {duration_s} 秒");
+                }
+            }
+            let start = if duration_s > 0.0 { start_raw.min(duration_s) } else { start_raw };
+            let end = if duration_s > 0.0 { end_raw.min(duration_s) } else { end_raw };
+            if end <= start + 0.25 {
+                bail!("clip_add 的 end_s 必须大于 start_s，且每段都要有实际时长");
+            }
+            let title = sidebar_clean_block(
+                args.get("title")
+                    .or_else(|| args.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+                SIDEBAR_CLIP_TITLE_MAX,
+            );
+            if title.is_empty() {
+                bail!("clip_add 的 title 不能为空");
+            }
+            let reason = sidebar_clean_block(
+                args.get("reason")
+                    .or_else(|| args.get("summary"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+                SIDEBAR_CLIP_REASON_MAX,
+            );
+            if reason.is_empty() {
+                bail!("clip_add 的 reason 不能为空：用 1 句话总结这一段讲了什么");
+            }
+            let existing = bundle
+                .get("clips")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if !sidebar_clips_cover_full(&existing, duration_s) {
+                bail!(
+                    "clip_add 需要已有完整分段作为基础：当前 clips 为空或未完整覆盖整期。请立即调用 clips_set 提交从 0 到 {} 秒覆盖整期的完整 clips 数组后再用 clip_add 细化，不要继续调用 clip_add / clip_update",
+                    mmss(duration_s.max(0.0) as u64)
+                );
+            }
+            let mut rows: Vec<serde_json::Value> = Vec::new();
+            for item in existing {
+                let old_start = item.get("start_s").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                let old_end = item.get("end_s").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                if old_end <= start + 0.05 || old_start >= end - 0.05 {
+                    rows.push(item);
+                    continue;
+                }
+                if old_start < start - 0.25 {
+                    let mut left = item.clone();
+                    left["end_s"] = serde_json::Value::from(sidebar_round_seconds(start));
+                    rows.push(left);
+                }
+                if old_end > end + 0.25 {
+                    let mut right = item.clone();
+                    right["start_s"] = serde_json::Value::from(sidebar_round_seconds(end));
+                    right["id"] = serde_json::Value::String(String::new());
+                    rows.push(right);
+                }
+            }
+            let mut used: HashSet<String> = rows
+                .iter()
+                .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect();
+            let new_id = sidebar_choose_id(
+                &format!("c{}", sidebar_round_ms(start)),
+                &mut used,
+            );
+            rows.push(serde_json::json!({
+                "id": new_id,
+                "start_s": sidebar_round_seconds(start),
+                "end_s": sidebar_round_seconds(end),
+                "title": title,
+                "reason": reason,
+            }));
+            sidebar_sort_clips(&mut rows);
+            sidebar_assign_clip_ids(&mut rows);
+            // Snap the split boundaries so the partition remains exact.
+            if let Some(first) = rows.first_mut() {
+                first["start_s"] = serde_json::Value::from(0.0);
+            }
+            if duration_s > 0.0 {
+                if let Some(last) = rows.last_mut() {
+                    last["end_s"] = serde_json::Value::from(sidebar_round_seconds(duration_s));
+                }
+            }
+            for index in 0..rows.len().saturating_sub(1) {
+                let boundary = sidebar_round_seconds(
+                    rows[index]
+                        .get("end_s")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0),
+                );
+                rows[index]["end_s"] = serde_json::Value::from(boundary);
+                rows[index + 1]["start_s"] = serde_json::Value::from(boundary);
+            }
+            let actual_id = rows
+                .iter()
+                .find(|item| {
+                    item.get("start_s").and_then(serde_json::Value::as_f64).map(|v| (v - sidebar_round_seconds(start)).abs() < 0.02).unwrap_or(false)
+                        && item.get("title").and_then(serde_json::Value::as_str) == Some(title.as_str())
+                })
+                .and_then(|item| item.get("id").and_then(serde_json::Value::as_str))
+                .unwrap_or(&new_id)
+                .to_string();
+            let count = rows.len();
+            bundle["clips"] = serde_json::Value::Array(rows);
+            bundle["clips_mode"] = serde_json::Value::String(SIDEBAR_CLIPS_MODE_CHAPTERS.to_string());
+            serde_json::json!({
+                "action": "clip_add",
+                "id": actual_id,
+                "count": count,
+                "start_s": sidebar_round_seconds(start),
+                "end_s": sidebar_round_seconds(end),
+            })
+        }
+        "clip_update" => {
+            let id = args
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if id.is_empty() {
+                bail!("clip_update 缺少 id");
+            }
+            let clips = bundle
+                .get_mut("clips")
+                .and_then(serde_json::Value::as_array_mut)
+                .ok_or_else(|| anyhow!("clip_update: 当前没有分段"))?;
+            if clips.is_empty() {
+                bail!("clip_update: 当前没有分段");
+            }
+            let title = sidebar_clean_block(
+                args.get("title")
+                    .or_else(|| args.get("name"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+                SIDEBAR_CLIP_TITLE_MAX,
+            );
+            let reason = sidebar_clean_block(
+                args.get("reason")
+                    .or_else(|| args.get("summary"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+                SIDEBAR_CLIP_REASON_MAX,
+            );
+            if title.is_empty() && reason.is_empty() {
+                bail!("clip_update 至少需要 title 或 reason");
+            }
+            let available = sidebar_available_ids(clips);
+            let target = clips
+                .iter_mut()
+                .find(|item| item.get("id").and_then(serde_json::Value::as_str).map(str::trim) == Some(id.as_str()))
+                .ok_or_else(|| {
+                    anyhow!("clip_update: 分段不存在：{id}；当前可用 id：{available}。id 必须原样取自当前 state.clips[].id，不要按秒数猜")
+                })?;
+            if !title.is_empty() {
+                target["title"] = serde_json::Value::String(title);
+            }
+            if !reason.is_empty() {
+                target["reason"] = serde_json::Value::String(reason);
+            }
+            serde_json::json!({ "action": "clip_update", "id": id })
         }
         _ => bail!("未知的 sidebar 修改工具：{tool}"),
     };
@@ -14969,6 +15829,141 @@ fn sidebar_apply_mutation(
         "result": result,
         "state": state,
     }))
+}
+
+fn decode_sidebar_image_data_url(raw: &str) -> Option<(Vec<u8>, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (mime, encoded) = if let Some(rest) = trimmed.strip_prefix("data:") {
+        let (meta, payload) = rest.split_once(',')?;
+        (
+            meta.split(';')
+                .next()
+                .unwrap_or("image/png")
+                .to_ascii_lowercase(),
+            payload,
+        )
+    } else {
+        ("image/png".to_string(), trimmed)
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let ext = if mime.contains("jpeg") || mime.contains("jpg") {
+        "jpg"
+    } else if mime.contains("webp") {
+        "webp"
+    } else {
+        "png"
+    };
+    Some((bytes, ext.to_string()))
+}
+
+fn sidebar_numeric_turn_id(id: &str, suffix: &str) -> bool {
+    let Some(rest) = id.strip_prefix("side-") else {
+        return false;
+    };
+    let Some(number) = rest.strip_suffix(suffix) else {
+        return false;
+    };
+    !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn sidebar_is_qa_user_step(step: &AgentStepView) -> bool {
+    step.kind == "user"
+        && (step.id.starts_with("side-user-") || sidebar_numeric_turn_id(&step.id, "-user"))
+}
+
+fn sidebar_is_qa_reply_step(step: &AgentStepView) -> bool {
+    step.kind == "assistant"
+        && (step.id.starts_with("side-reply-") || sidebar_numeric_turn_id(&step.id, "-reply"))
+}
+
+fn sidebar_qa_process_item(step: &AgentStepView) -> serde_json::Value {
+    serde_json::json!({
+        "id": step.id,
+        "kind": step.kind,
+        "title": step.title,
+        "meta": step.meta,
+        "state": step.state,
+        "detail": clip(&step.detail, 240),
+        "thinking": clip(&step.thinking, 4000),
+        "tool": step.tool,
+    })
+}
+
+fn sidebar_qa_items_from_steps(steps: &[AgentStepView]) -> Vec<serde_json::Value> {
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    let mut pending_process: Vec<serde_json::Value> = Vec::new();
+    for step in steps {
+        if sidebar_is_qa_user_step(step) {
+            let text = if !step.thinking.trim().is_empty() {
+                step.thinking.trim().to_string()
+            } else {
+                step.detail.trim().to_string()
+            };
+            let images: Vec<serde_json::Value> = step
+                .images
+                .iter()
+                .map(|image| {
+                    serde_json::json!({
+                        "key": image.key,
+                        "label": image.label,
+                    })
+                })
+                .collect();
+            items.push(serde_json::json!({
+                "id": step.id,
+                "role": "user",
+                "text": clip(&text, 2000),
+                "at": step.at,
+                "images": images,
+            }));
+            pending_process.clear();
+            continue;
+        }
+        if sidebar_is_qa_reply_step(step) {
+            let mut text = if !step.thinking.trim().is_empty() {
+                step.thinking.trim().to_string()
+            } else {
+                step.detail.trim().to_string()
+            };
+            let mut sources: Vec<String> = Vec::new();
+            if let Some((answer, rest)) = text.rsplit_once("\n\n依据：") {
+                sources = rest
+                    .split('·')
+                    .map(str::trim)
+                    .filter(|source| !source.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                text = answer.trim().to_string();
+            }
+            let process = std::mem::take(&mut pending_process);
+            items.push(serde_json::json!({
+                "id": step.id,
+                "role": "assistant",
+                "text": clip(&text, 12_000),
+                "sources": sources,
+                "at": step.at,
+                "process": process,
+            }));
+            continue;
+        }
+        let ask_think = step.kind == "thinking"
+            && step.id.starts_with("side-")
+            && step.id.ends_with("-think");
+        let followup_process = step.id.starts_with("side-follow-")
+            && matches!(
+                step.kind.as_str(),
+                "prompt" | "thinking" | "tool_call" | "tool_result" | "error"
+            );
+        if followup_process || (ask_think && !step.id.starts_with("side-draft-")) {
+            pending_process.push(sidebar_qa_process_item(step));
+        }
+    }
+    items
 }
 
 fn sidebar_ask_input(
@@ -15610,10 +16605,33 @@ fn sidebar_user_messages_mention_bvid(messages: &[serde_json::Value], bvid: &str
     })
 }
 
+/// Tools whose schema accepts a video `bvid` and may default to the current video.
+fn sidebar_tool_accepts_bvid(name: &str) -> bool {
+    matches!(
+        name.trim(),
+        "open_video"
+            | "watch_clip"
+            | "video_keywords"
+            | "make_poster"
+            | "video_peaks"
+            | "related_videos"
+            | "search_in_video"
+            | "up_info"
+            | "up_videos"
+            | "subtitles"
+            | "danmaku"
+            | "comments"
+            | "favorite"
+            | "collect"
+            | "follow"
+    )
+}
+
 /// Sidebar tools run against the current video. Models sometimes leave `bvid`
 /// empty, fill a placeholder like `BV1`, or carry over an unrelated id; bind
 /// those calls to the current video unless the user explicitly named another
-/// valid BV in the conversation.
+/// valid BV in the conversation. `watch_clip` is an independent-capable tool:
+/// an explicit valid other BV is preserved because it can inspect any video.
 fn sidebar_bind_tool_call_bvid(
     call: &mut AgentToolCall,
     current_bvid: &str,
@@ -15623,10 +16641,11 @@ fn sidebar_bind_tool_call_bvid(
     if current.is_empty() {
         return;
     }
+    let call_name = call.name.trim().to_string();
     let mut args: serde_json::Value = if call.arguments.trim().is_empty() {
         serde_json::json!({})
     } else {
-        match serde_json::from_str(&call.arguments) {
+        match parse_tool_arguments_lenient(&call.arguments) {
             Ok(value @ serde_json::Value::Object(_)) => value,
             _ => return,
         }
@@ -15634,8 +16653,7 @@ fn sidebar_bind_tool_call_bvid(
     let Some(obj) = args.as_object_mut() else {
         return;
     };
-    let needs_bvid = obj.contains_key("bvid") || call.name == "watch_clip";
-    if !needs_bvid {
+    if !sidebar_tool_accepts_bvid(&call_name) && !obj.contains_key("bvid") {
         return;
     }
     let raw = obj
@@ -15644,10 +16662,11 @@ fn sidebar_bind_tool_call_bvid(
         .unwrap_or("")
         .trim()
         .to_string();
-    let explicit_other = raw != current
-        && sidebar_bvid_valid(&raw)
-        && sidebar_user_messages_mention_bvid(messages, &raw);
-    if raw != current && !explicit_other {
+    let explicit_other =
+        raw != current && sidebar_bvid_valid(&raw) && sidebar_user_messages_mention_bvid(messages, &raw);
+    let independent_other =
+        call_name == "watch_clip" && raw != current && sidebar_bvid_valid(&raw);
+    if raw != current && !explicit_other && !independent_other {
         obj.insert(
             "bvid".to_string(),
             serde_json::Value::String(current.to_string()),
@@ -15667,7 +16686,8 @@ enum SidebarWatchClipGuard {
 }
 
 fn sidebar_watch_clip_key(call: &AgentToolCall, current_bvid: &str) -> (String, u64) {
-    let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+    let args: serde_json::Value =
+        parse_tool_arguments_lenient(&call.arguments).unwrap_or(serde_json::Value::Null);
     let bvid = args
         .get("bvid")
         .and_then(serde_json::Value::as_str)
@@ -15693,7 +16713,7 @@ fn sidebar_bounded_watch_clip_call(call: &AgentToolCall) -> AgentToolCall {
     if call.name != "watch_clip" {
         return call.clone();
     }
-    let mut args = serde_json::from_str::<serde_json::Value>(&call.arguments)
+    let mut args = parse_tool_arguments_lenient(&call.arguments)
         .unwrap_or_else(|_| serde_json::json!({}));
     let Some(object) = args.as_object_mut() else {
         return call.clone();
@@ -15776,6 +16796,8 @@ fn sidebar_tool_title(tool: &str) -> &'static str {
         "overview_update" => "细化速览段落",
         "overview_remove" => "删除速览段落",
         "insight_set" => "写入信息点",
+        "insight_add" => "插入信息点",
+        "insight_update" => "细化信息点",
         "clips_set" => "写入完整分段",
         "clip_add" => "新增片段导引",
         "clip_update" => "细化片段导引",
@@ -15821,6 +16843,19 @@ fn sidebar_tool_result_detail(tool: &str, args: &serde_json::Value, payload: &se
             )
         }
         "overview_remove" => format!("已删除段落 {}", string_arg("id")),
+        "insight_add" => {
+            let result = payload.get("result").cloned().unwrap_or(serde_json::Value::Null);
+            let section = result.get("section").and_then(serde_json::Value::as_str).unwrap_or("");
+            let title = result.get("title").and_then(serde_json::Value::as_str).unwrap_or("");
+            let items = result.get("items").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            format!("插入信息点 · {} / {} · 共 {items} 条", clip(section, 18), clip(title, 24))
+        }
+        "insight_update" => {
+            let result = payload.get("result").cloned().unwrap_or(serde_json::Value::Null);
+            let id = result.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+            let title = result.get("title").and_then(serde_json::Value::as_str).unwrap_or("");
+            format!("修改信息点 · {id} · {}", clip(title, 60))
+        }
         "insight_set" => {
             let result = payload.get("result").cloned().unwrap_or(serde_json::Value::Null);
             let label = result
@@ -16099,7 +17134,7 @@ fn sidebar_enrich_fallback_prompt(bundle: &serde_json::Value) -> String {
         "insights": bundle.get("insights").cloned().unwrap_or(serde_json::Value::Null),
     });
     format!(
-        "{guide}\n\n## 当前视频\n视频 BV：{bvid}\n标题：{title}\nUP：{up_name}\n时长：{duration_s} 秒\n\n## 当前初始 JSON（快速初稿，在此基础上补充完善）\n{state}\n\n## 本次定稿任务\n请基于以上材料和快速初稿完成定稿：需要补读材料时，在同一轮并行发出所需读取调用（整期字幕窗口一次发完，不重复读取已经覆盖的时间段；无字幕时用 comments / danmaku 和最多 4 段不同起点的 watch_clip，不要调用全片 video_keywords）；材料足够后在同一轮一次性调用 clips_set、insight_set 和所有需要修改的 overview_*，并把该轮 assistant 的 content 写成“完成”。必须达到：overview 2–3 段约 220–380 字；clips 用 clips_set 提交完整的 clips 数组，从 0 秒到视频结尾（{duration_s} 秒）连续覆盖（第一段 start_s = 0，最后一段 end_s = {duration_s}，相邻段上一段 end_s = 下一段 start_s，不留空、不重叠、不设数量上限）；insights 用 insight_set 写入自拟的自由结构，覆盖整期、不重复不凑数。每个分段都写 start_s 和 end_s（视频总秒数，end_s > start_s；例如 6:32 写 392，不能写 632）。调用需要 bvid 的工具时直接省略或使用当前视频 BV，不要填 BV1 或猜别的 BV 号。",
+        "{guide}\n\n## 当前视频\n视频 BV：{bvid}\n标题：{title}\nUP：{up_name}\n时长：{duration_s} 秒\n\n## 当前 JSON\n{state}\n\n## 本次任务\n基于以上材料渐进完成定稿：需要补读时同轮并行发出读取调用（规则见上；每个字幕窗口/每段画面只读一次）；边读边写，每确认一部分立即用 overview_add / overview_update、insight_add 写入；clips 为空或未完整覆盖时先用 clips_set 提交 0–{duration_s} 秒完整 clips 数组，已有完整分段后再用 clip_add / clip_update 细化；全部完成后本轮 assistant content 写“完成”。最终 overview 2–3 段约 220–380 字，clips 覆盖 0–{duration_s} 秒，insights 覆盖整期、不重复不凑数。",
         state = pretty_json(&state),
         guide = SIDEBAR_FINAL_GUIDE
     )
@@ -17697,12 +18732,19 @@ impl FishEngine {
         let args: serde_json::Value = if call.arguments.trim().is_empty() {
             serde_json::json!({})
         } else {
-            serde_json::from_str(&call.arguments)
+            parse_tool_arguments_lenient(&call.arguments)
                 .with_context(|| format!("工具 {} 的参数不是合法 JSON", call.name))?
         };
         match call.name.as_str() {
-            "overview_add" | "overview_update" | "overview_remove" | "insight_set"
-            | "clips_set" => {
+            "overview_add"
+            | "overview_update"
+            | "overview_remove"
+            | "insight_set"
+            | "insight_add"
+            | "insight_update"
+            | "clips_set"
+            | "clip_add"
+            | "clip_update" => {
                 self.sidebar_mutate_bundle(bvid, generation, &call.name, &args)
             }
             other => bail!("未知编辑工具：{other}"),
@@ -17716,7 +18758,11 @@ impl FishEngine {
                 | "overview_update"
                 | "overview_remove"
                 | "insight_set"
+                | "insight_add"
+                | "insight_update"
                 | "clips_set"
+                | "clip_add"
+                | "clip_update"
         )
     }
 
@@ -18110,6 +19156,7 @@ impl FishEngine {
         let mut stopped = false;
         let mut turn_log: Vec<String> = Vec::new();
         let mut last_content = String::new();
+        let mut completion_corrected = false;
         let mut watch_clip_seen: Vec<(String, u64)> = Vec::new();
         while turns < max_turns {
             if !self.sidebar_generation_current(bvid, generation) {
@@ -18282,6 +19329,39 @@ impl FishEngine {
             }
             turn_log.push(tool_summary);
             if tool_calls.is_empty() {
+                if stage == SidebarStage::Final && sidebar_content_marks_done(&asked.content) {
+                    let issues =
+                        sidebar_bundle_completion_issues(self.sidebar_bundle_get(bvid).as_ref());
+                    if !issues.is_empty() {
+                        if !completion_corrected {
+                            completion_corrected = true;
+                            let duration_s = self
+                                .sidebar_bundle_get(bvid)
+                                .and_then(|bundle| {
+                                    bundle
+                                        .get("duration_s")
+                                        .and_then(|value| value.as_u64())
+                                })
+                                .unwrap_or(0);
+                            messages.push(serde_json::json!({
+                                "role": "assistant",
+                                "content": asked.content,
+                            }));
+                            messages.push(serde_json::json!({
+                                "role": "user",
+                                "content": format!(
+                                    "系统检查：定稿尚未满足以下要求：{}。请立即调用所需工具补齐（速览为空用 overview_add；分段为空或未完整覆盖 0–{} 秒时先用 clips_set 提交完整 clips 数组；信息点为空用 insight_add 分批写入），全部补齐后本轮 assistant content 再写“完成”。",
+                                    issues.join("、"),
+                                    duration_s
+                                ),
+                            }));
+                            continue;
+                        }
+                        last_content = asked.content.trim().to_string();
+                        stopped = false;
+                        break;
+                    }
+                }
                 last_content = asked.content.trim().to_string();
                 stopped = true;
                 break;
@@ -18322,7 +19402,7 @@ impl FishEngine {
                 let args_value = if call.arguments.trim().is_empty() {
                     serde_json::json!({})
                 } else {
-                    serde_json::from_str::<serde_json::Value>(&call.arguments)
+                    parse_tool_arguments_lenient(&call.arguments)
                         .unwrap_or_else(|_| serde_json::json!({ "raw": call.arguments }))
                 };
                 let prefix = format!("{step_prefix}-{run_tag}-t{round}-c{index}");
@@ -18414,7 +19494,7 @@ impl FishEngine {
                     let text = clip(
                         &serde_json::to_string(&model_payload)
                             .unwrap_or_else(|_| "{\"ok\":false}".to_string()),
-                        16_000,
+                        32_000,
                     );
                     messages.push(serde_json::json!({
                         "role": "tool",
@@ -18506,7 +19586,7 @@ impl FishEngine {
                             clip(&out.output, 20_000),
                             out.images.clone(),
                             out.bytes,
-                            clip(&out.content, 20_000),
+                            clip(&out.content, 30_000),
                         ),
                         Err(error) => {
                             let message = format!("{error:#}");
@@ -18520,7 +19600,7 @@ impl FishEngine {
                                 clip(&error_json, 8_000),
                                 Vec::new(),
                                 0,
-                                error_json,
+                                clip(&error_json, 20_000),
                             )
                         }
                     };
@@ -18602,22 +19682,47 @@ impl FishEngine {
                     "overview_add" | "overview_update" | "overview_remove"
                 )
             });
-            let round_has_core_mutations = stage == SidebarStage::Final
-                && round_has_overview_mutation
-                && tool_calls.iter().any(|call| call.name == "clips_set")
-                && tool_calls.iter().any(|call| call.name == "insight_set");
             let round_has_draft_mutations = stage == SidebarStage::Draft
                 && round_has_overview_mutation
                 && tool_calls.iter().any(|call| call.name == "clips_set");
-            let early_done = match stage {
-                SidebarStage::Draft => round_has_draft_mutations,
-                SidebarStage::Final => round_has_core_mutations,
-                SidebarStage::Followup => false,
-            };
+            let early_done = stage == SidebarStage::Draft && round_has_draft_mutations;
             if initial_stage
                 && round_all_ok
                 && (sidebar_content_marks_done(&asked.content) || early_done)
             {
+                if stage == SidebarStage::Final {
+                    let issues =
+                        sidebar_bundle_completion_issues(self.sidebar_bundle_get(bvid).as_ref());
+                    if !issues.is_empty() {
+                        if !completion_corrected {
+                            completion_corrected = true;
+                            let duration_s = self
+                                .sidebar_bundle_get(bvid)
+                                .and_then(|bundle| {
+                                    bundle
+                                        .get("duration_s")
+                                        .and_then(|value| value.as_u64())
+                                })
+                                .unwrap_or(0);
+                            messages.push(serde_json::json!({
+                                "role": "user",
+                                "content": format!(
+                                    "系统检查：定稿尚未满足以下要求：{}。请立即调用所需工具补齐（速览为空用 overview_add；分段为空或未完整覆盖 0–{} 秒时先用 clips_set 提交完整 clips 数组；信息点为空用 insight_add 分批写入），全部补齐后本轮 assistant content 再写“完成”。",
+                                    issues.join("、"),
+                                    duration_s
+                                ),
+                            }));
+                            continue;
+                        }
+                        last_content = if asked.content.trim().is_empty() {
+                            "完成".to_string()
+                        } else {
+                            asked.content.trim().to_string()
+                        };
+                        stopped = false;
+                        break;
+                    }
+                }
                 last_content = if asked.content.trim().is_empty() {
                     "完成".to_string()
                 } else {
@@ -18691,14 +19796,21 @@ impl FishEngine {
         if !self.sidebar_generation_current(&bvid, generation) {
             return;
         }
+        let remaining_issues =
+            sidebar_bundle_completion_issues(self.sidebar_bundle_get(&bvid).as_ref());
         let warning = if !mutated {
-            Some("Agent Loop 没有完成任何修改，当前仍为快速初稿，结果不完整；请点「重新分析」重试。")
+            Some("Agent Loop 没有完成任何修改，当前仍为快速初稿，结果不完整；请点「重新分析」重试。".to_string())
         } else if incomplete {
-            Some("Agent Loop 未正常完成（达到轮次上限或模型调用失败），结果可能不完整；请点「重新分析」重试。")
+            Some("Agent Loop 未正常完成（达到轮次上限或模型调用失败），结果可能不完整；请点「重新分析」重试。".to_string())
+        } else if !remaining_issues.is_empty() {
+            Some(format!(
+                "定稿尚未补齐{}，结果不完整；请点「重新分析」重试。",
+                remaining_issues.join("、")
+            ))
         } else {
             None
         };
-        if let Some(text) = warning {
+        if let Some(text) = warning.as_deref() {
             let step = AgentStepView {
                 id: format!("side-enrich-warning-{run_tag}"),
                 at: now_ms(),
@@ -18713,7 +19825,7 @@ impl FishEngine {
             };
             let _ = self.sidebar_upsert_process_steps(&bvid, &[step], None, true);
         }
-        let _ = self.sidebar_set_agent_warning(&bvid, generation, warning);
+        let _ = self.sidebar_set_agent_warning(&bvid, generation, warning.as_deref());
         let updated = self.sidebar_set_phase(&bvid, generation, "ready");
         let revision = updated
             .as_ref()
@@ -19951,14 +21063,21 @@ impl FishEngine {
         if !self.sidebar_generation_current(&bvid, generation) {
             return;
         }
+        let remaining_issues =
+            sidebar_bundle_completion_issues(self.sidebar_bundle_get(&bvid).as_ref());
         let warning = if !mutated {
-            Some("Agent Loop 没有完成任何修改，当前仍为快速初稿，结果不完整；请点「重新分析」重试。")
+            Some("Agent Loop 没有完成任何修改，当前仍为快速初稿，结果不完整；请点「重新分析」重试。".to_string())
         } else if incomplete {
-            Some("Agent Loop 未正常完成（达到轮次上限或模型调用失败），结果可能不完整；请点「重新分析」重试。")
+            Some("Agent Loop 未正常完成（达到轮次上限或模型调用失败），结果可能不完整；请点「重新分析」重试。".to_string())
+        } else if !remaining_issues.is_empty() {
+            Some(format!(
+                "定稿尚未补齐{}，结果不完整；请点「重新分析」重试。",
+                remaining_issues.join("、")
+            ))
         } else {
             None
         };
-        if let Some(text) = warning {
+        if let Some(text) = warning.as_deref() {
             let step = AgentStepView {
                 id: format!("side-enrich-warning-{final_tag}"),
                 at: now_ms(),
@@ -19973,7 +21092,7 @@ impl FishEngine {
             };
             let _ = self.sidebar_upsert_process_steps(&bvid, &[step], None, true);
         }
-        let _ = self.sidebar_set_agent_warning(&bvid, generation, warning);
+        let _ = self.sidebar_set_agent_warning(&bvid, generation, warning.as_deref());
         let Some(updated) = self.sidebar_set_phase(&bvid, generation, "ready") else {
             return;
         };
@@ -20297,6 +21416,29 @@ impl FishEngine {
         scope: &str,
         position_s: f64,
     ) -> Result<serde_json::Value> {
+        self.sidebar_ask_with_image(
+            session,
+            bvid,
+            question,
+            scope,
+            position_s,
+            None,
+            "",
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sidebar_ask_with_image(
+        &self,
+        session: Arc<Session>,
+        bvid: &str,
+        question: &str,
+        scope: &str,
+        position_s: f64,
+        image_data_url: Option<&str>,
+        image_label: &str,
+    ) -> Result<serde_json::Value> {
         let question = question.trim();
         if question.is_empty() {
             bail!("请输入问题");
@@ -20325,14 +21467,76 @@ impl FishEngine {
                 crate::debug_log(&format!("sidebar overview persist failed: {error:#}"));
             }
         }
+        let attachment: Option<(String, AgentImageView)> = match image_data_url
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw) => {
+                let (bytes, ext) = decode_sidebar_image_data_url(raw)
+                    .ok_or_else(|| anyhow!("圈选画面数据无效"))?;
+                if bytes.is_empty() {
+                    bail!("圈选画面为空");
+                }
+                let label = {
+                    let trimmed = image_label.trim();
+                    if trimmed.is_empty() {
+                        format!("圈选画面 · {}", mmss(position.max(0.0) as u64))
+                    } else {
+                        clip(trimmed, 80)
+                    }
+                };
+                let dir = self.sidebar_chat_work_dir(&opened.bvid).join("frames");
+                std::fs::create_dir_all(&dir).context("创建圈选画面目录失败")?;
+                let path = dir.join(format!("frame-{}.{ext}", now_ms()));
+                std::fs::write(&path, &bytes).context("保存圈选画面失败")?;
+                let canonical_url = if raw.starts_with("data:") {
+                    raw.to_string()
+                } else {
+                    format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(&bytes)
+                    )
+                };
+                let view = self.register_agent_image(
+                    path,
+                    &label,
+                    0,
+                    0,
+                    bytes.len() as u64,
+                );
+                Some((canonical_url, view))
+            }
+            None => None,
+        };
         let taste = self.taste_get().unwrap_or_else(|_| serde_json::json!({}));
-        let user = sidebar_ask_input(&opened, bundle.as_ref(), &taste, scope, position, question);
+        let mut user =
+            sidebar_ask_input(&opened, bundle.as_ref(), &taste, scope, position, question);
+        if let Some((_, view)) = attachment.as_ref() {
+            user.push_str(&format!(
+                "\n\n## 圈选画面（图片输入）\n用户随这条提问附上了一张从当前视频截取的圈选画面（{}），图片上已保留用户画出的圈选笔迹，并已作为图片附在本消息中。请先看这张图片再回答或处理，不要忽略图片，也不要声称看不到图片。\n",
+                view.label
+            ));
+        }
         let started = Instant::now();
-        let asked = self
-            .ask(&config, &config.model, SIDEBAR_ASK_SYSTEM, &user, 1_400)
-            .await?;
+        let asked = if let Some((url, _)) = attachment.as_ref() {
+            self.ask_with_image(
+                &config,
+                &config.model,
+                SIDEBAR_ASK_SYSTEM,
+                &user,
+                url,
+                1_400,
+            )
+            .await?
+        } else {
+            self.ask(&config, &config.model, SIDEBAR_ASK_SYSTEM, &user, 1_400)
+                .await?
+        };
         let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let (answer, sources) = sidebar_parse_answer(&asked.content, scope, bundle.is_some());
+        let attachment_meta = attachment
+            .as_ref()
+            .map(|(_, view)| (view.key.clone(), view.label.clone(), view.bytes));
         if let Err(error) = self.record_sidebar_turn(
             &opened,
             &config.model,
@@ -20341,16 +21545,47 @@ impl FishEngine {
             &sources,
             &asked,
             elapsed_ms,
+            attachment_meta.as_ref(),
         ) {
             crate::debug_log(&format!("sidebar chat persist failed: {error:#}"));
         }
-        Ok(serde_json::json!({
+        let mut payload = serde_json::json!({
             "bvid": opened.bvid,
             "scope": scope,
             "answer": answer,
             "sources": sources,
             "model": config.model,
-        }))
+        });
+        if let Some((_, view)) = attachment.as_ref() {
+            payload["image"] = serde_json::json!({
+                "key": view.key,
+                "label": view.label,
+            });
+        }
+        Ok(payload)
+    }
+
+    /// Q&A transcript for the AI sidebar 提问 tab, restored from the video's
+    /// saved sidebar conversation. Image keys are loaded into the live image
+    /// map so `fish.agent.image` can resolve their thumbnails.
+    pub fn sidebar_qa_history(&self, bvid: &str) -> Vec<serde_json::Value> {
+        let bvid = bvid.trim();
+        if bvid.is_empty() {
+            return Vec::new();
+        }
+        let entry_id = sidebar_entry_id(bvid);
+        let Ok(Some(saved)) = self.sidebar_load_saved_entry(&entry_id) else {
+            return Vec::new();
+        };
+        if !saved.images.is_empty() {
+            if let Ok(mut map) = self.agent_images.lock() {
+                for (key, path) in &saved.images {
+                    map.entry(key.clone())
+                        .or_insert_with(|| PathBuf::from(path));
+                }
+            }
+        }
+        sidebar_qa_items_from_steps(&saved.agent.steps)
     }
 
     /// Save or refresh the auto-generated overview in the video's
@@ -20412,6 +21647,7 @@ impl FishEngine {
     /// conversation. If that history entry is currently loaded in the main
     /// Agent chat slot, refresh the live slot too so switching away later
     /// cannot persist a stale copy over this turn.
+    #[allow(clippy::too_many_arguments)]
     fn record_sidebar_turn(
         &self,
         opened: &OpenedVideo,
@@ -20421,6 +21657,7 @@ impl FishEngine {
         sources: &[String],
         asked: &Asked,
         elapsed_ms: u64,
+        image: Option<&(String, String, u64)>,
     ) -> Result<()> {
         let entry_id = sidebar_entry_id(&opened.bvid);
         let _guard = self
@@ -20448,6 +21685,23 @@ impl FishEngine {
             elapsed_ms,
             now_ms(),
         );
+        if let Some((key, label, bytes)) = image {
+            if let Some(step) = saved
+                .agent
+                .steps
+                .iter_mut()
+                .rev()
+                .find(|step| sidebar_is_qa_user_step(step))
+            {
+                step.images.push(AgentImageView {
+                    key: key.clone(),
+                    label: label.clone(),
+                    width: 0,
+                    height: 0,
+                    bytes: *bytes,
+                });
+            }
+        }
         self.sidebar_capture_images(&mut saved);
         self.persist_sidebar_chat(&saved)?;
         self.sidebar_sync_live(&saved);
@@ -21389,9 +22643,10 @@ fn parse_ask_response(text: &str) -> Result<AgentAsk> {
     let tool_calls = message
         .tool_calls
         .into_iter()
+        .filter(|call| is_valid_tool_name(&call.function.name))
         .map(|call| AgentToolCall {
             id: call.id,
-            name: call.function.name,
+            name: call.function.name.trim().to_string(),
             arguments: call.function.arguments,
         })
         .collect::<Vec<_>>();
@@ -21482,8 +22737,9 @@ impl AgentStreamAccum {
                 if !call.id.is_empty() {
                     slot.id = call.id;
                 }
-                if !call.function.name.is_empty() {
-                    slot.name = call.function.name;
+                let streamed_name = call.function.name.trim();
+                if is_valid_tool_name(streamed_name) {
+                    slot.name = streamed_name.to_string();
                 }
                 if !call.function.arguments.is_empty() {
                     slot.arguments.push_str(&call.function.arguments);
@@ -21506,7 +22762,7 @@ impl AgentStreamAccum {
         } = self;
         let tool_calls: Vec<AgentToolCall> = tool_calls
             .into_values()
-            .filter(|call| !call.name.trim().is_empty() || !call.arguments.trim().is_empty())
+            .filter(|call| is_valid_tool_name(&call.name))
             .collect();
         let reasoning_chars = reasoning.chars().count();
         if content.trim().is_empty() && tool_calls.is_empty() {
@@ -21687,18 +22943,246 @@ fn redact_image_data(value: &mut serde_json::Value) {
     }
 }
 
-fn parse_tool_arguments(raw: &str) -> Result<serde_json::Value> {
+fn is_valid_tool_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("null")
+}
+
+fn saved_chat_sidebar_bvid(saved: &SavedChat) -> Option<String> {
+    if let Some(bvid) = saved
+        .sidebar_bundle
+        .as_ref()
+        .and_then(|bundle| bundle.get("bvid"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|bvid| !bvid.is_empty())
+    {
+        return Some(bvid.to_string());
+    }
+    let agent_bvid = saved.agent.bvid.trim();
+    if !agent_bvid.is_empty() {
+        return Some(agent_bvid.to_string());
+    }
+    saved
+        .id
+        .strip_prefix("sidebar-")
+        .map(str::trim)
+        .filter(|bvid| !bvid.is_empty())
+        .map(str::to_string)
+}
+
+fn canonical_or_absolute(path: &Path) -> Option<PathBuf> {
+    if let Ok(value) = std::fs::canonicalize(path) {
+        return Some(value);
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = path;
+    while !cursor.exists() {
+        suffix.push(cursor.file_name()?.to_os_string());
+        cursor = cursor.parent()?;
+    }
+    let mut base = std::fs::canonicalize(cursor).ok()?;
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    Some(base)
+}
+
+/// Only delete work dirs/images created under the app's own temp roots; a
+/// saved row must never be able to point retention at an arbitrary folder.
+fn generated_agent_path_allowed(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let Some(resolved) = canonical_or_absolute(path) else {
+        return false;
+    };
+    let temp = std::env::temp_dir();
+    for name in [
+        "bibiagent-fish-chat",
+        "bibiagent-fish-agent",
+        "bibiagent-fish-active",
+    ] {
+        let root = temp.join(name);
+        let Some(root_resolved) = canonical_or_absolute(&root) else {
+            continue;
+        };
+        if resolved != root_resolved && resolved.starts_with(&root_resolved) {
+            return true;
+        }
+    }
+    false
+}
+
+fn remove_generated_agent_path(path: &Path) {
+    if !generated_agent_path_allowed(path) {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else if meta.is_file() || meta.file_type().is_symlink() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn prune_old_cache_files(
+    dir: &Path,
+    cutoff_ms: i64,
+    extension: Option<&str>,
+    protected_bvids: &HashSet<String>,
+    frame_cache: bool,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some(ext) = extension {
+            if !name.ends_with(ext) {
+                continue;
+            }
+        }
+        let protected = if frame_cache {
+            protected_bvids.iter().any(|bvid| {
+                let safe = sidebar_safe_id(bvid);
+                !safe.is_empty() && name.starts_with(&format!("v1-{safe}-"))
+            })
+        } else {
+            let stem = name.strip_suffix(".json").unwrap_or(&name);
+            protected_bvids
+                .iter()
+                .any(|bvid| sidebar_safe_id(bvid) == stem)
+        };
+        if protected {
+            continue;
+        }
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_millis().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
+        if modified_ms > 0 && modified_ms < cutoff_ms && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Parse strict JSON, retrying after escaping unescaped inner double quotes and
+/// raw control characters. Unlike `parse_tool_arguments` it never closes a
+/// truncated object.
+fn parse_tool_arguments_lenient(raw: &str) -> Result<serde_json::Value> {
     if raw.trim().is_empty() {
         return Ok(serde_json::json!({}));
     }
     if let Ok(value) = serde_json::from_str(raw) {
         return Ok(value);
     }
+    let repaired = repair_unescaped_json_quotes(raw);
+    serde_json::from_str(&repaired).map_err(|err| anyhow!("工具参数不是 JSON：{err}"))
+}
+
+fn parse_tool_arguments(raw: &str) -> Result<serde_json::Value> {
+    if raw.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    if let Ok(value) = parse_tool_arguments_lenient(raw) {
+        return Ok(value);
+    }
     // DeepSeek can hit the output token ceiling in the middle of a long
     // `quote`/`reasons` string. Close the open string and containers so the
     // fields that did arrive are still usable; a retry is optional.
-    let repaired = repair_truncated_json(raw);
+    let repaired = repair_truncated_json(&repair_unescaped_json_quotes(raw));
     serde_json::from_str(&repaired).map_err(|err| anyhow!("工具参数不是 JSON：{err}"))
+}
+
+/// Escape double quotes/newlines that appear inside JSON string values without
+/// a backslash (common in Chinese text such as 做"咕"音). Quotes followed by
+/// structural punctuation remain closing quotes.
+fn repair_unescaped_json_quotes(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len() + 16);
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_string {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if ch == '\\' {
+                out.push(ch);
+                escaped = true;
+                i += 1;
+                continue;
+            }
+            if ch == '"' {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                let next = chars.get(j).copied();
+                if matches!(next, None | Some(',') | Some('}') | Some(']') | Some(':')) {
+                    in_string = false;
+                    out.push(ch);
+                } else {
+                    out.push_str("\\\"");
+                }
+                i += 1;
+                continue;
+            }
+            match ch {
+                '\n' => {
+                    out.push_str("\\n");
+                    i += 1;
+                    continue;
+                }
+                '\r' => {
+                    out.push_str("\\r");
+                    i += 1;
+                    continue;
+                }
+                '\t' => {
+                    out.push_str("\\t");
+                    i += 1;
+                    continue;
+                }
+                control if (control as u32) < 0x20 => {
+                    out.push_str(&format!("\\u{:04x}", control as u32));
+                    i += 1;
+                    continue;
+                }
+                other => out.push(other),
+            }
+            i += 1;
+        } else {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Best-effort repair for a JSON object cut off by the token limit. It only
@@ -21853,6 +23337,35 @@ fn pretty_json(value: &serde_json::Value) -> String {
 
 /// The exact OpenAI-compatible body sent to DeepSeek. `ask` posts it and the
 /// transcript prints the same object as the thinking card's request.
+fn deepseek_multimodal_request(
+    model: &str,
+    system: &str,
+    user: &str,
+    image_data_url: &str,
+    max_tokens: u32,
+) -> serde_json::Value {
+    let mut messages = Vec::new();
+    if !system.trim().is_empty() {
+        messages.push(serde_json::json!({ "role": "system", "content": system }));
+    }
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": [
+            { "type": "text", "text": user },
+            { "type": "image_url", "image_url": { "url": image_data_url, "detail": "high" } }
+        ]
+    }));
+    serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "response_format": { "type": "json_object" },
+        "temperature": 0.3,
+        "max_tokens": max_tokens,
+        "thinking": { "type": "disabled" },
+        "stream": false,
+    })
+}
+
 fn deepseek_request(model: &str, system: &str, user: &str, max_tokens: u32) -> serde_json::Value {
     let mut messages = Vec::new();
     if !system.trim().is_empty() {
@@ -26355,9 +27868,9 @@ mod tests {
         assert!(SIDEBAR_QUICK_PROMPT.contains("overview_add"));
         assert!(SIDEBAR_QUICK_PROMPT.contains("clips_set"));
         assert!(SIDEBAR_QUICK_PROMPT.contains("通过工具"));
-        assert!(SIDEBAR_QUICK_PROMPT.contains("完整分段"));
-        assert!(SIDEBAR_QUICK_PROMPT.contains("6:32 要写 392"));
-        assert!(SIDEBAR_QUICK_PROMPT.contains("不能写成 632"));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("粗略分段"));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("6:32 写 392"));
+        assert!(SIDEBAR_QUICK_PROMPT.contains("end_s > start_s"));
         assert!(!SIDEBAR_QUICK_PROMPT.contains("insights"));
         assert!(!SIDEBAR_QUICK_PROMPT.contains("信息点"));
         assert!(!SIDEBAR_QUICK_PROMPT.contains("\"label\""));
@@ -26374,19 +27887,19 @@ mod tests {
         }
         assert!(SIDEBAR_FINAL_GUIDE.contains("overview_add"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("clips_set"));
-        assert!(!SIDEBAR_FINAL_GUIDE.contains("clip_update"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("clip_update"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("220–380"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("不设数量上限"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("insight_set"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("完整分段"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("不留空、不重叠"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("自拟"));
-        assert!(SIDEBAR_FINAL_GUIDE.contains("具体问题具体分析"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("按内容逻辑组织"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("衍生 AI 对话"));
-        assert!(SIDEBAR_FINAL_GUIDE.contains("字幕 6:32 要写 392"));
-        assert!(SIDEBAR_FINAL_GUIDE.contains("不能写成 632"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("6:32=392"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("end_s > start_s"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("content 写成“完成”"));
-        assert!(SIDEBAR_FINAL_GUIDE.contains("不要提及“字幕信息有限”"));
+        assert!(SIDEBAR_FINAL_GUIDE.contains("不要提“字幕信息有限”"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("video_keywords"));
         assert!(SIDEBAR_FINAL_GUIDE.contains("完整工具"));
         assert!(!SIDEBAR_FINAL_GUIDE.contains("\"verdict\""));
@@ -26642,7 +28155,7 @@ mod tests {
             "choices": [{
                 "message": {
                     "role": "assistant",
-                    "content": "",
+                    "content": "完成",
                     "tool_calls": [
                         {"id": "call_1", "type": "function", "function": {
                             "name": "overview_update",
@@ -26847,8 +28360,8 @@ mod tests {
         let quick = sidebar_quick_prompt(&opened, "");
         assert!(quick.contains("[6:32 = 392s] 这个关门换景的微缩书屋"));
         assert!(quick.contains("[10:32 = 632s] 然后这个手臂"));
-        assert!(quick.contains("6:32 要写 392"));
-        assert!(quick.contains("覆盖整期视频的完整分段"));
+        assert!(quick.contains("6:32 写 392"));
+        assert!(quick.contains("覆盖整期的粗略分段"));
         assert!(quick.contains("764 秒"));
 
         let draft = serde_json::json!({
@@ -26867,7 +28380,7 @@ mod tests {
         assert!(enrich.contains("不设数量上限"));
         assert!(enrich.contains("clips_set"));
         assert!(enrich.contains("6:32 = 392"));
-        assert!(enrich.contains("不能写成 632"));
+        assert!(enrich.contains("6:32=392"));
         assert!(enrich.contains("764"));
         assert!(enrich.contains("不留空、不重叠"));
 
@@ -26877,8 +28390,10 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["function"]["name"].as_str())
             .collect();
-        assert!(!names.contains(&"clip_add"));
-        assert!(!names.contains(&"clip_update"));
+        assert!(names.contains(&"clip_add"));
+        assert!(names.contains(&"clip_update"));
+        assert!(names.contains(&"insight_add"));
+        assert!(names.contains(&"insight_update"));
         assert!(!names.contains(&"clip_remove"));
         let clips_set = functions
             .iter()
@@ -27735,6 +29250,10 @@ mod tests {
                         {"id": "call_4", "type": "function", "function": {
                             "name": "clips_set",
                             "arguments": "{\"clips\":[{\"id\":\"c5000\",\"start_s\":0,\"end_s\":30,\"title\":\"开场\",\"reason\":\"开场与问题\"},{\"id\":\"c35000\",\"start_s\":30,\"end_s\":80,\"title\":\"中段反转\",\"reason\":\"数据对比\"},{\"id\":\"c60000\",\"start_s\":80,\"end_s\":120,\"title\":\"结尾落点\",\"reason\":\"给出具体建议\"}]}"
+                        }},
+                        {"id": "call_5", "type": "function", "function": {
+                            "name": "insight_set",
+                            "arguments": "{\"label\":\"拆解\",\"title\":\"核心拆解\",\"sections\":[{\"title\":\"方法\",\"items\":[{\"title\":\"先抛问题\",\"text\":\"开场先抛问题，再给结论。\"}]}]}"
                         }}
                     ]
                 },
@@ -27901,7 +29420,7 @@ mod tests {
             .iter()
             .filter(|(id, kind, _)| id.starts_with("side-enrich-") && kind == "tool_call")
             .collect();
-        assert_eq!(call_rows.len(), 4, "running tool calls are not duplicated");
+        assert_eq!(call_rows.len(), 5, "running tool calls are not duplicated");
         assert!(
             call_rows.iter().all(|(_, _, state)| state == "ok"),
             "every tool call ends in the completed state"
@@ -27961,7 +29480,8 @@ mod tests {
             .sidebar_bundle_get(bvid)
             .expect("enriched bundle");
         assert_eq!(bundle["phase"], "ready");
-        assert_eq!(bundle["revision"], 7);
+        assert!(bundle.get("agent_warning").is_none(), "complete finalize must not warn");
+        assert_eq!(bundle["revision"], 8);
         let overview_ids: Vec<&str> = bundle["overview"]
             .as_array()
             .expect("overview")
@@ -28055,7 +29575,7 @@ mod tests {
         .expect("parse saved enrich chat");
         let saved_bundle = saved.sidebar_bundle.as_ref().expect("saved sidebar bundle");
         assert_eq!(saved_bundle["phase"], "ready");
-        assert_eq!(saved_bundle["revision"], 7);
+        assert_eq!(saved_bundle["revision"], 8);
         assert_eq!(saved_bundle["overview"][1]["id"], "s3");
         assert_eq!(saved.agent.tokens_in, 260);
         assert_eq!(saved.agent.tokens_out, 45);
@@ -29782,7 +31302,7 @@ mod tests {
         assert_eq!(enrich_prompt.kind, "prompt");
         assert_eq!(enrich_prompt.title, "定稿提示词");
         assert_eq!(enrich_prompt.meta, "定稿生成");
-        assert!(enrich_prompt.thinking.contains("当前初始 JSON"));
+        assert!(enrich_prompt.thinking.contains("当前 JSON"));
         assert!(live.system_prompt.is_empty());
         let saved = read_sidebar_saved(&engine, &entry_id).expect("migrated saved chat");
         assert_eq!(saved.messages.len(), 2);
@@ -30688,6 +32208,814 @@ mod tests {
         assert_eq!(deleted["deleted"], serde_json::json!(["think-1"]));
         assert_eq!(deleted["upserts"].as_array().map(Vec::len), Some(0));
         assert!(engine.chat_poll("missing-chat", 0).expect("missing")["missing"] == true);
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_incremental_mutation_tools_edit_in_place() {
+        let mut bundle = serde_json::json!({
+            "bvid": "BV1IncrementalTools",
+            "title": "增量工具测试",
+            "duration_s": 120,
+            "phase": "draft",
+            "revision": 1,
+            "overview": [{"id": "s1", "text": "初始速览"}],
+            "clips": [],
+            "insights": {"label": "信息点", "title": "", "sections": []}
+        });
+        for tool in [
+            "insight_add",
+            "insight_update",
+            "clip_add",
+            "clip_update",
+        ] {
+            assert!(FishEngine::sidebar_tool_is_mutation(tool), "{tool} must be mutation");
+        }
+        let clipped = sidebar_apply_mutation(
+            &mut bundle,
+            "clips_set",
+            &serde_json::json!({
+                "clips": [
+                    {"start_s": 0, "end_s": 60, "title": "开场", "reason": "开场介绍背景"},
+                    {"start_s": 60, "end_s": 120, "title": "结尾", "reason": "结尾总结结论"}
+                ]
+            }),
+        )
+        .expect("clips_set");
+        assert_eq!(clipped["result"]["count"], 2);
+
+        let added = sidebar_apply_mutation(
+            &mut bundle,
+            "clip_add",
+            &serde_json::json!({
+                "start_s": 20, "end_s": 40, "title": "插入段", "reason": "中段补充案例"
+            }),
+        )
+        .expect("clip_add");
+        let new_clip_id = added["result"]["id"].as_str().expect("new clip id").to_string();
+        let clips = bundle["clips"].as_array().expect("clips");
+        assert_eq!(clips.len(), 4, "overlapping clip is split into left/right plus new");
+        assert_eq!(clips[0]["start_s"], 0.0);
+        assert_eq!(clips[0]["end_s"], 20.0);
+        assert_eq!(clips[1]["title"], "插入段");
+        assert_eq!(clips[1]["start_s"], 20.0);
+        assert_eq!(clips[1]["end_s"], 40.0);
+        assert_eq!(clips[2]["start_s"], 40.0);
+        assert_eq!(clips[2]["end_s"], 60.0);
+        assert_eq!(clips[3]["end_s"], 120.0);
+        for pair in clips.windows(2) {
+            assert_eq!(pair[0]["end_s"], pair[1]["start_s"]);
+        }
+        let unique_ids: HashSet<&str> = clips
+            .iter()
+            .filter_map(|clip| clip["id"].as_str())
+            .collect();
+        assert_eq!(unique_ids.len(), clips.len());
+        assert!(unique_ids.contains(new_clip_id.as_str()));
+
+        sidebar_apply_mutation(
+            &mut bundle,
+            "clip_update",
+            &serde_json::json!({"id": new_clip_id, "title": "改名段", "reason": "更新后的段落总结"}),
+        )
+        .expect("clip_update");
+        let updated = bundle["clips"]
+            .as_array()
+            .expect("clips")
+            .iter()
+            .find(|clip| clip["id"].as_str() == Some(new_clip_id.as_str()))
+            .expect("updated clip");
+        assert_eq!(updated["title"], "改名段");
+        assert_eq!(updated["reason"], "更新后的段落总结");
+
+        let insight = sidebar_apply_mutation(
+            &mut bundle,
+            "insight_add",
+            &serde_json::json!({
+                "label": "方法",
+                "headline": "核心拆解",
+                "section": "做法",
+                "title": "先给结论",
+                "text": "开场先抛问题，再给结论。"
+            }),
+        )
+        .expect("insight_add");
+        assert_eq!(insight["result"]["action"], "insight_add");
+        assert_eq!(insight["result"]["section"], "做法");
+        let items = bundle["insights"]["sections"][0]["items"]
+            .as_array()
+            .expect("insight items");
+        assert_eq!(items.len(), 1);
+        let insight_id = items[0]["id"].as_str().expect("insight id").to_string();
+
+        sidebar_apply_mutation(
+            &mut bundle,
+            "insight_add",
+            &serde_json::json!({
+                "section": "做法",
+                "title": "给例子",
+                "text": "用两个对比案例说明。"
+            }),
+        )
+        .expect("second insight_add");
+        sidebar_apply_mutation(
+            &mut bundle,
+            "insight_add",
+            &serde_json::json!({
+                "section": "边界",
+                "title": "适用条件",
+                "text": "仅适用于长视频。"
+            }),
+        )
+        .expect("third insight_add");
+        let sections = bundle["insights"]["sections"].as_array().expect("sections");
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0]["items"].as_array().map(Vec::len), Some(2));
+        assert_eq!(bundle["insights"]["label"], "方法");
+        assert_eq!(bundle["insights"]["title"], "核心拆解");
+
+        sidebar_apply_mutation(
+            &mut bundle,
+            "insight_update",
+            &serde_json::json!({"id": insight_id, "text": "更新后的要点说明。"}),
+        )
+        .expect("insight_update");
+        let sections = bundle["insights"]["sections"].as_array().expect("sections");
+        let updated_item = sections[0]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["id"].as_str() == Some(insight_id.as_str()))
+            .expect("updated insight");
+        assert_eq!(updated_item["text"], "更新后的要点说明。");
+        assert_eq!(updated_item["title"], "先给结论");
+
+        let err = sidebar_apply_mutation(
+            &mut bundle,
+            "clip_update",
+            &serde_json::json!({"id": "missing", "title": "x"}),
+        )
+        .expect_err("unknown clip id must fail");
+        assert!(format!("{err:#}").contains("当前可用 id"));
+    }
+
+    #[test]
+    fn sidebar_parse_tool_arguments_repair_chain() {
+        assert!(is_valid_tool_name("overview_add"));
+        assert!(!is_valid_tool_name(""));
+        assert!(!is_valid_tool_name("null"));
+        assert!(!is_valid_tool_name("NULL"));
+        assert!(is_valid_tool_name("nullish_tool"));
+
+        let strict: serde_json::Value =
+            parse_tool_arguments("{\"text\":\"正常\"}").expect("strict json");
+        assert_eq!(strict["text"], "正常");
+
+        let unescaped = "{\"text\":\"他说\"你好\"然后走了\"}";
+        assert!(serde_json::from_str::<serde_json::Value>(unescaped).is_err());
+        let repaired = parse_tool_arguments(unescaped).expect("quote repair");
+        assert_eq!(repaired["text"], "他说\"你好\"然后走了");
+        let lenient = parse_tool_arguments_lenient(unescaped).expect("lenient quote repair");
+        assert_eq!(lenient["text"], "他说\"你好\"然后走了");
+
+        let raw_newline = "{\"text\":\"第一行\n第二行\"}";
+        let repaired = parse_tool_arguments(raw_newline).expect("control char repair");
+        assert_eq!(repaired["text"], "第一行\n第二行");
+
+        let truncated = "{\"clips\":[{\"start_s\":0,\"title\":\"开场";
+        assert!(
+            parse_tool_arguments_lenient(truncated).is_err(),
+            "lenient parser must not close truncated JSON"
+        );
+        let completed = parse_tool_arguments(truncated).expect("truncated json repair");
+        assert_eq!(completed["clips"][0]["start_s"], 0);
+        assert_eq!(completed["clips"][0]["title"], "开场");
+    }
+
+    #[test]
+    fn sidebar_clean_block_keeps_factual_sentence_when_disclaimer_stripped() {
+        let text = "这个视频没有字幕，只有简介";
+        assert!(text.chars().count() >= 12);
+        assert_eq!(sidebar_clean_block(text, 100), text);
+        let long = format!("{text}。");
+        assert_eq!(sidebar_clean_block(&long, 100), long);
+    }
+
+    #[test]
+    fn sidebar_subtitle_tool_budget_truncates_with_next_start() {
+        let path = temp_db("sidebar-subtitle-budget");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SubtitleBudget";
+        let cues: Vec<crate::fishwatch::transcript::Segment> = (0..240)
+            .map(|index| crate::fishwatch::transcript::Segment {
+                start_s: index as f64,
+                end_s: index as f64 + 1.0,
+                text: "这是一段比较长的字幕内容用于测试预算截断行为".repeat(6),
+            })
+            .collect();
+        let opened = OpenedVideo {
+            bvid: bvid.to_string(),
+            title: "字幕预算".to_string(),
+            duration_s: 1000,
+            cues,
+            ..OpenedVideo::default()
+        };
+        let session = Arc::new(runtime().block_on(Session::new()).expect("session"));
+        let mut state = AgentRunState {
+            opened: Some(opened),
+            movie: None,
+            movie_bvid: String::new(),
+            work_dir: std::env::temp_dir().join("bibiagent-fish-chat-budget-test"),
+            clip_count: 0,
+            clips: Vec::new(),
+            network_bytes: 0,
+            system_prompt: String::new(),
+            user_prompt: String::new(),
+            total_in: 0,
+            total_out: 0,
+            rate: None,
+            no_candidates: false,
+            chat: true,
+        };
+        let outcome = engine
+            .tool_subtitles(
+                &session,
+                &mut state,
+                &serde_json::json!({"start_s": 0, "window_s": 600}),
+            )
+            .expect("subtitles");
+        let payload: serde_json::Value =
+            serde_json::from_str(&outcome.output).expect("subtitle payload");
+        assert_eq!(payload["truncated"], true);
+        assert_eq!(payload["has_more"], true);
+        let count = payload["count"].as_u64().expect("count");
+        assert!(count > 0 && count < 240, "budget limited cue rows: {count}");
+        let next = payload["next_start_s"].as_u64().expect("next_start_s");
+        assert!(next > 0 && next <= 600, "next_start_s boundary: {next}");
+        assert_eq!(payload["cues"][0]["start_s"], 0.0);
+        assert_eq!(
+            outcome.summary.contains("输出较长已截断"),
+            true,
+            "summary notes truncation"
+        );
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_stream_tool_names_ignore_null_and_blank() {
+        let mut acc = AgentStreamAccum::default();
+        let chunk = |index: usize, name: &str, args: &str| ChatStreamChunk {
+            id: "c".to_string(),
+            model: "m".to_string(),
+            choices: vec![ChatStreamChoice {
+                delta: ChatStreamDelta {
+                    content: String::new(),
+                    reasoning_content: String::new(),
+                    reasoning: String::new(),
+                    tool_calls: vec![ChatToolCallDelta {
+                        index,
+                        id: String::new(),
+                        function: ChatFunction {
+                            name: name.to_string(),
+                            arguments: args.to_string(),
+                        },
+                    }],
+                },
+                finish_reason: String::new(),
+            }],
+            usage: None,
+            error: None,
+        };
+        acc.feed(chunk(0, "overview_add", "{\"text\":\"")).expect("feed 1");
+        acc.feed(chunk(0, "null", "")).expect("feed null");
+        acc.feed(chunk(0, "", "hi\"}")).expect("feed args");
+        acc.feed(chunk(1, "null", "{}")).expect("feed bad call");
+        let config = test_engine_config("http://127.0.0.1:1/chat");
+        let asked = acc.into_ask(&config).expect("ask");
+        assert_eq!(asked.tool_calls.len(), 1);
+        assert_eq!(asked.tool_calls[0].name, "overview_add");
+        assert_eq!(asked.tool_calls[0].arguments, "{\"text\":\"hi\"}");
+
+        let response = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "ok",
+                    "tool_calls": [{
+                        "id": "c1", "type": "function",
+                        "function": {"name": "null", "arguments": "{}"}
+                    }, {
+                        "id": "c2", "type": "function",
+                        "function": {"name": "overview_add", "arguments": "{\"text\":\"x\"}"}
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        })
+        .to_string();
+        let parsed = parse_ask_response(&response).expect("parse response");
+        assert_eq!(parsed.tool_calls.len(), 1);
+        assert_eq!(parsed.tool_calls[0].name, "overview_add");
+    }
+
+    #[test]
+    fn sidebar_qa_history_pairs_turns_and_keeps_process_and_images() {
+        let steps = vec![
+            AgentStepView {
+                id: "side-1-user".to_string(),
+                kind: "user".to_string(),
+                thinking: "问题一".to_string(),
+                at: 1,
+                images: vec![AgentImageView {
+                    key: "img-frame-1".to_string(),
+                    label: "圈选画面 · 0:10".to_string(),
+                    ..AgentImageView::default()
+                }],
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-1-think".to_string(),
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                thinking: "先理解问题".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-1-reply".to_string(),
+                kind: "assistant".to_string(),
+                thinking: "回答一\n\n依据：整期字幕 · 视频简介".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-user-123-9".to_string(),
+                kind: "user".to_string(),
+                thinking: "问题二".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-follow-x-t1-think".to_string(),
+                kind: "thinking".to_string(),
+                title: "思考".to_string(),
+                thinking: "补充回答的推理".to_string(),
+                ..AgentStepView::default()
+            },
+            AgentStepView {
+                id: "side-reply-x-1".to_string(),
+                kind: "assistant".to_string(),
+                thinking: "回答二".to_string(),
+                ..AgentStepView::default()
+            },
+        ];
+        let items = sidebar_qa_items_from_steps(&steps);
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["role"], "user");
+        assert_eq!(items[0]["text"], "问题一");
+        assert_eq!(items[0]["images"][0]["key"], "img-frame-1");
+        assert_eq!(items[1]["role"], "assistant");
+        assert_eq!(items[1]["text"], "回答一");
+        assert_eq!(items[1]["sources"][0], "整期字幕");
+        assert_eq!(items[1]["sources"][1], "视频简介");
+        assert_eq!(items[1]["process"].as_array().map(Vec::len), Some(1));
+        assert_eq!(items[1]["process"][0]["kind"], "thinking");
+        assert_eq!(items[3]["role"], "assistant");
+        assert_eq!(items[3]["text"], "回答二");
+        assert_eq!(items[3]["process"].as_array().map(Vec::len), Some(1));
+
+        let (bytes, ext) = decode_sidebar_image_data_url(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        )
+        .expect("decode png");
+        assert_eq!(ext, "png");
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert!(decode_sidebar_image_data_url("data:image/png;base64,@@@").is_none());
+    }
+
+    #[test]
+    fn sidebar_final_done_validation_requests_one_correction_round() {
+        let first = serde_json::json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "完成"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 2}
+        })
+        .to_string();
+        let second = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "完成",
+                    "tool_calls": [{
+                        "id": "call_1", "type": "function",
+                        "function": {
+                            "name": "insight_add",
+                            "arguments": "{\"section\":\"要点\",\"title\":\"补写信息点\",\"text\":\"补齐后通过检查。\"}"
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": {"prompt_tokens": 60, "completion_tokens": 10}
+        })
+        .to_string();
+        let server = MockServer::start_seq(vec![first, second]);
+        let path = temp_db("sidebar-validation-correct");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarValidationFix";
+        let opened = OpenedVideo {
+            bvid: bvid.to_string(),
+            title: "定稿校验修正".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            tname: "知识".to_string(),
+            ..OpenedVideo::default()
+        };
+        let draft = serde_json::json!({
+            "bvid": bvid,
+            "title": opened.title,
+            "up_name": opened.up_name,
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 1,
+            "phase": "draft",
+            "overview": [{"id": "s1", "text": "完整速览。"}],
+            "clips": [
+                {"id": "c0", "start_s": 0, "end_s": 60, "title": "开场", "reason": "开场总结"},
+                {"id": "c60000", "start_s": 60, "end_s": 120, "title": "结尾", "reason": "结尾总结"}
+            ],
+            "summary": "完整速览。",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "insights": {"label": "信息点", "title": "", "sections": []},
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        engine.sidebar_bundle_put(bvid, &draft);
+        engine.record_sidebar_overview(&draft, "test-model", None, None, 0).expect("seed");
+        let generation = engine.sidebar_next_generation(bvid);
+        let config = EngineConfig {
+            endpoint: server.endpoint(),
+            ..test_engine_config(&server.endpoint())
+        };
+        runtime().block_on(engine.clone().sidebar_enrich_loop(
+            None,
+            bvid.to_string(),
+            opened,
+            generation,
+            config,
+            Some(String::new()),
+        ));
+        let first_body: serde_json::Value =
+            serde_json::from_str(&server.request_body()).expect("first request");
+        assert!(first_body["messages"].is_array());
+        let second_body: serde_json::Value =
+            serde_json::from_str(&server.request_body()).expect("second request");
+        let second_text = serde_json::to_string(&second_body["messages"]).expect("messages text");
+        assert!(second_text.contains("系统检查"), "correction prompt is sent");
+        let bundle = engine.sidebar_bundle_get(bvid).expect("bundle");
+        assert_eq!(bundle["phase"], "ready");
+        assert!(
+            bundle.get("agent_warning").is_none(),
+            "corrected final dump should not warn: {bundle}"
+        );
+        assert_eq!(bundle["insights"]["sections"][0]["items"][0]["title"], "补写信息点");
+        let saved = read_sidebar_saved(&engine, "sidebar-BV1SidebarValidationFix").expect("saved");
+        if !saved.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&saved.work_dir);
+        }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_final_done_validation_warns_when_correction_still_incomplete() {
+        let done = serde_json::json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "完成"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 2}
+        })
+        .to_string();
+        let server = MockServer::start_seq(vec![done.clone(), done]);
+        let path = temp_db("sidebar-validation-warn");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let bvid = "BV1SidebarValidationWarn";
+        let opened = OpenedVideo {
+            bvid: bvid.to_string(),
+            title: "定稿校验告警".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            tname: "知识".to_string(),
+            ..OpenedVideo::default()
+        };
+        let draft = serde_json::json!({
+            "bvid": bvid,
+            "title": opened.title,
+            "up_name": opened.up_name,
+            "duration_s": 120,
+            "tname": "知识",
+            "generated_at": 1,
+            "model": "test-model",
+            "revision": 1,
+            "phase": "draft",
+            "overview": [{"id": "s1", "text": "完整速览。"}],
+            "clips": [
+                {"id": "c0", "start_s": 0, "end_s": 60, "title": "开场", "reason": "开场总结"},
+                {"id": "c60000", "start_s": 60, "end_s": 120, "title": "结尾", "reason": "结尾总结"}
+            ],
+            "summary": "完整速览。",
+            "highlights": [],
+            "tags": [],
+            "recommendations": [],
+            "insights": {"label": "信息点", "title": "", "sections": []},
+            "evidence": {"subtitle_cues": 0, "danmaku_peaks": 0}
+        });
+        engine.sidebar_bundle_put(bvid, &draft);
+        engine.record_sidebar_overview(&draft, "test-model", None, None, 0).expect("seed");
+        let generation = engine.sidebar_next_generation(bvid);
+        let config = EngineConfig {
+            endpoint: server.endpoint(),
+            ..test_engine_config(&server.endpoint())
+        };
+        runtime().block_on(engine.clone().sidebar_enrich_loop(
+            None,
+            bvid.to_string(),
+            opened,
+            generation,
+            config,
+            Some(String::new()),
+        ));
+        let _ = server.request_body();
+        let second_body: serde_json::Value =
+            serde_json::from_str(&server.request_body()).expect("second request");
+        assert!(
+            serde_json::to_string(&second_body["messages"])
+                .expect("messages")
+                .contains("系统检查")
+        );
+        let bundle = engine.sidebar_bundle_get(bvid).expect("bundle");
+        assert_eq!(bundle["phase"], "ready");
+        assert!(bundle["agent_warning"].as_str().is_some());
+        let saved = read_sidebar_saved(&engine, "sidebar-BV1SidebarValidationWarn").expect("saved");
+        if !saved.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&saved.work_dir);
+        }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sidebar_ask_with_image_sends_multimodal_and_restores_qa_history() {
+        let reply = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "{\"answer\":\"圈选画面展示了一个图表。\",\"sources\":[\"视频速览\",\"当前片段\"]}"
+                },
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 80, "completion_tokens": 12}
+        })
+        .to_string();
+        let server = MockServer::start(&reply);
+        let path = temp_db("sidebar-ask-image");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        {
+            let mut config = engine.config.lock().expect("config");
+            *config = EngineConfig {
+                endpoint: server.endpoint(),
+                ..test_engine_config(&server.endpoint())
+            };
+        }
+        let bvid = "BV1SidebarAskImage";
+        let opened = OpenedVideo {
+            bvid: bvid.to_string(),
+            title: "带图提问测试".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 120,
+            tname: "知识".to_string(),
+            ..OpenedVideo::default()
+        };
+        engine.sidebar_opened_put(&opened);
+        let session = Arc::new(runtime().block_on(Session::new()).expect("session"));
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let answer = runtime()
+            .block_on(engine.sidebar_ask_with_image(
+                session,
+                bvid,
+                "这个画面里是什么？",
+                "clip",
+                12.5,
+                Some(png),
+                "圈选画面 · 0:12",
+            ))
+            .expect("ask with image");
+        assert_eq!(answer["answer"], "圈选画面展示了一个图表。");
+        assert_eq!(answer["sources"][0], "当前片段");
+        assert_eq!(answer["image"]["label"], "圈选画面 · 0:12");
+
+        let body: serde_json::Value =
+            serde_json::from_str(&server.request_body()).expect("ask request body");
+        let user_message = &body["messages"][1];
+        assert_eq!(user_message["role"], "user");
+        let parts = user_message["content"].as_array().expect("multimodal content");
+        assert!(parts.iter().any(|part| part["type"] == "image_url"
+            && part["image_url"]["url"].as_str().unwrap_or("").starts_with("data:image/png;base64,")));
+        let text = parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("圈选画面"));
+        assert!(text.contains("播放位置：0:12"));
+
+        let qa = engine.sidebar_qa_history(bvid);
+        assert_eq!(qa.len(), 2, "one user turn and one assistant reply");
+        assert_eq!(qa[0]["role"], "user");
+        assert_eq!(qa[0]["text"], "这个画面里是什么？");
+        assert_eq!(qa[0]["images"][0]["label"], "圈选画面 · 0:12");
+        let image_key = qa[0]["images"][0]["key"]
+            .as_str()
+            .expect("image key")
+            .to_string();
+        let data_url = engine
+            .agent_image_data_url(&image_key)
+            .expect("image bytes resolve");
+        assert!(data_url.starts_with("data:image/png;base64,"));
+        assert_eq!(qa[1]["role"], "assistant");
+        assert_eq!(qa[1]["text"], "圈选画面展示了一个图表。");
+        assert_eq!(qa[1]["sources"][0], "当前片段");
+        assert_eq!(qa[1]["process"][0]["kind"], "thinking");
+        let saved = read_sidebar_saved(&engine, "sidebar-BV1SidebarAskImage").expect("saved");
+        assert!(saved.images.contains_key(&image_key));
+        if !saved.work_dir.trim().is_empty() {
+            let _ = std::fs::remove_dir_all(&saved.work_dir);
+        }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn ai_retention_cleanup_sweeps_expired_and_protects_open_video() {
+        let path = temp_db("ai-retention");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.persist.store(false, Ordering::SeqCst);
+        let old_ts = now() - 4 * 24 * 60 * 60;
+        let recent_ts = now();
+
+        let generated_root = std::env::temp_dir().join("bibiagent-fish-chat");
+        let old_work = generated_root.join(format!("test-retention-old-{}-{}", std::process::id(), now_ms()));
+        let protected_work =
+            generated_root.join(format!("test-retention-open-{}-{}", std::process::id(), now_ms()));
+        let sentinel_dir = std::env::temp_dir().join(format!(
+            "bibiagent-retention-sentinel-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        for dir in [&old_work, &protected_work, &sentinel_dir] {
+            std::fs::create_dir_all(dir).expect("create test work dir");
+            std::fs::write(dir.join("marker.txt"), b"keep").expect("write marker");
+        }
+
+        let old_bvid = "BV1RetentionOld";
+        let protected_bvid = "BV1RetentionOpen";
+        let danger_bvid = "BV1RetentionDanger";
+        let old_bundle = serde_json::json!({"bvid": old_bvid, "phase": "ready", "title": "旧"});
+        let protected_bundle =
+            serde_json::json!({"bvid": protected_bvid, "phase": "ready", "title": "当前"});
+        let danger_bundle = serde_json::json!({"bvid": danger_bvid, "phase": "ready", "title": "危险"});
+        engine.sidebar_persist_bundle(old_bvid, &old_bundle);
+        engine.sidebar_persist_bundle(protected_bvid, &protected_bundle);
+        engine.sidebar_persist_bundle(danger_bvid, &danger_bundle);
+        let old_cache = engine.sidebar_cache_path(old_bvid);
+        let protected_cache = engine.sidebar_cache_path(protected_bvid);
+        let danger_cache = engine.sidebar_cache_path(danger_bvid);
+        assert!(old_cache.exists() && protected_cache.exists() && danger_cache.exists());
+
+        let insert_chat = |id: &str, updated: i64, saved: &SavedChat| {
+            let data = serde_json::to_string(saved).expect("serialize saved");
+            let db = engine.db.lock().expect("db");
+            db.execute(
+                "INSERT INTO chats (id, title, created_at, updated_at, message_count, data) \
+                 VALUES (?1, ?2, ?3, ?3, 1, ?4)",
+                params![id, saved.title, updated, data],
+            )
+            .expect("insert chat");
+        };
+        let old_saved = SavedChat {
+            id: format!("sidebar-{old_bvid}"),
+            title: "生成-旧".to_string(),
+            work_dir: old_work.to_string_lossy().to_string(),
+            sidebar_bundle: Some(old_bundle),
+            ..SavedChat::default()
+        };
+        insert_chat(&old_saved.id, old_ts, &old_saved);
+        let protected_saved = SavedChat {
+            id: format!("sidebar-{protected_bvid}"),
+            title: "生成-当前".to_string(),
+            work_dir: protected_work.to_string_lossy().to_string(),
+            sidebar_bundle: Some(protected_bundle),
+            ..SavedChat::default()
+        };
+        insert_chat(&protected_saved.id, old_ts, &protected_saved);
+        let danger_saved = SavedChat {
+            id: format!("sidebar-{danger_bvid}"),
+            title: "生成-危险".to_string(),
+            work_dir: sentinel_dir.to_string_lossy().to_string(),
+            sidebar_bundle: Some(danger_bundle),
+            ..SavedChat::default()
+        };
+        insert_chat(&danger_saved.id, old_ts, &danger_saved);
+        let recent_saved = SavedChat {
+            id: "recent-chat".to_string(),
+            title: "新对话".to_string(),
+            messages: vec![serde_json::json!({"role":"user","content":"你好"})],
+            ..SavedChat::default()
+        };
+        insert_chat(&recent_saved.id, recent_ts, &recent_saved);
+
+        let ttl = 3 * 24 * 60 * 60 * 1000i64;
+        // Active AI work must postpone the sweep.
+        engine.chat_busy.store(true, Ordering::SeqCst);
+        assert_eq!(
+            engine
+                .cleanup_expired_ai(ttl, &[protected_bvid.to_string()])
+                .expect("skipped sweep"),
+            0
+        );
+        engine.chat_busy.store(false, Ordering::SeqCst);
+        let chat_count = |id: &str| -> i64 {
+            engine
+                .db
+                .lock()
+                .expect("db")
+                .query_row("SELECT COUNT(*) FROM chats WHERE id = ?1", params![id], |row| {
+                    row.get(0)
+                })
+                .unwrap_or(0)
+        };
+        assert_eq!(chat_count(&old_saved.id), 1);
+
+        let removed = engine
+            .cleanup_expired_ai(ttl, &[protected_bvid.to_string()])
+            .expect("sweep");
+        assert_eq!(removed, 2, "old and dangerous rows expire; protected stays");
+        assert_eq!(chat_count(&old_saved.id), 0);
+        assert_eq!(chat_count(&danger_saved.id), 0);
+        assert_eq!(chat_count(&protected_saved.id), 1);
+        assert_eq!(chat_count(&recent_saved.id), 1);
+        assert!(!old_work.exists(), "generated work dir of expired chat is deleted");
+        assert!(!old_cache.exists(), "dropped sidebar cache is deleted");
+        assert!(!danger_cache.exists(), "dropped sidebar cache is deleted");
+        assert!(protected_work.join("marker.txt").exists(), "protected cache work dir stays");
+        assert!(protected_cache.exists(), "protected video bundle cache stays");
+        assert!(
+            sentinel_dir.join("marker.txt").exists(),
+            "arbitrary saved work_dir outside generated roots is never deleted"
+        );
+
+        // Cache files older than the cutoff are pruned unless their video is protected.
+        let cache_dir = path.parent().expect("db dir").join("ai_sidebar");
+        let stale_protected = cache_dir.join("stale-protected.json");
+        let stale_other = cache_dir.join("stale-other.json");
+        std::fs::write(&stale_protected, b"{}").expect("write stale protected");
+        std::fs::write(&stale_other, b"{}").expect("write stale other");
+        let old_time = SystemTime::now() - Duration::from_secs(4 * 24 * 60 * 60);
+        for file in [&stale_protected, &stale_other] {
+            let handle = std::fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .expect("open cache file");
+            handle
+                .set_times(std::fs::FileTimes::new().set_modified(old_time))
+                .expect("set mtime");
+        }
+        let protected_names: HashSet<String> =
+            ["stale-protected".to_string()].into_iter().collect();
+        let removed_files = prune_old_cache_files(
+            &cache_dir,
+            now_ms() - ttl,
+            Some(".json"),
+            &HashSet::from(["stale-protected".to_string()]),
+            false,
+        );
+        assert_eq!(removed_files, 1);
+        assert!(stale_protected.exists());
+        assert!(!stale_other.exists());
+        drop(protected_names);
+
+        let _ = std::fs::remove_dir_all(&old_work);
+        let _ = std::fs::remove_dir_all(&protected_work);
+        let _ = std::fs::remove_dir_all(&sentinel_dir);
         drop(engine);
         cleanup(&path);
     }

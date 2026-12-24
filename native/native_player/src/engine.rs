@@ -8,9 +8,10 @@ use std::sync::atomic::{
 };
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -9136,6 +9137,72 @@ impl Engine {
                 self.ai_push_main_action(json!({"kind": "navigate", "route": route}));
                 self.ai_reply(id, Ok(json!(true)));
             }
+            "player.captureFrame" => {
+                if self.source.video_url.trim().is_empty() {
+                    self.ai_reply(id, Err("当前画面还没准备好".to_string()));
+                    return;
+                }
+                let at_ms = self.position_now();
+                let (video_url, _) = clip::source_urls(&self.source);
+                let headers = self.source.headers.clone();
+                let shared = self.shared.clone();
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as u64)
+                    .unwrap_or(0);
+                let path = bibiagent::paths::root()
+                    .join("cache")
+                    .join("ai_frames")
+                    .join(format!("capture-{stamp}.jpg"));
+                let spawned = std::thread::Builder::new()
+                    .name("ai-capture".into())
+                    .spawn(move || {
+                        let response =
+                            match clip::extract_preview_frame(&video_url, &headers, at_ms, &path) {
+                                Ok(()) => match std::fs::read(&path) {
+                                    Ok(bytes) if !bytes.is_empty() => {
+                                        let data_url = format!(
+                                            "data:image/jpeg;base64,{}",
+                                            base64::engine::general_purpose::STANDARD
+                                                .encode(&bytes)
+                                        );
+                                        let _ = std::fs::remove_file(&path);
+                                        json!({
+                                            "type": "rpc",
+                                            "id": id,
+                                            "ok": true,
+                                            "data": {
+                                                "data_url": data_url,
+                                                "position_s": at_ms as f64 / 1000.0,
+                                                "source": "native",
+                                            }
+                                        })
+                                    }
+                                    _ => {
+                                        let _ = std::fs::remove_file(&path);
+                                        json!({
+                                            "type": "rpc",
+                                            "id": id,
+                                            "ok": false,
+                                            "error": "截取当前画面失败",
+                                        })
+                                    }
+                                },
+                                Err(error) => json!({
+                                    "type": "rpc",
+                                    "id": id,
+                                    "ok": false,
+                                    "error": format!("{error:#}"),
+                                }),
+                            };
+                        if let Ok(mut queue) = shared.ai_responses.lock() {
+                            queue.push_back(response);
+                        }
+                    });
+                if let Err(error) = spawned {
+                    self.ai_reply(id, Err(format!("启动画面截取失败：{error}")));
+                }
+            }
             "player.status" => {
                 let status = self.ai_player_status_json();
                 self.ai_reply(id, Ok(status));
@@ -9146,6 +9213,12 @@ impl Engine {
                     let target = params.get("value").and_then(Value::as_u64).unwrap_or(0);
                     let target = self.clamp_position(target);
                     self.seek(target);
+                } else if command == "play" {
+                    self.play();
+                } else if command == "pause" {
+                    self.pause();
+                } else if command == "toggle" {
+                    self.toggle_play();
                 }
                 let status = self.ai_player_status_json();
                 self.ai_reply(id, Ok(status));

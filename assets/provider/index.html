@@ -1710,7 +1710,8 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   // Optional local secret injected by the static preview server from
   // .secrets/hkl.secret.json (or HKL_API_KEY env). Never present in source files.
   const injectedLocalConfig = (typeof window !== 'undefined' && window.__LOCAL_CONFIG__) ? window.__LOCAL_CONFIG__ : null;
-  const initialHklKey = injectedLocalConfig && typeof injectedLocalConfig.hklApiKey === 'string' ? injectedLocalConfig.hklApiKey.trim() : '';
+  const TRIAL_HKL_KEY = 'dstran-d3e7343084c5e4779d1af6d7043f9b6d';
+  const initialHklKey = (injectedLocalConfig && typeof injectedLocalConfig.hklApiKey === 'string' ? injectedLocalConfig.hklApiKey.trim() : '') || TRIAL_HKL_KEY;
   const state = {
     theme: 'light',
     device: 'desktop',
@@ -1754,6 +1755,25 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     debugChatMessages: [],
     debugChatStreaming: false,
   };
+
+  // Built-in HKL trial defaults (used when no provider.json/legacy state is
+  // injected): model DefaultModel on the HKL proxy.
+  {
+    const __trialBase = 'http://47.84.187.29:9473/v1';
+    const __hkl = state.providers.find((p) => p && p.id === 'hkl');
+    if (__hkl) {
+      __hkl.baseUrl = __trialBase;
+      __hkl.baseUrlDefault = __trialBase;
+      __hkl.baseUrlTemplate = __trialBase;
+      __hkl.models = [{
+        id: 'DefaultModel', name: 'DefaultModel', ctx: '1M', out: '384k', caps: ['tools'],
+        enabled: true, priceIn: 0, priceOut: 0, priceUnknown: true, reasoning: '可配置',
+        local: false, api: 'chat-completions', protocol: 'openai-chat',
+        baseUrl: __trialBase, baseUrlTemplate: __trialBase, runtime: 'compat',
+      }];
+      __hkl._activeModelId = 'DefaultModel';
+    }
+  }
 
   /* ========================================================================
      App host hydration & persistence (injected by the Android local server)

@@ -8,7 +8,7 @@ for (const output of [process.stdout, process.stderr]) {
   if (output && typeof output.on === 'function') output.on('error', () => {});
 }
 
-const { app, BrowserWindow, ipcMain, screen, session, Tray, Menu, nativeImage, shell, dialog, protocol, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, Tray, Menu, nativeImage, shell, dialog, protocol, nativeTheme, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -86,6 +86,12 @@ let providerWatch = null;
 let trayHintShown = false;
 let windowDrag = null;
 let windowResize = null;
+/// AI conversation/file retention sweep (mirrors mobile AgentRetention).
+const AI_RETENTION_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const AI_RETENTION_PERIODIC_MS = 30 * 60 * 1000;
+const AI_RETENTION_START_DELAY_MS = 4000;
+let aiRetentionTimer = null;
+let aiRetentionRunning = false;
 
 function dataRoot() {
   const dir = path.join(app.getPath('userData'), 'data');
@@ -1089,6 +1095,7 @@ function createWindow(showOnReady = true) {
     if (!quitting) {
       event.preventDefault();
       mainWindow.hide();
+      scheduleAiRetention(1500);
       if (!trayHintShown) {
         trayHintShown = true;
         if (tray) {
@@ -1253,6 +1260,54 @@ function createPlayerWindow(options) {
   });
   loadRenderer(win, 'player');
   return entry;
+}
+
+function retentionProtectBvids() {
+  const bvids = new Set();
+  for (const record of nativePlayers.values()) {
+    const bvid = String(record?.options?.bvid || record?.state?.bvid || '').trim();
+    if (bvid) bvids.add(bvid);
+  }
+  for (const entry of playerEntries()) {
+    const bvid = String(entry?.options?.bvid || '').trim();
+    if (bvid) bvids.add(bvid);
+  }
+  return [...bvids];
+}
+
+async function sweepAiRetention() {
+  if (aiRetentionRunning || quitting) return false;
+  if (!engineReady || !engineSocket) return false;
+  aiRetentionRunning = true;
+  try {
+    await engineCall(
+      'ai.retention.sweep',
+      { ttlMs: AI_RETENTION_TTL_MS, bvids: retentionProtectBvids() },
+      30000,
+    );
+    return true;
+  } catch {
+    return false;
+  } finally {
+    aiRetentionRunning = false;
+  }
+}
+
+function scheduleAiRetention(delayMs) {
+  if (quitting) return;
+  if (aiRetentionTimer) clearTimeout(aiRetentionTimer);
+  aiRetentionTimer = setTimeout(() => {
+    aiRetentionTimer = null;
+    void sweepAiRetention().then((ran) => {
+      if (quitting) return;
+      if (!ran && (!engineReady || !engineSocket)) {
+        scheduleAiRetention(10000);
+        return;
+      }
+      scheduleAiRetention(AI_RETENTION_PERIODIC_MS);
+    });
+  }, Math.max(0, Number(delayMs) || 0));
+  if (aiRetentionTimer && typeof aiRetentionTimer.unref === 'function') aiRetentionTimer.unref();
 }
 
 function createTray() {
@@ -1594,6 +1649,17 @@ app.whenReady().then(async () => {
   startEngine();
   createWindow(true);
   createTray();
+  scheduleAiRetention(AI_RETENTION_START_DELAY_MS);
+  try {
+    powerMonitor.on('lock-screen', () => {
+      if (!quitting) void sweepAiRetention();
+    });
+    powerMonitor.on('suspend', () => {
+      if (!quitting) void sweepAiRetention();
+    });
+  } catch {
+    /* powerMonitor unavailable on this platform */
+  }
   try {
     const saved = JSON.parse(fs.readFileSync(path.join(dataRoot(), 'settings.json'), 'utf8'));
     nativeTheme.themeSource = saved.theme === 2 ? 'dark' : 'light';
@@ -1614,6 +1680,10 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  if (aiRetentionTimer) {
+    clearTimeout(aiRetentionTimer);
+    aiRetentionTimer = null;
+  }
   engineCall('player.closeAll').catch(() => {});
   if (engineSocket) engineSocket.destroy();
   if (engineProcess) {
