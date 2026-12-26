@@ -1,6 +1,6 @@
 {
   "name": "bibiagent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "哔哔姬 (BiBiAgent) — Bilibili 桌面客户端（Electron UI + 原生 Rust 视频引擎）",
   "author": "哔哔姬 (BiBiAgent)",
