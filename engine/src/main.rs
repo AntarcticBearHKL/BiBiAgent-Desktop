@@ -3191,7 +3191,19 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             if hwnd == 0 {
                 Err("window.drag: missing hwnd".to_string())
             } else {
-                native_player::drag_window(hwnd);
+                // The native move loop blocks until the mouse button is
+                // released. Run it on a dedicated OS thread and await it with
+                // a oneshot so a held window drag can never block engine RPCs
+                // (startup loading/progress requests stalled until release).
+                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                std::thread::Builder::new()
+                    .name("window-drag".into())
+                    .spawn(move || {
+                        native_player::drag_window(hwnd);
+                        let _ = done_tx.send(());
+                    })
+                    .map_err(|error| format!("window.drag: spawn failed: {error}"))?;
+                let _ = done_rx.await;
                 Ok(json!(true))
             }
         }
