@@ -56,8 +56,8 @@ export default function Pgc() {
 
   useEffect(() => {
     const onRefresh = () => loadView();
-    window.addEventListener('bibiagent:refresh', onRefresh);
-    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
+    window.addEventListener('biibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('biibiagent:refresh', onRefresh);
   }, [loadView]);
 
   const playEpisode = async (ep: PgcEpisode) => {

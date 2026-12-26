@@ -18,7 +18,7 @@ function followRedirects(url, redirects = 0) {
       url,
       {
         headers: {
-          'User-Agent': 'BiBiAgent-Updater',
+          'User-Agent': 'BiiBiiAgent-Updater',
           Accept: 'application/octet-stream',
         },
       },

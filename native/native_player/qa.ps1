@@ -5,7 +5,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File native_player\qa.ps1
 param(
-    [string]$Exe = "C:\Users\antar\AppData\Local\Temp\opencode\bibiagent-player-target\release\native_player.exe",
+    [string]$Exe = "C:\Users\antar\AppData\Local\Temp\opencode\biibiagent-player-target\release\native_player.exe",
     [string]$Bvid = "BV1mhxo6BEG4",
     [int]$Seconds = 24,
     [string]$OutPng = "C:\Users\antar\AppData\Local\Temp\opencode\native_player.png",
@@ -42,7 +42,7 @@ function Find-PlayerWindow([int]$processId) {
         if ($owner -eq $processId) {
             $class = New-Object System.Text.StringBuilder 128
             [void][NativePlayerWin32]::GetClassName($h, $class, 128)
-            if ($class.ToString() -eq "BiBiAgentNativePlayer") {
+            if ($class.ToString() -eq "BiiBiiAgentNativePlayer") {
                 $global:foundWindow = $h
                 return $false
             }

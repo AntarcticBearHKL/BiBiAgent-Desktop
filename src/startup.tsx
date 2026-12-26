@@ -17,7 +17,7 @@ function applyTheme(settings: Settings) {
   document.documentElement.style.setProperty('--glass-blur', `${Math.max(0, Number(settings.glass_blur || 0)) * 0.18}px`);
   document.documentElement.style.setProperty('--wallpaper-blur', `${Math.max(0, Number(settings.backdrop_blur || 0))}px`);
   try {
-    window.bibiagent?.loginWeb?.setTheme?.(dark ? 'dark' : 'light');
+    window.biibiagent?.loginWeb?.setTheme?.(dark ? 'dark' : 'light');
   } catch {
     /* optional bridge */
   }
@@ -26,12 +26,12 @@ function applyTheme(settings: Settings) {
 function WindowControls({ closeAction }: { closeAction: number }) {
   return (
     <div className="login-window-controls no-drag">
-      <button className="icon-btn" title="最小化" onClick={() => window.bibiagent.window.minimize()}><IconMin /></button>
-      <button className="icon-btn" title="最大化" onClick={() => window.bibiagent.window.maximize()}><IconMax /></button>
+      <button className="icon-btn" title="最小化" onClick={() => window.biibiagent.window.minimize()}><IconMin /></button>
+      <button className="icon-btn" title="最大化" onClick={() => window.biibiagent.window.maximize()}><IconMax /></button>
       <button
         className="icon-btn close"
         title={closeAction === 2 ? '退出程序' : '关闭到托盘'}
-        onClick={() => { if (closeAction === 2) window.bibiagent.window.quit(); else window.bibiagent.window.close(); }}
+        onClick={() => { if (closeAction === 2) window.biibiagent.window.quit(); else window.biibiagent.window.close(); }}
       ><IconClose /></button>
     </div>
   );
@@ -45,7 +45,7 @@ function useWindowMaximized() {
   useEffect(() => {
     let alive = true;
     const sync = () => {
-      window.bibiagent.window
+      window.biibiagent.window
         ?.isMaximized?.()
         .then((value: boolean) => {
           if (alive) setMaximized(!!value);
@@ -76,7 +76,7 @@ function LoginScreen({ closeAction, children }: { closeAction: number; children:
           if (target?.closest(
             'button, a, input, textarea, select, option, label, [role="button"], [role="tab"], .login-surface, .login-phone-frame, .login-mode-row, .login-window-controls, .no-drag',
           )) return;
-          window.bibiagent.window.startDrag?.().catch?.(() => {});
+          window.biibiagent.window.startDrag?.().catch?.(() => {});
         }}
       >
         <div className="login-drag" aria-hidden="true" />
@@ -140,7 +140,7 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
     setError('');
     const webview = document.createElement('webview') as any;
     webview.className = 'login-phone-webview';
-    webview.setAttribute('partition', 'bibiagent-login');
+    webview.setAttribute('partition', 'biibiagent-login');
     webview.setAttribute('useragent', PHONE_LOGIN_UA);
     webview.setAttribute('src', PHONE_LOGIN_URL);
     webview.style.visibility = 'hidden';
@@ -214,8 +214,8 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
     webview.addEventListener('dom-ready', onReady);
     (async () => {
       try {
-        await window.bibiagent.loginWeb?.clear?.();
-        await window.bibiagent.loginWeb?.warm?.();
+        await window.biibiagent.loginWeb?.clear?.();
+        await window.biibiagent.loginWeb?.warm?.();
       } catch {
         /* ignore */
       }
@@ -240,7 +240,7 @@ function PhoneLoginWeb({ reloadKey }: { reloadKey: number }) {
         /* ignore */
       }
       try {
-        window.bibiagent.loginWeb?.clear?.().catch?.(() => {});
+        window.biibiagent.loginWeb?.clear?.().catch?.(() => {});
       } catch {
         /* ignore */
       }
@@ -397,7 +397,7 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
       if (stopped || busy) return;
       let cookies: Array<{ name?: string; value?: string }> = [];
       try {
-        cookies = (await window.bibiagent.loginWeb?.cookies?.()) || [];
+        cookies = (await window.biibiagent.loginWeb?.cookies?.()) || [];
       } catch {
         return;
       }
@@ -417,7 +417,7 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
         setEnterProgress({ value: 0.34, step: '登录成功，正在恢复首页…' });
         await refreshFeedAfterLogin(account, (next) => setEnterProgress(next)).catch(() => {});
         try {
-          await window.bibiagent.loginWeb?.clear?.();
+          await window.biibiagent.loginWeb?.clear?.();
         } catch {
           /* ignore */
         }
@@ -428,7 +428,7 @@ function LoginGate({ bootstrap, expired = false, onAccount, onEnter }: GateProps
         setEnterProgress(null);
         setPhoneError(error?.message || String(error) || '登录失败，请重试');
         try {
-          await window.bibiagent.loginWeb?.clear?.();
+          await window.biibiagent.loginWeb?.clear?.();
         } catch {
           /* ignore */
         }

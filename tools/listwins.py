@@ -9,7 +9,7 @@ def cb(hwnd, lparam):
     user32.GetWindowTextW(hwnd, text, 512)
     cls = ctypes.create_unicode_buffer(128)
     user32.GetClassNameW(hwnd, cls, 128)
-    if 'BiBiAgent' in text.value or 'BiBiAgent' in cls.value:
+    if 'BiiBiiAgent' in text.value or 'BiiBiiAgent' in cls.value:
         rect = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
         print(hwnd, hex(hwnd), cls.value, repr(text.value), rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top)

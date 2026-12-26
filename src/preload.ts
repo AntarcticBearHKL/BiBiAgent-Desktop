@@ -84,7 +84,7 @@ export async function refreshFeedAfterLogin(
     ...feedViewportParams(),
   });
   if (feed[0]?.pic) {
-    localStorage.setItem('bibiagent:vinyl-cover', feed[0].pic);
+    localStorage.setItem('biibiagent:vinyl-cover', feed[0].pic);
   }
   if (feed.length) {
     cachedFeed = feed;
@@ -523,7 +523,7 @@ export async function preloadAll(
   cachedFeedFiltered = feedFiltered;
 
   if (feed[0]?.pic) {
-    localStorage.setItem('bibiagent:vinyl-cover', feed[0].pic);
+    localStorage.setItem('biibiagent:vinyl-cover', feed[0].pic);
   }
   if (feed.length) {
     report({ value: 0.54, step: '正在加载首页预览…' });

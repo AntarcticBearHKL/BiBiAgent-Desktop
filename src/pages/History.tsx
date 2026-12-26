@@ -95,7 +95,7 @@ export default function History() {
 
   useEffect(() => {
     const onRefresh = () => { void reload(); };
-    window.addEventListener('bibiagent:refresh', onRefresh);
+    window.addEventListener('biibiagent:refresh', onRefresh);
     // The History page can stay mounted while a native player window records
     // a new watch on the account. Refresh when the shell regains focus so the
     // newest row appears without a restart.
@@ -105,7 +105,7 @@ export default function History() {
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('bibiagent:refresh', onRefresh);
+      window.removeEventListener('biibiagent:refresh', onRefresh);
       window.removeEventListener('focus', onRefresh);
       document.removeEventListener('visibilitychange', onVisibility);
     };

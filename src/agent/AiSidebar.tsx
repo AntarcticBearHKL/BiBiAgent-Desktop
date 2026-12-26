@@ -398,7 +398,7 @@ export default function AiSidebar() {
       .catch(() => {
         /* keep the default light theme */
       });
-    const off = window.bibiagent?.settingsChanged?.((value: any) => applyTheme(value));
+    const off = window.biibiagent?.settingsChanged?.((value: any) => applyTheme(value));
     return () => {
       alive = false;
       if (typeof off === 'function') off();
@@ -421,11 +421,11 @@ export default function AiSidebar() {
         return value;
       });
     };
-    window.bibiagent.ai
+    window.biibiagent.ai
       .context()
       .then(apply)
       .catch(() => {});
-    const off = window.bibiagent.ai.onContext(apply);
+    const off = window.biibiagent.ai.onContext(apply);
     return () => {
       alive = false;
       if (typeof off === 'function') off();

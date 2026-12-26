@@ -388,7 +388,7 @@ pub fn run(
     danmaku_tx: Sender<Vec<DanmakuItem>>,
     detail_tx: Sender<DetailRequest>,
     detail_rx: Receiver<DetailEvent>,
-    session: Option<Arc<bibiagent::bilibili::Session>>,
+    session: Option<Arc<biibiagent::bilibili::Session>>,
     state: PlayerState,
     ready: Sender<Result<(), String>>,
     source_rx: Receiver<std::result::Result<crate::DeferredOpen, String>>,
@@ -578,7 +578,7 @@ struct Engine {
     /// while FFmpeg probes the stream and starts the hardware decoder.
     sessions_rx: Option<Receiver<std::result::Result<OpenedSessions, SessionOpenFailure>>>,
     requested_start_ms: u64,
-    session: Option<Arc<bibiagent::bilibili::Session>>,
+    session: Option<Arc<biibiagent::bilibili::Session>>,
     shared: Arc<SharedState>,
     commands: Receiver<Command>,
     hwnd: HWND,
@@ -1138,7 +1138,7 @@ fn buffer_is_low(queue_len: usize, no_picture_ms: u64) -> bool {
 /// The queue row after `current` that the prefetcher should warm. It follows
 /// the pre-chosen `playlist_next` (sequential next or the random pick) and
 /// falls back to the physical next row for an older settings file.
-fn queue_next_target(settings: &bibiagent::settings::Settings, current: &str) -> Option<String> {
+fn queue_next_target(settings: &biibiagent::settings::Settings, current: &str) -> Option<String> {
     let index = settings
         .playlist
         .iter()
@@ -1168,7 +1168,7 @@ fn next_page_prefetch_due(
     has_next: bool,
     already_prefetching: bool,
 ) -> bool {
-    loop_mode == bibiagent::settings::LOOP_NEXT_PART
+    loop_mode == biibiagent::settings::LOOP_NEXT_PART
         && has_next
         && !already_prefetching
         && duration_ms > 0
@@ -1320,7 +1320,7 @@ impl Engine {
         danmaku_tx: Sender<Vec<DanmakuItem>>,
         detail_tx: Sender<DetailRequest>,
         detail_rx: Receiver<DetailEvent>,
-        session: Option<Arc<bibiagent::bilibili::Session>>,
+        session: Option<Arc<biibiagent::bilibili::Session>>,
         mut state: PlayerState,
         source_rx: Receiver<std::result::Result<crate::DeferredOpen, String>>,
         source_tx: Sender<std::result::Result<crate::DeferredOpen, String>>,
@@ -1468,16 +1468,16 @@ impl Engine {
         state.speed = speed;
         state.aspect = AspectMode::Fit.as_u8();
         let initial_stats = state.stats;
-        let stored_settings = bibiagent::settings::load();
+        let stored_settings = biibiagent::settings::load();
         let audio_fx = audiofx::load();
         let source_title = source.title.clone();
         let source_id = source.bvid.clone().unwrap_or_default();
-        let light_sidebar = !bibiagent::theme::resolve(stored_settings.theme);
+        let light_sidebar = !biibiagent::theme::resolve(stored_settings.theme);
         let player_keys =
-            if stored_settings.player_keys.len() == bibiagent::settings::PLAYER_KEY_ACTIONS {
+            if stored_settings.player_keys.len() == biibiagent::settings::PLAYER_KEY_ACTIONS {
                 stored_settings.player_keys.clone()
             } else {
-                bibiagent::settings::default_player_keys()
+                biibiagent::settings::default_player_keys()
             };
         let player_keys_hint = player_keys_summary(&player_keys);
         log::line(&format!(
@@ -1848,9 +1848,9 @@ impl Engine {
             stall_audio_paused: false,
             error: None,
             danmaku_opacity: stored_settings.danmaku_opacity.min(100),
-            danmaku_font: bibiagent::settings::normalise_danmaku_font(stored_settings.danmaku_font),
+            danmaku_font: biibiagent::settings::normalise_danmaku_font(stored_settings.danmaku_font),
             danmaku_speed: stored_settings.danmaku_speed.clamp(50, 200),
-            danmaku_area: bibiagent::settings::clamp_area(stored_settings.danmaku_area),
+            danmaku_area: biibiagent::settings::clamp_area(stored_settings.danmaku_area),
             block_scroll: stored_settings.block_scroll,
             block_top: stored_settings.block_top,
             block_bottom: stored_settings.block_bottom,
@@ -2099,7 +2099,7 @@ impl Engine {
             log::line("playlist prefetch skipped: no current bvid");
             return;
         };
-        let settings = bibiagent::settings::load();
+        let settings = biibiagent::settings::load();
         let Some(index) = settings
             .playlist
             .iter()
@@ -2232,7 +2232,7 @@ impl Engine {
         else {
             return;
         };
-        let settings = bibiagent::settings::load();
+        let settings = biibiagent::settings::load();
         let desired = queue_next_target(&settings, &current);
         if desired == self.queue_next_target {
             return;
@@ -4106,7 +4106,7 @@ impl Engine {
         let _ = std::thread::Builder::new()
             .name("player-dm-thumbup".into())
             .spawn(move || {
-                let result = match bibiagent::bilibili::shared_runtime() {
+                let result = match biibiagent::bilibili::shared_runtime() {
                     Some(runtime) => runtime
                         .block_on(session.danmaku_thumbup(cid, &dmid, 1))
                         .map_err(|error| format!("{error:#}")),
@@ -4153,7 +4153,7 @@ impl Engine {
         let _ = std::thread::Builder::new()
             .name("player-dm-report".into())
             .spawn(move || {
-                let result = match bibiagent::bilibili::shared_runtime() {
+                let result = match biibiagent::bilibili::shared_runtime() {
                     Some(runtime) => runtime
                         .block_on(session.danmaku_report(cid, &dmid, reason, &content))
                         .map_err(|error| format!("{error:#}")),
@@ -4202,14 +4202,14 @@ impl Engine {
         }
         let removed = self.danmaku.block_sender(mid_hash);
         self.redraw_danmaku_now();
-        let mut stored = bibiagent::settings::load();
+        let mut stored = biibiagent::settings::load();
         let already = stored
             .blocked_senders
             .iter()
             .any(|sender| sender == mid_hash);
         if !already {
             stored.blocked_senders.push(mid_hash.to_string());
-            if let Err(error) = bibiagent::settings::save(&stored) {
+            if let Err(error) = biibiagent::settings::save(&stored) {
                 log::line(&format!("blocked sender save failed: {error:#}"));
                 self.show_toast("屏蔽已生效，但保存设置失败", true);
             } else {
@@ -4240,13 +4240,13 @@ impl Engine {
             return;
         };
         self.ui_dirty = true;
-        let mut stored = bibiagent::settings::load();
+        let mut stored = biibiagent::settings::load();
         let before = stored.blocked_senders.len();
         stored
             .blocked_senders
             .retain(|sender| sender != &undo.mid_hash);
         if stored.blocked_senders.len() != before {
-            if let Err(error) = bibiagent::settings::save(&stored) {
+            if let Err(error) = biibiagent::settings::save(&stored) {
                 log::line(&format!("blocked sender undo save failed: {error:#}"));
                 self.show_toast("撤销屏蔽失败：无法保存设置", true);
                 return;
@@ -4294,7 +4294,7 @@ impl Engine {
         let _ = std::thread::Builder::new()
             .name("player-dm-history-dates".into())
             .spawn(move || {
-                let result = match bibiagent::bilibili::shared_runtime() {
+                let result = match biibiagent::bilibili::shared_runtime() {
                     Some(runtime) => runtime
                         .block_on(session.danmaku_history_dates(cid))
                         .map_err(|error| format!("{error:#}")),
@@ -4323,7 +4323,7 @@ impl Engine {
         let _ = std::thread::Builder::new()
             .name("player-dm-history".into())
             .spawn(move || {
-                let result = match bibiagent::bilibili::shared_runtime() {
+                let result = match biibiagent::bilibili::shared_runtime() {
                     Some(runtime) => runtime
                         .block_on(session.danmaku_history(cid, &date))
                         .map(|history| HistoryPayload {
@@ -4586,11 +4586,11 @@ impl Engine {
     /// settings file, so reload them instead of keeping whatever the previous
     /// source happened to have in memory.
     fn reload_danmaku_settings(&mut self) {
-        let stored = bibiagent::settings::load();
+        let stored = biibiagent::settings::load();
         self.danmaku_opacity = stored.danmaku_opacity.min(100);
-        self.danmaku_font = bibiagent::settings::normalise_danmaku_font(stored.danmaku_font);
+        self.danmaku_font = biibiagent::settings::normalise_danmaku_font(stored.danmaku_font);
         self.danmaku_speed = stored.danmaku_speed.clamp(50, 200);
-        self.danmaku_area = bibiagent::settings::clamp_area(stored.danmaku_area);
+        self.danmaku_area = biibiagent::settings::clamp_area(stored.danmaku_area);
         self.block_scroll = stored.block_scroll;
         self.block_top = stored.block_top;
         self.block_bottom = stored.block_bottom;
@@ -4629,7 +4629,7 @@ impl Engine {
         // clearing the layer and waiting for respawns.
         self.redraw_danmaku_now();
         if persist {
-            let mut stored = bibiagent::settings::load();
+            let mut stored = biibiagent::settings::load();
             stored.danmaku_opacity = self.danmaku_opacity;
             stored.danmaku_font = self.danmaku_font;
             stored.danmaku_speed = self.danmaku_speed;
@@ -4637,7 +4637,7 @@ impl Engine {
             stored.block_scroll = self.block_scroll;
             stored.block_top = self.block_top;
             stored.block_bottom = self.block_bottom;
-            match bibiagent::settings::save(&stored) {
+            match biibiagent::settings::save(&stored) {
                 Ok(()) => self
                     .shared
                     .settings_revision
@@ -4913,7 +4913,7 @@ impl Engine {
         // replaces it when the background download finishes. Waiting for the
         // full image before creating the window made the click feel stalled.
         crate::imageview::open_async(owner, fallback, title, move || {
-            let loaded = bibiagent::bilibili::shared_runtime().and_then(|runtime| {
+            let loaded = biibiagent::bilibili::shared_runtime().and_then(|runtime| {
                 runtime
                     .block_on(session.fetch_image_frames(&url))
                     .ok()
@@ -5562,10 +5562,10 @@ impl Engine {
     /// player must survive the next `player.open`; bumping the shared
     /// revision tells the engine to rebroadcast the refreshed settings.
     fn persist_interp_prefs(&mut self) {
-        let mut stored = bibiagent::settings::load();
+        let mut stored = biibiagent::settings::load();
         stored.interp_mode = self.interp.as_u8();
         stored.interp_hz = self.interp_hz;
-        match bibiagent::settings::save(&stored) {
+        match biibiagent::settings::save(&stored) {
             Ok(()) => {
                 self.shared
                     .settings_revision
@@ -5576,9 +5576,9 @@ impl Engine {
     }
 
     fn persist_enhance_prefs(&mut self) {
-        let mut stored = bibiagent::settings::load();
+        let mut stored = biibiagent::settings::load();
         stored.player_enhance = self.enhance.as_u8() as u32;
-        match bibiagent::settings::save(&stored) {
+        match biibiagent::settings::save(&stored) {
             Ok(()) => {
                 self.shared
                     .settings_revision
@@ -5595,7 +5595,7 @@ impl Engine {
         if self.is_live {
             return;
         }
-        let stored = bibiagent::settings::load();
+        let stored = biibiagent::settings::load();
         self.set_interp_hz(stored.interp_hz);
         self.apply_interp_mode(InterpMode::from_u8(stored.interp_mode));
         self.set_enhance(EnhanceMode::from_u8(stored.player_enhance as u8));
@@ -7082,7 +7082,7 @@ impl Engine {
     /// Shared tail handling for a closed decoder: 循环播放 / 下一分P / end card.
     /// `position` is the clock at the moment the stream ran out.
     fn finish_stream(&mut self, position: u64) {
-        if self.loop_mode == bibiagent::settings::LOOP_ONE {
+        if self.loop_mode == biibiagent::settings::LOOP_ONE {
             // 循环播放: same window, same sessions restarted at zero.
             log::line("loop mode replay");
             self.ended = false;
@@ -7091,7 +7091,7 @@ impl Engine {
             self.play();
             return;
         }
-        if self.loop_mode == bibiagent::settings::LOOP_NEXT_PART {
+        if self.loop_mode == biibiagent::settings::LOOP_NEXT_PART {
             let pages = if self.pages.is_empty() {
                 self.info
                     .as_ref()
@@ -8437,7 +8437,7 @@ impl Engine {
         if self.loop_menu_open {
             for (index, row) in layout.loop_rows.iter().enumerate() {
                 if row.contains(px, py) {
-                    self.set_loop_mode(bibiagent::settings::LOOP_MENU_ORDER[index]);
+                    self.set_loop_mode(biibiagent::settings::LOOP_MENU_ORDER[index]);
                     return;
                 }
             }
@@ -8695,23 +8695,23 @@ impl Engine {
     }
 
     fn set_loop_mode(&mut self, mode: u8) {
-        let mode = bibiagent::settings::normalise_loop_mode(mode);
+        let mode = biibiagent::settings::normalise_loop_mode(mode);
         self.loop_mode = mode;
         self.loop_menu_open = false;
         self.ui_dirty = true;
-        let mut stored = bibiagent::settings::load();
+        let mut stored = biibiagent::settings::load();
         stored.loop_mode = mode;
-        stored.loop_one = mode == bibiagent::settings::LOOP_ONE;
-        if let Err(error) = bibiagent::settings::save(&stored) {
+        stored.loop_one = mode == biibiagent::settings::LOOP_ONE;
+        if let Err(error) = biibiagent::settings::save(&stored) {
             log::line(&format!("loop_mode save failed: {error:#}"));
         }
         log::line(&format!(
             "loop_mode={mode} ({})",
             match mode {
-                bibiagent::settings::LOOP_PAUSE => "pause at end",
-                bibiagent::settings::LOOP_ONE => "loop",
-                bibiagent::settings::LOOP_NEXT => "next / close",
-                bibiagent::settings::LOOP_NEXT_PART => "next part",
+                biibiagent::settings::LOOP_PAUSE => "pause at end",
+                biibiagent::settings::LOOP_ONE => "loop",
+                biibiagent::settings::LOOP_NEXT => "next / close",
+                biibiagent::settings::LOOP_NEXT_PART => "next part",
                 _ => "next / close",
             }
         ));
@@ -9077,7 +9077,7 @@ impl Engine {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let dark = bibiagent::theme::resolve(bibiagent::settings::load().theme);
+        let dark = biibiagent::theme::resolve(biibiagent::settings::load().theme);
         match crate::ai_webview::AiWebView::create(parent, &folder, tx, dark) {
             Ok(webview) => {
                 log::line(&format!("ai webview created folder={folder}"));
@@ -9176,7 +9176,7 @@ impl Engine {
                     .duration_since(UNIX_EPOCH)
                     .map(|duration| duration.as_millis() as u64)
                     .unwrap_or(0);
-                let path = bibiagent::paths::root()
+                let path = biibiagent::paths::root()
                     .join("cache")
                     .join("ai_frames")
                     .join(format!("capture-{stamp}.jpg"));
@@ -9346,8 +9346,8 @@ impl Engine {
             if revision != self.ai_settings_rev {
                 self.ai_settings_rev = revision;
                 if revision > 0 && self.ai_page_ready {
-                    let theme = bibiagent::settings::load().theme;
-                    let dark = bibiagent::theme::resolve(theme);
+                    let theme = biibiagent::settings::load().theme;
+                    let dark = biibiagent::theme::resolve(theme);
                     if let Some(webview) = self.ai_webview.as_mut() {
                         webview.set_dark(dark);
                         webview.post_json(&json!({
@@ -10979,7 +10979,7 @@ impl Engine {
         let (video_url, _) = clip::source_urls(&self.source);
         let headers = self.source.headers.clone();
         let shared = self.shared.clone();
-        let directory = bibiagent::paths::root().join("cache").join("clip_frames");
+        let directory = biibiagent::paths::root().join("cache").join("clip_frames");
         let prefix = if end { "end-" } else { "start-" };
         let path = directory.join(format!("{prefix}{seq}.jpg"));
         // Keep the previous still per edge alive; the UI may still be showing
@@ -11686,9 +11686,9 @@ impl Engine {
                 self.settings_menu = None;
                 self.quality_height_pref = height;
                 self.ui_dirty = true;
-                let mut stored = bibiagent::settings::load();
+                let mut stored = biibiagent::settings::load();
                 stored.player_quality_height = height;
-                if let Err(error) = bibiagent::settings::save(&stored) {
+                if let Err(error) = biibiagent::settings::save(&stored) {
                     log::line(&format!("default quality save failed: {error:#}"));
                 }
                 self.show_toast(
@@ -12166,7 +12166,7 @@ impl Engine {
         let _ = std::thread::Builder::new()
             .name("player-dm-send".into())
             .spawn(move || {
-                let result = match bibiagent::bilibili::shared_runtime() {
+                let result = match biibiagent::bilibili::shared_runtime() {
                     Some(runtime) => runtime
                         .block_on(
                             session.danmaku_post(cid, &bvid, &text, progress, 1, 25, 16_777_215, 0),
@@ -13617,19 +13617,19 @@ impl Engine {
                 }
                 QaKind::LoopPause => {
                     log::line("qa loop pause");
-                    self.set_loop_mode(bibiagent::settings::LOOP_PAUSE);
+                    self.set_loop_mode(biibiagent::settings::LOOP_PAUSE);
                 }
                 QaKind::LoopOne => {
                     log::line("qa loop one");
-                    self.set_loop_mode(bibiagent::settings::LOOP_ONE);
+                    self.set_loop_mode(biibiagent::settings::LOOP_ONE);
                 }
                 QaKind::LoopNext => {
                     log::line("qa loop next");
-                    self.set_loop_mode(bibiagent::settings::LOOP_NEXT);
+                    self.set_loop_mode(biibiagent::settings::LOOP_NEXT);
                 }
                 QaKind::LoopPart => {
                     log::line("qa loop part");
-                    self.set_loop_mode(bibiagent::settings::LOOP_NEXT_PART);
+                    self.set_loop_mode(biibiagent::settings::LOOP_NEXT_PART);
                 }
                 QaKind::InterpMenu => {
                     log::line("qa interp menu");
@@ -14128,7 +14128,7 @@ fn shot_path() -> PathBuf {
 /// The S key writes into the app's screenshots folder in local time, e.g.
 /// `<root>/screenshots/哔哔姬_20261110_143005.png`.
 fn screenshot_path() -> PathBuf {
-    let mut directory = bibiagent::paths::root();
+    let mut directory = biibiagent::paths::root();
     directory.push("screenshots");
     if let Err(error) = std::fs::create_dir_all(&directory) {
         log::line(&format!(
@@ -14526,11 +14526,11 @@ mod tests {
 
     #[test]
     fn queue_next_target_prefers_the_prechosen_random_row() {
-        let entry = |bvid: &str| bibiagent::settings::QueueEntry {
+        let entry = |bvid: &str| biibiagent::settings::QueueEntry {
             bvid: bvid.to_string(),
             ..Default::default()
         };
-        let mut settings = bibiagent::settings::Settings::default();
+        let mut settings = biibiagent::settings::Settings::default();
         settings.playlist = vec![entry("BV1"), entry("BV2"), entry("BV3")];
         settings.playlist_current = Some(0);
         settings.playlist_random = true;
@@ -14553,49 +14553,49 @@ mod tests {
     fn next_page_prefetch_starts_in_the_last_ten_seconds() {
         let duration = 399_000;
         assert!(next_page_prefetch_due(
-            bibiagent::settings::LOOP_NEXT_PART,
+            biibiagent::settings::LOOP_NEXT_PART,
             duration - 10_000,
             duration,
             true,
             false
         ));
         assert!(!next_page_prefetch_due(
-            bibiagent::settings::LOOP_NEXT_PART,
+            biibiagent::settings::LOOP_NEXT_PART,
             duration - 10_001,
             duration,
             true,
             false
         ));
         assert!(next_page_prefetch_due(
-            bibiagent::settings::LOOP_NEXT_PART,
+            biibiagent::settings::LOOP_NEXT_PART,
             duration - 500,
             duration,
             true,
             false
         ));
         assert!(!next_page_prefetch_due(
-            bibiagent::settings::LOOP_NEXT_PART,
+            biibiagent::settings::LOOP_NEXT_PART,
             duration - 500,
             duration,
             false,
             false
         ));
         assert!(!next_page_prefetch_due(
-            bibiagent::settings::LOOP_NEXT_PART,
+            biibiagent::settings::LOOP_NEXT_PART,
             duration - 500,
             duration,
             true,
             true
         ));
         assert!(!next_page_prefetch_due(
-            bibiagent::settings::LOOP_ONE,
+            biibiagent::settings::LOOP_ONE,
             duration - 500,
             duration,
             true,
             false
         ));
         assert!(!next_page_prefetch_due(
-            bibiagent::settings::LOOP_NEXT_PART,
+            biibiagent::settings::LOOP_NEXT_PART,
             0,
             0,
             true,
@@ -14665,7 +14665,7 @@ mod tests {
 
     #[test]
     fn keys_summary_is_short_and_covers_the_defaults() {
-        let summary = player_keys_summary(&bibiagent::settings::default_player_keys());
+        let summary = player_keys_summary(&biibiagent::settings::default_player_keys());
         assert!(summary.contains("空格"));
         assert!(summary.contains("←"));
         assert!(summary.ends_with('…'));

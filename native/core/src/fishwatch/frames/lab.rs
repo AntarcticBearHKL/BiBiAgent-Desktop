@@ -705,7 +705,7 @@ pub async fn build_with_meta(
         .as_millis();
     let lab_id = format!("{}-{stamp}", sanitise(&meta.bvid));
     let dir = std::env::temp_dir()
-        .join("bibiagent-fish-frames")
+        .join("biibiagent-fish-frames")
         .join(&lab_id);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)
@@ -1541,7 +1541,7 @@ async fn ask_sheet(
     let response = http
         .post(&config.deepseek.endpoint)
         .bearer_auth(config.deepseek.key.trim())
-        .header("x-opencode-session", "bibiagent-vision")
+        .header("x-opencode-session", "biibiagent-vision")
         .json(&body)
         .send()
         .await
@@ -1750,7 +1750,7 @@ mod tests {
     #[test]
     fn clip_sheet_is_exactly_1896x890_even_when_partial() {
         let dir = std::env::temp_dir().join(format!(
-            "bibiagent-clip-sheet-test-{}-{}",
+            "biibiagent-clip-sheet-test-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

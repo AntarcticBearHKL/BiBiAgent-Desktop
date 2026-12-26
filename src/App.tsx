@@ -130,7 +130,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   useEffect(() => {
     let alive = true;
     const sync = () => {
-      window.bibiagent.window
+      window.biibiagent.window
         ?.isMaximized?.()
         .then((value: boolean) => {
           if (alive) setMaximized(!!value);
@@ -150,7 +150,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   useEffect(() => {
     if (!account?.mid) return;
     try {
-      localStorage.setItem('bibiagent:last-account', JSON.stringify({
+      localStorage.setItem('biibiagent:last-account', JSON.stringify({
         mid: account.mid,
         uname: account.uname,
         face: account.face,
@@ -361,9 +361,9 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   }, [initial]);
 
   useEffect(() => {
-    window.bibiagent.info().then((info: any) => setAppVersion(info.version)).catch(() => {});
-    const off = window.bibiagent.accountChanged?.((value: Account | null) => setAccount(value));
-    const offSettings = window.bibiagent.settingsChanged?.((value: Settings) => setSettings(value));
+    window.biibiagent.info().then((info: any) => setAppVersion(info.version)).catch(() => {});
+    const off = window.biibiagent.accountChanged?.((value: Account | null) => setAccount(value));
+    const offSettings = window.biibiagent.settingsChanged?.((value: Settings) => setSettings(value));
     return () => { off?.(); offSettings?.(); };
   }, []);
 
@@ -393,7 +393,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     let timer: any;
     const touch = setTimeout(async () => {
       try {
-        const result = await window.bibiagent.update.check();
+        const result = await window.biibiagent.update.check();
         if (result?.update) {
           setNotice(result.update);
           if (result.download) setUpdateDownload(result.download);
@@ -402,7 +402,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
         /* offline is fine */
       }
     }, 4000);
-    const off = window.bibiagent.update.onResult?.((result: any) => {
+    const off = window.biibiagent.update.onResult?.((result: any) => {
       if (result?.update) {
         setNotice(result.update);
         if (result.download) setUpdateDownload(result.download);
@@ -411,8 +411,8 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     });
     // The shell downloads the installer in the background and reports its
     // progress here; the banner turns into the restart-install action.
-    const offProgress = window.bibiagent.update.onProgress?.((state: any) => setUpdateDownload(state));
-    const offReady = window.bibiagent.update.onReady?.((state: any) => setUpdateDownload(state));
+    const offProgress = window.biibiagent.update.onProgress?.((state: any) => setUpdateDownload(state));
+    const offReady = window.biibiagent.update.onReady?.((state: any) => setUpdateDownload(state));
     return () => {
       clearTimeout(timer);
       off?.();
@@ -422,7 +422,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   }, [show]);
 
   useEffect(() => {
-    const off = window.bibiagent.engineStatusChanged?.((status: any) => {
+    const off = window.biibiagent.engineStatusChanged?.((status: any) => {
       if (status?.ok) setBootError('');
     });
     return () => off?.();
@@ -442,7 +442,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
       const next = await call<Settings>('settings.patch', patch);
       setSettings(next);
       if ('autostart' in patch) {
-        await window.bibiagent.autostart.set(!!next.autostart);
+        await window.biibiagent.autostart.set(!!next.autostart);
       }
     } catch (error: any) {
       show(error?.message || '保存设置失败', true);
@@ -530,7 +530,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
   }, [logoutConfirmOpen, logoutBusy]);
 
   useEffect(() => {
-    const off = window.bibiagent.app?.onNavigate?.((route: string) => {
+    const off = window.biibiagent.app?.onNavigate?.((route: string) => {
       if (route) navigate(route);
     });
     return () => off?.();
@@ -580,7 +580,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
       // Do not steal the page scrollbar thumb.
       if (event.clientX >= rect.left + page.clientWidth - 1) return;
     }
-    window.bibiagent.window.startDrag?.().catch?.(() => {});
+    window.biibiagent.window.startDrag?.().catch?.(() => {});
   }, []);
 
   const dockGo = useCallback((key: string) => {
@@ -606,7 +606,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
       if (!hasVideo) return;
       event.preventDefault();
       show('正在打开分享视频…');
-      window.bibiagent.share?.open(text).then((result: any) => {
+      window.biibiagent.share?.open(text).then((result: any) => {
         if (result?.ok) show('已打开分享视频');
         else show(result?.error || '没有识别到视频', true);
       }).catch((error: any) => show(error?.message || '打开分享视频失败', true));
@@ -1106,14 +1106,14 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
             </div>
 
             <div className="window-controls no-drag">
-              <button className="icon-btn" title="最小化" onClick={() => window.bibiagent.window.minimize()}><IconMin /></button>
-              <button className="icon-btn" title={maximized ? '还原' : '最大化'} onClick={async () => setMaximized(await window.bibiagent.window.maximize())}><IconMax /></button>
+              <button className="icon-btn" title="最小化" onClick={() => window.biibiagent.window.minimize()}><IconMin /></button>
+              <button className="icon-btn" title={maximized ? '还原' : '最大化'} onClick={async () => setMaximized(await window.biibiagent.window.maximize())}><IconMax /></button>
               <button
                 className="icon-btn close"
                 title={settings.close_action === 2 ? '退出程序' : '关闭到托盘'}
                 onClick={() => {
-                  if (settings.close_action === 2) window.bibiagent.window.quit();
-                  else window.bibiagent.window.close();
+                  if (settings.close_action === 2) window.biibiagent.window.quit();
+                  else window.biibiagent.window.close();
                 }}
               ><IconClose /></button>
             </div>
@@ -1137,9 +1137,9 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
                   </span>
                   <span className="spacer" />
                   {updateDownload?.version === notice.version && updateDownload.status === 'ready' ? (
-                    <button className="btn sm primary" onClick={() => window.bibiagent.update.install()}>重启安装</button>
+                    <button className="btn sm primary" onClick={() => window.biibiagent.update.install()}>重启安装</button>
                   ) : (
-                    <button className="btn sm primary" onClick={() => window.bibiagent.update.open(notice.url)}>查看</button>
+                    <button className="btn sm primary" onClick={() => window.biibiagent.update.open(notice.url)}>查看</button>
                   )}
                   <button className="btn sm ghost" onClick={() => setNotice(null)}>忽略</button>
                 </div>

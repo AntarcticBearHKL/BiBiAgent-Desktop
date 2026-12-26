@@ -235,8 +235,8 @@ function splitFullRows(
 
 function rememberCover(pic: string): void {
   if (!pic) return;
-  localStorage.setItem('bibiagent:vinyl-cover', pic);
-  window.dispatchEvent(new CustomEvent('bibiagent:vinyl-cover', { detail: pic }));
+  localStorage.setItem('biibiagent:vinyl-cover', pic);
+  window.dispatchEvent(new CustomEvent('biibiagent:vinyl-cover', { detail: pic }));
 }
 
 function cardsIn(feed: HTMLElement, scroll: HTMLElement): HTMLElement[] {
@@ -947,8 +947,8 @@ export default function Home() {
 
   useEffect(() => {
     const onRefresh = () => refresh();
-    window.addEventListener('bibiagent:refresh', onRefresh);
-    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
+    window.addEventListener('biibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('biibiagent:refresh', onRefresh);
   }, [refresh]);
 
   // Feed media prefetch follows the mounted sliding window: after a block is

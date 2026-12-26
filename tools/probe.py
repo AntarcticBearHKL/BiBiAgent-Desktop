@@ -1,9 +1,9 @@
 import json, os, subprocess, socket, sys
 from pathlib import Path
 
-exe = Path(r'D:\Dev\BiBiAgent\runtime\bibiagent-engine.exe')
+exe = Path(r'D:\Dev\BiiBiiAgent\runtime\biibiagent-engine.exe')
 env = os.environ.copy()
-env['BIBIAGENT_HOME'] = str(Path(os.environ['APPDATA']) / 'bibiagent' / 'data')
+env['BIIBIIAGENT_HOME'] = str(Path(os.environ['APPDATA']) / 'biibiagent' / 'data')
 env['BILI_FFMPEG_DIR'] = r'C:\Programs\ffmpeg-unpack\bin'
 p = subprocess.Popen([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
 line = p.stdout.readline().decode().strip()

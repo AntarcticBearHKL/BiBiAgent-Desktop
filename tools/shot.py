@@ -4,8 +4,8 @@ from PIL import ImageGrab
 
 user32 = ctypes.windll.user32
 user32.SetProcessDPIAware()
-title_part = sys.argv[1] if len(sys.argv) > 1 else 'BiBiAgent'
-out = sys.argv[2] if len(sys.argv) > 2 else r'D:\Dev\BiBiAgent\shot.png'
+title_part = sys.argv[1] if len(sys.argv) > 1 else 'BiiBiiAgent'
+out = sys.argv[2] if len(sys.argv) > 2 else r'D:\Dev\BiiBiiAgent\shot.png'
 
 found = []
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)

@@ -172,7 +172,7 @@ fn opencode_session(prefix: &str) -> String {
         .unwrap_or_default()
         .as_millis();
     format!(
-        "bibiagent-{prefix}-{stamp}-{}",
+        "biibiagent-{prefix}-{stamp}-{}",
         SEQ.fetch_add(1, Ordering::Relaxed)
     )
 }
@@ -916,11 +916,11 @@ pub struct ActiveRunSummary {
 
 /// Aggregate view of the last `days` days (`0` = everything).
 ///
-/// The Slint app reads [`FishEngine::dashboard`] instead; `bibiagent-core` exposes
+/// The Slint app reads [`FishEngine::dashboard`] instead; `biibiagent-core` exposes
 /// this flat window so a native page can show one range without the 3-window
 /// board.
 #[derive(Clone, Debug, Serialize)]
-#[allow(dead_code)] // used by `bibiagent-core`; the legacy app uses `dashboard`
+#[allow(dead_code)] // used by `biibiagent-core`; the legacy app uses `dashboard`
 pub struct FishStats {
     pub watched: u32,
     pub recommend: u32,
@@ -1050,7 +1050,7 @@ impl EngineConfig {
     fn from_settings(settings: &Settings) -> Self {
         let legacy_model = settings::normalise_fish_model(&settings.fish_model);
         let legacy_key = settings.deepseek_key.trim().to_string();
-        let gateway = std::env::var("BIBIAGENT_PROVIDER_GATEWAY")
+        let gateway = std::env::var("BIIBIIAGENT_PROVIDER_GATEWAY")
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
             .filter(|value| !value.is_empty());
@@ -1081,7 +1081,7 @@ impl EngineConfig {
             ("provider-gateway".to_string(), display, endpoint)
         } else {
             // Standalone engine/QA override: direct OpenAI-chat endpoint.
-            let endpoint = std::env::var("BIBIAGENT_MODEL_ENDPOINT")
+            let endpoint = std::env::var("BIIBIIAGENT_MODEL_ENDPOINT")
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -1154,7 +1154,7 @@ fn watch_config_from_settings(
             model: model.to_string(),
             endpoint: endpoint.to_string(),
         },
-        work_dir: std::env::temp_dir().join("bibiagent-fishwatch"),
+        work_dir: std::env::temp_dir().join("biibiagent-fishwatch"),
         ffmpeg: {
             let candidate = crate::paths::ffmpeg_dir().join(if cfg!(windows) {
                 "ffmpeg.exe"
@@ -3250,7 +3250,7 @@ impl FishEngine {
                 .unwrap_or_default()
                 .as_millis();
             let work_dir = std::env::temp_dir()
-                .join("bibiagent-fish-chat")
+                .join("biibiagent-fish-chat")
                 .join(format!("chat-{stamp}"));
             if let Err(error) = std::fs::create_dir_all(&work_dir) {
                 self.chat_busy.store(false, Ordering::SeqCst);
@@ -5431,7 +5431,7 @@ impl FishEngine {
         self.active_trace_user_prompt(&user);
         self.publish();
 
-        let work_dir = std::env::temp_dir().join("bibiagent-fish-active");
+        let work_dir = std::env::temp_dir().join("biibiagent-fish-active");
         let _ = std::fs::remove_dir_all(&work_dir);
         if let Err(error) = std::fs::create_dir_all(&work_dir) {
             let reason = format!("创建 Agent 工作目录失败：{error}");
@@ -7301,7 +7301,7 @@ impl FishEngine {
             .unwrap_or_default()
             .as_millis();
         let work_dir = std::env::temp_dir()
-            .join("bibiagent-fish-agent")
+            .join("biibiagent-fish-agent")
             .join(format!("run-{stamp}"));
         std::fs::create_dir_all(&work_dir)
             .with_context(|| format!("创建 Agent 工作目录失败：{}", work_dir.display()))?;
@@ -16162,7 +16162,7 @@ fn append_sidebar_turn(
     let entry_id = format!("sidebar-{}", sidebar_safe_id(&opened.bvid));
     let mut saved = previous.unwrap_or_else(|| {
         let work_dir = std::env::temp_dir()
-            .join("bibiagent-fish-chat")
+            .join("biibiagent-fish-chat")
             .join(format!("chat-{entry_id}"));
         let _ = std::fs::create_dir_all(&work_dir);
         SavedChat {
@@ -16178,7 +16178,7 @@ fn append_sidebar_turn(
     saved.title = sidebar_chat_title(&opened.title);
     if saved.work_dir.trim().is_empty() {
         let work_dir = std::env::temp_dir()
-            .join("bibiagent-fish-chat")
+            .join("biibiagent-fish-chat")
             .join(format!("chat-{}", saved.id));
         let _ = std::fs::create_dir_all(&work_dir);
         saved.work_dir = work_dir.to_string_lossy().to_string();
@@ -17965,7 +17965,7 @@ fn apply_sidebar_overview(
     let entry_id = format!("sidebar-{}", sidebar_safe_id(bvid));
     let mut saved = previous.unwrap_or_else(|| {
         let work_dir = std::env::temp_dir()
-            .join("bibiagent-fish-chat")
+            .join("biibiagent-fish-chat")
             .join(format!("chat-{entry_id}"));
         let _ = std::fs::create_dir_all(&work_dir);
         SavedChat {
@@ -17989,7 +17989,7 @@ fn apply_sidebar_overview(
     }
     if saved.work_dir.trim().is_empty() {
         let work_dir = std::env::temp_dir()
-            .join("bibiagent-fish-chat")
+            .join("biibiagent-fish-chat")
             .join(format!("chat-{}", saved.id));
         let _ = std::fs::create_dir_all(&work_dir);
         saved.work_dir = work_dir.to_string_lossy().to_string();
@@ -18806,7 +18806,7 @@ impl FishEngine {
         match saved_dir {
             Some(dir) => PathBuf::from(dir),
             None => std::env::temp_dir()
-                .join("bibiagent-fish-chat")
+                .join("biibiagent-fish-chat")
                 .join(format!("chat-{entry_id}")),
         }
     }
@@ -20744,7 +20744,7 @@ impl FishEngine {
         }
         if saved.work_dir.trim().is_empty() {
             let work_dir = std::env::temp_dir()
-                .join("bibiagent-fish-chat")
+                .join("biibiagent-fish-chat")
                 .join(format!("chat-{entry_id}"));
             let _ = std::fs::create_dir_all(&work_dir);
             saved.work_dir = work_dir.to_string_lossy().to_string();
@@ -23476,9 +23476,9 @@ fn generated_agent_path_allowed(path: &Path) -> bool {
     };
     let temp = std::env::temp_dir();
     for name in [
-        "bibiagent-fish-chat",
-        "bibiagent-fish-agent",
-        "bibiagent-fish-active",
+        "biibiagent-fish-chat",
+        "biibiagent-fish-agent",
+        "biibiagent-fish-active",
     ] {
         let root = temp.join(name);
         let Some(root_resolved) = canonical_or_absolute(&root) else {
@@ -25332,7 +25332,7 @@ mod tests {
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
         let dir =
-            std::env::temp_dir().join(format!("bibiagent-fish-{tag}-{}-{nanos}", std::process::id()));
+            std::env::temp_dir().join(format!("biibiagent-fish-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir.join(DB_FILE)
     }
@@ -30357,7 +30357,7 @@ mod tests {
         })
         .to_string();
         let final_rendered = "最终速览第一段。\n\n最终速览第二段。\n\n片段导引：\n· 0:30 最终片段：完整理由";
-        let work_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-two-rounds");
+        let work_dir = std::env::temp_dir().join("biibiagent-fish-chat-test-two-rounds");
         let _ = std::fs::create_dir_all(&work_dir);
         let mut agent = AgentView::begin_chat("test-model");
         agent.set_video(bvid, "旧版两轮视频", "测试UP", "", 120);
@@ -30765,7 +30765,7 @@ mod tests {
         let path = temp_db("sidebar-legacy-kept");
         let engine = FishEngine::open_at(&path).expect("open");
         engine.persist.store(false, Ordering::SeqCst);
-        let legacy_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-sidebar-legacy");
+        let legacy_dir = std::env::temp_dir().join("biibiagent-fish-chat-test-sidebar-legacy");
         let _ = std::fs::create_dir_all(&legacy_dir);
         let legacy = SavedChat {
             id: "sidebar-BV1Legacy".to_string(),
@@ -31686,7 +31686,7 @@ mod tests {
             "choices": [{"message": {"role": "assistant", "content": "{\"summary\":\"旧初稿\"}"}}]
         })
         .to_string();
-        let work_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-legacy-prompts");
+        let work_dir = std::env::temp_dir().join("biibiagent-fish-chat-test-legacy-prompts");
         let _ = std::fs::create_dir_all(&work_dir);
         let mut agent = AgentView::begin_chat("test-model");
         agent.set_video(bvid, "旧版缺提示词视频", "测试UP", "", 120);
@@ -31835,7 +31835,7 @@ mod tests {
         engine.persist.store(false, Ordering::SeqCst);
         let bvid = "BV1SidebarLegacySystem";
         let entry_id = format!("sidebar-{bvid}");
-        let work_dir = std::env::temp_dir().join("bibiagent-fish-chat-test-legacy-system");
+        let work_dir = std::env::temp_dir().join("biibiagent-fish-chat-test-legacy-system");
         let _ = std::fs::create_dir_all(&work_dir);
         let combined_quick = format!(
             "【系统提示词 · 快速初稿】\n{}\n\n【用户提示词】\n## 视频信息\n标题：旧历史视频",
@@ -32938,7 +32938,7 @@ mod tests {
             opened: Some(opened),
             movie: None,
             movie_bvid: String::new(),
-            work_dir: std::env::temp_dir().join("bibiagent-fish-chat-budget-test"),
+            work_dir: std::env::temp_dir().join("biibiagent-fish-chat-budget-test"),
             clip_count: 0,
             clips: Vec::new(),
             network_bytes: 0,
@@ -33385,12 +33385,12 @@ mod tests {
         let old_ts = now() - 4 * 24 * 60 * 60;
         let recent_ts = now();
 
-        let generated_root = std::env::temp_dir().join("bibiagent-fish-chat");
+        let generated_root = std::env::temp_dir().join("biibiagent-fish-chat");
         let old_work = generated_root.join(format!("test-retention-old-{}-{}", std::process::id(), now_ms()));
         let protected_work =
             generated_root.join(format!("test-retention-open-{}-{}", std::process::id(), now_ms()));
         let sentinel_dir = std::env::temp_dir().join(format!(
-            "bibiagent-retention-sentinel-{}-{}",
+            "biibiagent-retention-sentinel-{}-{}",
             std::process::id(),
             now_ms()
         ));

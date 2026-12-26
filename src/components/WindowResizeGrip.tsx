@@ -20,7 +20,7 @@ export function WindowResizeGrip({ hidden = false }: { hidden?: boolean }) {
     } catch {
       /* pointer capture is best-effort */
     }
-    (window as any).bibiagent?.window?.endResize?.().catch?.(() => {});
+    (window as any).biibiagent?.window?.endResize?.().catch?.(() => {});
   }, []);
 
   useEffect(() => {
@@ -54,7 +54,7 @@ export function WindowResizeGrip({ hidden = false }: { hidden?: boolean }) {
         } catch {
           /* pointer capture is best-effort */
         }
-        (window as any).bibiagent?.window?.beginResize?.().catch?.(() => {});
+        (window as any).biibiagent?.window?.beginResize?.().catch?.(() => {});
       }}
       onPointerUp={end}
       onPointerCancel={end}

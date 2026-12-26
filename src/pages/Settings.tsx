@@ -49,11 +49,11 @@ export default function SettingsPage() {
   const [providerSummary, setProviderSummary] = useState<any>(null);
 
   useEffect(() => {
-    window.bibiagent.info().then((info: any) => setAppVersion(info.version || '0.1.0')).catch(() => {});
+    window.biibiagent.info().then((info: any) => setAppVersion(info.version || '0.1.0')).catch(() => {});
   }, []);
 
   const loadProviderSummary = () => {
-    window.bibiagent.provider
+    window.biibiagent.provider
       ?.summary?.()
       .then((value: any) => setProviderSummary(value || null))
       .catch(() => {});
@@ -61,7 +61,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     loadProviderSummary();
-    const off = window.bibiagent.provider?.onChanged?.((value: any) => {
+    const off = window.biibiagent.provider?.onChanged?.((value: any) => {
       setProviderSummary(value || null);
     });
     return () => {
@@ -81,8 +81,8 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const onRefresh = () => reloadSettings();
-    window.addEventListener('bibiagent:refresh', onRefresh);
-    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
+    window.addEventListener('biibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('biibiagent:refresh', onRefresh);
   }, [reloadSettings]);
 
   useEffect(() => {
@@ -125,7 +125,7 @@ export default function SettingsPage() {
   const checkUpdate = async () => {
     setUpdateState('检查中…');
     try {
-      const result = await window.bibiagent.update.check();
+      const result = await window.biibiagent.update.check();
       if (result?.download?.status === 'ready') {
         setUpdateReady(result.download);
         setUpdateState(`发现 ${result?.update?.version || result?.latest || ''} · 安装包已就绪`);
@@ -141,13 +141,13 @@ export default function SettingsPage() {
 
   useEffect(() => {
     void checkUpdate();
-    const offProgress = window.bibiagent.update.onProgress?.((state: any) => {
+    const offProgress = window.biibiagent.update.onProgress?.((state: any) => {
       if (state?.status === 'ready') {
         setUpdateReady(state);
         setUpdateState(`发现 ${state.version} · 安装包已就绪`);
       }
     });
-    const offReady = window.bibiagent.update.onReady?.((state: any) => {
+    const offReady = window.biibiagent.update.onReady?.((state: any) => {
       setUpdateReady(state);
       setUpdateState(`发现 ${state.version} · 安装包已就绪`);
     });
@@ -354,7 +354,7 @@ export default function SettingsPage() {
                     </div>
                   </div>
                 </div>
-                <button className="btn primary" onClick={() => window.bibiagent.provider.openSettings()}>
+                <button className="btn primary" onClick={() => window.biibiagent.provider.openSettings()}>
                   打开模型接入设置
                 </button>
               </div>
@@ -384,20 +384,20 @@ export default function SettingsPage() {
               </SettingsRow>
               <SettingsRow name="检查更新" desc={updateState || 'GitHub Release'}>
                 {updateReady ? (
-                  <button className="btn sm primary" onClick={() => window.bibiagent.update.install()}>重启安装</button>
+                  <button className="btn sm primary" onClick={() => window.biibiagent.update.install()}>重启安装</button>
                 ) : (
                   <button className="btn sm" onClick={checkUpdate}>检查更新</button>
                 )}
               </SettingsRow>
               <SettingsRow name="Agent 工作区" desc={settings.workspace_dir ? `Agent 唯一可读写目录：${settings.workspace_dir}` : '安装时选择；空值使用文档目录'}>
-                <button className="btn sm" onClick={() => settings.workspace_dir && window.bibiagent.shell.openPath(settings.workspace_dir)}>打开</button>
+                <button className="btn sm" onClick={() => settings.workspace_dir && window.biibiagent.shell.openPath(settings.workspace_dir)}>打开</button>
                 <button className="btn sm" onClick={async () => {
-                  const dir = await window.bibiagent.dialog.pickFolder('选择 Agent 工作区');
+                  const dir = await window.biibiagent.dialog.pickFolder('选择 Agent 工作区');
                   if (dir) saveSettings({ workspace_dir: dir });
                 }}>更换</button>
               </SettingsRow>
               <SettingsRow name="数据目录" desc="设置、账号、缓存与下载">
-                <button className="btn sm" onClick={() => window.bibiagent.info().then((info: any) => window.bibiagent.shell.openPath(info.dataRoot))}>打开</button>
+                <button className="btn sm" onClick={() => window.biibiagent.info().then((info: any) => window.biibiagent.shell.openPath(info.dataRoot))}>打开</button>
               </SettingsRow>
               <SettingsRow name="版本" desc="Electron + Rust sidecar">
                 <span style={{ color: 'var(--text-faint)', fontSize: 12 }}>哔哔姬 {appVersion}</span>

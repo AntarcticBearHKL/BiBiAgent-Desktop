@@ -1,6 +1,6 @@
 # 迁移映射与阶段计划
 
-从当前 `bilibili-slint` 原生版迁移到哔哔姬（`BiBiAgent`）。
+从当前 `bilibili-slint` 原生版迁移到哔哔姬（`BiiBiiAgent`）。
 
 > 状态：Phase 0–3 已完成；Phase 4 的验证记录见 [STATUS.md](STATUS.md)。
 > `core` 与 `native_player` 已复制到 `native/`，引擎不再依赖旧项目目录。
@@ -9,7 +9,7 @@
 
 | 当前 | 新位置 | 说明 |
 |---|---|---|
-| `core/` (`bibiagent-core`) | `engine/`（Rust） | Bilibili API / session / settings / accounts / paths / danmaku / fishwatch / downloads |
+| `core/` (`biibiagent-core`) | `engine/`（Rust） | Bilibili API / session / settings / accounts / paths / danmaku / fishwatch / downloads |
 | `native_player/` | `engine/player/`（Rust） | FFmpeg / D3D11 / DComp / audio / interpolation / enhance / danmaku render |
 | `native_ui/` | `electron/`（TypeScript + React/Vue） | 所有窗口、页面、设置、播放器外壳 |
 | `native_ui/src/pages/*` | `electron/src/pages/*` | 见下表 |

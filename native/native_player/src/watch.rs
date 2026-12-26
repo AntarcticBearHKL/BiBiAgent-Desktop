@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// File name inside `bibiagent::paths::root()`.
+/// File name inside `biibiagent::paths::root()`.
 pub const FILE_NAME: &str = "watch_progress.json";
 
 /// Do not resume below this position: the video barely started.
@@ -95,7 +95,7 @@ pub fn usable_resume(position_ms: u64, duration_ms: u64) -> Option<u64> {
 
 /// Path of the progress file beside `player_state.json`.
 pub fn progress_path() -> PathBuf {
-    bibiagent::paths::root().join(FILE_NAME)
+    biibiagent::paths::root().join(FILE_NAME)
 }
 
 /// Every bvid in the ledger, including finished videos. The home feed's
@@ -229,7 +229,7 @@ mod tests {
     fn temp_path() -> PathBuf {
         let id = TEMP_ID.fetch_add(1, Ordering::SeqCst);
         std::env::temp_dir().join(format!(
-            "bibiagent-watch-{}-{id}.json",
+            "biibiagent-watch-{}-{id}.json",
             std::process::id()
         ))
     }

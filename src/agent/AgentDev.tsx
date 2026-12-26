@@ -220,9 +220,9 @@ function ActiveLoopPane({
 }) {
   const [tick, setTick] = useState(0);
   const [lastTick, setLastTick] = useState('');
-  const [bvid, setBvid] = useState(() => localStorage.getItem('bibiagent:agent-bv') || '');
+  const [bvid, setBvid] = useState(() => localStorage.getItem('biibiagent:agent-bv') || '');
   const [mode, setMode] = useState<'fast' | 'agent'>(() =>
-    localStorage.getItem('bibiagent:active-mode') === 'agent' ? 'agent' : 'fast',
+    localStorage.getItem('biibiagent:active-mode') === 'agent' ? 'agent' : 'fast',
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -267,7 +267,7 @@ function ActiveLoopPane({
   const chooseMode = (next: 'fast' | 'agent') => {
     if (running) return;
     setMode(next);
-    localStorage.setItem('bibiagent:active-mode', next);
+    localStorage.setItem('biibiagent:active-mode', next);
   };
 
   const loadRun = async (run: any) => {
@@ -279,7 +279,7 @@ function ActiveLoopPane({
       if (run.mode === 'fast' || run.mode === 'agent') chooseMode(run.mode);
       if (run.bvid) {
         setBvid(run.bvid);
-        localStorage.setItem('bibiagent:agent-bv', run.bvid);
+        localStorage.setItem('biibiagent:agent-bv', run.bvid);
       }
       onRefresh();
     } catch (reason: any) {
@@ -301,7 +301,7 @@ function ActiveLoopPane({
     try {
       const id = matched[0];
       setBvid(id);
-      localStorage.setItem('bibiagent:agent-bv', id);
+      localStorage.setItem('biibiagent:agent-bv', id);
       await call('fish.agent.active.video.start', { bvid: id, mode });
       onRefresh();
     } catch (reason: any) {
@@ -597,7 +597,7 @@ function InboxPanel({
   };
   const open = (bvid: string) => {
     if (!bvid) return;
-    window.bibiagent?.shell?.open?.(`https://www.bilibili.com/video/${bvid}`)?.catch?.(() => {});
+    window.biibiagent?.shell?.open?.(`https://www.bilibili.com/video/${bvid}`)?.catch?.(() => {});
   };
   const ask = (finding: any) => {
     if (!finding?.bvid) return;
@@ -799,7 +799,7 @@ function AgentChat() {
   const [clearConfirm, setClearConfirm] = useState(false);
   const [panel, setPanel] = useState<'inbox' | 'memory' | 'trace' | null>(null);
   const [mode, setMode] = useState<AgentMode>(() => {
-    const saved = localStorage.getItem('bibiagent:agent-mode');
+    const saved = localStorage.getItem('biibiagent:agent-mode');
     return saved === 'active' ||
       saved === 'rec' ||
       saved === 'lake' ||
@@ -914,21 +914,21 @@ function AgentChat() {
       setMode('lake');
       setPosterId(id);
       try {
-        localStorage.setItem('bibiagent:agent-mode', 'lake');
-        localStorage.removeItem('bibiagent:open-poster');
+        localStorage.setItem('biibiagent:agent-mode', 'lake');
+        localStorage.removeItem('biibiagent:open-poster');
       } catch {
         /* mode still applies for this window */
       }
     };
     let pending = '';
     try {
-      pending = localStorage.getItem('bibiagent:open-poster') || '';
-      if (pending) localStorage.removeItem('bibiagent:open-poster');
+      pending = localStorage.getItem('biibiagent:open-poster') || '';
+      if (pending) localStorage.removeItem('biibiagent:open-poster');
     } catch {
       /* ignore storage errors */
     }
     if (pending) openPoster(pending);
-    const off = window.bibiagent?.app?.onOpenPoster?.((payload: any) => openPoster(payload?.id));
+    const off = window.biibiagent?.app?.onOpenPoster?.((payload: any) => openPoster(payload?.id));
     return () => {
       if (typeof off === 'function') off();
     };
@@ -951,11 +951,11 @@ function AgentChat() {
     const apply = (value: any) => {
       if (alive) setProviderStatus(value || null);
     };
-    window.bibiagent.provider
+    window.biibiagent.provider
       ?.summary?.()
       .then(apply)
       .catch(() => {});
-    const off = window.bibiagent.provider?.onChanged?.(apply);
+    const off = window.biibiagent.provider?.onChanged?.(apply);
     return () => {
       alive = false;
       if (typeof off === 'function') off();
@@ -1137,7 +1137,7 @@ function AgentChat() {
         if (!disposed && pendingId) schedule();
       }
     };
-    const off = window.bibiagent?.fish?.onHistory?.((payload: any) => {
+    const off = window.biibiagent?.fish?.onHistory?.((payload: any) => {
       pendingId = String(payload?.id || '');
       schedule();
     });
@@ -1156,7 +1156,7 @@ function AgentChat() {
     const boot = async () => {
       if (!alive) return;
       try {
-        const status = await window.bibiagent?.engineStatus?.();
+        const status = await window.biibiagent?.engineStatus?.();
         if (!alive) return;
         if (status && !status.ready) {
           timer = window.setTimeout(boot, 400);
@@ -1318,7 +1318,7 @@ function AgentChat() {
     setMode(next);
     setMenuOpen(false);
     try {
-      localStorage.setItem('bibiagent:agent-mode', next);
+      localStorage.setItem('biibiagent:agent-mode', next);
     } catch {
       /* mode still applies for this window */
     }
@@ -1548,7 +1548,7 @@ function AgentChat() {
                       <button
                         type="button"
                         className="agent-dev-chats-new"
-                        onClick={() => window.bibiagent.provider?.openSettings?.()}
+                        onClick={() => window.biibiagent.provider?.openSettings?.()}
                       >
                         配置模型服务
                       </button>
@@ -1832,9 +1832,9 @@ function posterDate(value: number): string {
 function posterMediaUrl(path?: string): string {
   const text = String(path || '').trim();
   if (!text) return '';
-  if (/^(?:https?|data|blob|bibiagent-media):/i.test(text)) return text;
+  if (/^(?:https?|data|blob|biibiagent-media):/i.test(text)) return text;
   const parts = text.replace(/\\/g, '/').split('/');
-  return `bibiagent-media://local/${parts
+  return `biibiagent-media://local/${parts
     .map((part, index) => (index === 0 ? part : encodeURIComponent(part)))
     .join('/')}`;
 }

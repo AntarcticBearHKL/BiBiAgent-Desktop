@@ -1,15 +1,15 @@
 [package]
-name = "bibiagent-engine"
+name = "biibiagent-engine"
 version = "0.1.0"
 edition = "2021"
-description = "BiBiAgent Electron sidecar: Bilibili data RPC + native video player"
+description = "BiiBiiAgent Electron sidecar: Bilibili data RPC + native video player"
 
 [[bin]]
-name = "bibiagent-engine"
+name = "biibiagent-engine"
 path = "src/main.rs"
 
 [dependencies]
-bibiagent = { package = "bibiagent-core", path = "../native/core" }
+biibiagent = { package = "biibiagent-core", path = "../native/core" }
 native_player = { path = "../native/native_player" }
 anyhow = "1"
 serde = "1"

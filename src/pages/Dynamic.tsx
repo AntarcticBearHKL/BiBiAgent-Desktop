@@ -109,7 +109,7 @@ function externalUrlForArticle(item: DynamicItem) {
 
 function openDynamic(item: DynamicItem) {
   if (!item.id_str) return;
-  void window.bibiagent?.shell?.open(`https://t.bilibili.com/${item.id_str}`);
+  void window.biibiagent?.shell?.open(`https://t.bilibili.com/${item.id_str}`);
 }
 
 function MediaRail({ images, onOpen, shared = false }: {
@@ -208,7 +208,7 @@ function ArticleTile({ item }: { item: DynamicItem }) {
     <button
       type="button"
       className="dy-article"
-      onClick={() => url && window.bibiagent?.shell?.open(url)}
+      onClick={() => url && window.biibiagent?.shell?.open(url)}
     >
       <span className="dy-article-cover">
         <CoverImage src={item.article_cover || item.link_cover} alt="" />
@@ -377,8 +377,8 @@ export default function Dynamic() {
 
   useEffect(() => {
     const onRefresh = () => load(true, '');
-    window.addEventListener('bibiagent:refresh', onRefresh);
-    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
+    window.addEventListener('biibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('biibiagent:refresh', onRefresh);
   }, [load]);
 
   const counts = useMemo(() => ({

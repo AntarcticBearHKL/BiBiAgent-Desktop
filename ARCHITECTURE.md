@@ -5,15 +5,15 @@
 采用 **方案 A**：
 
 - Electron 负责主窗口 UI：启动登录/加载页、首页、搜索、收藏、设置、弹幕输入等。登录页是首页暖纸 + 光晕 + 点阵上居中的 392px 暖纸小卡（24px 圆角），扫码页只允许二维码（二维码直接嵌在表面，没有独立白卡 / 边框 / 阴影 / hover 抬起；浅色主题静区与表面同色）、6px 加载条和一行状态文字（对象之间 22px 行距，状态行高 1.75）；加载 / 登录成功态才在上方显示头像。启动页与应用内账户页复用同一个 `LoginSurface`。
-- 启动分流：无账号扫码页、启动加载/进入页、应用内账户页退出后的扫码页共用 `LoginSurface`——扫码页只显示 216px 二维码（无独立白卡，浅色主题静区取表面色，直接嵌在表面）+ 6px 加载条 + 一行状态文字（对象之间 22px 行距，状态行高 1.75），**不显示头像**；加载 / 登录成功态才在顶部显示 104px 圆形头像（上次登录真实 face，缓存在 `localStorage` 的 `bibiagent:last-account`；无记录时默认剪影）。没有品牌行、标题、副标题、上次登录胶囊、SIGN IN、接口说明或按钮；二维码生成中在同一位置显示模糊的二维码幽灵（同一套寻像图形 + 模块场，CSS 模糊并轻微呼吸），不再显示独立小进度条；过期自动换码。启动时保存账号会先做 `account.nav` 校验；-101 时清除失效账号并停在扫码页，避免以未登录会话进入主界面。
+- 启动分流：无账号扫码页、启动加载/进入页、应用内账户页退出后的扫码页共用 `LoginSurface`——扫码页只显示 216px 二维码（无独立白卡，浅色主题静区取表面色，直接嵌在表面）+ 6px 加载条 + 一行状态文字（对象之间 22px 行距，状态行高 1.75），**不显示头像**；加载 / 登录成功态才在顶部显示 104px 圆形头像（上次登录真实 face，缓存在 `localStorage` 的 `biibiagent:last-account`；无记录时默认剪影）。没有品牌行、标题、副标题、上次登录胶囊、SIGN IN、接口说明或按钮；二维码生成中在同一位置显示模糊的二维码幽灵（同一套寻像图形 + 模块场，CSS 模糊并轻微呼吸），不再显示独立小进度条；过期自动换码。启动时保存账号会先做 `account.nav` 校验；-101 时清除失效账号并停在扫码页，避免以未登录会话进入主界面。
 - 登录页同时预载 `app.bootstrap`、`feed.home`、`search.hot`、`search.history.get` 和首页前 48 张封面；首页读取同一份缓存，进入时不再出现骨架屏。
 - **全页面后台预载**：启动/登录期间并行暖好每个页面的默认首屏命令——`favorites.folders`、`history.list`、`downloads.list`、`regions.latest(1)`、`pgc.timeline`、`live.index`、`dynamic.list(all)`、`messages.unread` / `messages.list(reply)` / `messages.dm.sessions`、`account.nav`、`member.vip`、`fish.state`，并预热每个页面前 6 张封面。结果写入一次性内存缓存，`call()` 首次命中同一命令 + 参数时直接返回并从缓存删除；主页面优先，启动最多等 2.5 秒，慢请求在进入主页后继续完成。二维码登录成功后补跑账户页预载；退出登录清空缓存。
-- 播放窗口改用 `native_player` 自带的 Rust 覆盖层：视频按源比例直接铺在窗口里（16px 小圆角），比例不一致时只在一个方向补首页暖纸 + 光晕 + 点阵并贴住另一方向的两条边，不再有 14px 四周画框；482×86 悬浮工具条（距窗口底部 26px）使用首页暖纸 + 径向光晕 + 点阵的不透明面板（静音按钮只切换 on/off，滚轮直接调音量，调节时视频右侧中间显示一条灰色轨道 + 蓝色填充的竖向音量细条（单条控件，无纸面外框/白边）；循环与其它控件同为实底 chip，点击展开结束行为四档菜单；侧栏 tab / 弹幕浮层 / 静音激活时只在原 chip 上显示蓝色淡底并让图标转蓝，没有描边、外圈光晕或底部短横线；所有按钮悬停显示名称/状态 label；弹幕设置浮层打开时，左键或右键点击画面只关闭浮层，不暂停或触发其它操作，滚轮调节时视频右侧中间显示竖向音量细条（纸面底 + 蓝色填充，900ms）；画面任意位置滚轮按 5%/格调音量（向上加、向下减），`wheel_volume_step` 把高分辨率滚轮不足一格的增量累积起来，滚动时工具条自动出现并让音量胶囊停留 900ms），加载提示卡使用首页暖纸 + 光晕 + 点阵并在视频画面区居中，暂停时在整窗四周绘制 4px 蓝色描边 + 1px 内发丝线（不再画内侧淡蓝光晕带）（窗口化时描边外缘与窗口 16px 圆角同心重合、四角无缝隙，全屏/最大化方角，chrome 隐藏后仍保留，不再显示居中卡）；播放结束与暂停同逻辑，只保留整窗蓝色描边、没有居中卡和状态卡，弹窗使用 88% 半透明玻璃面板（弹幕设置首行与分布密度都是左标签 + 右对齐 54×28 空心开关，只变边框颜色，无背景填充；开关右缘与下方数值右缘对齐），360px 全高侧栏车道（首页暖纸 + 径向光晕 + 点阵），视频右上角一枚暖纸关闭按钮，按钮下方常驻暖纸 Debug FPS；整窗左键拖动，单击仍播放/暂停。播放器窗口创建后立即用 `WM_SETICON` 设置 32px / 16px 的 `bibiagent.ico` 图标；`native_player` 和 `bibiagent-engine` 两个 crate 的 `build.rs` 用 `rc.exe` 把同一 ICO 编进可执行文件，因此任务栏、Alt-Tab 和 Explorer 都不会落到默认程序图标。单击先按系统双击间隔挂起：WM_LBUTTONDBLCLK 到来时直接吞掉第一击，只切换全屏/还原；间隔结束才提交播放/暂停，已提交的单击不能再和下一击拼成双击。
+- 播放窗口改用 `native_player` 自带的 Rust 覆盖层：视频按源比例直接铺在窗口里（16px 小圆角），比例不一致时只在一个方向补首页暖纸 + 光晕 + 点阵并贴住另一方向的两条边，不再有 14px 四周画框；482×86 悬浮工具条（距窗口底部 26px）使用首页暖纸 + 径向光晕 + 点阵的不透明面板（静音按钮只切换 on/off，滚轮直接调音量，调节时视频右侧中间显示一条灰色轨道 + 蓝色填充的竖向音量细条（单条控件，无纸面外框/白边）；循环与其它控件同为实底 chip，点击展开结束行为四档菜单；侧栏 tab / 弹幕浮层 / 静音激活时只在原 chip 上显示蓝色淡底并让图标转蓝，没有描边、外圈光晕或底部短横线；所有按钮悬停显示名称/状态 label；弹幕设置浮层打开时，左键或右键点击画面只关闭浮层，不暂停或触发其它操作，滚轮调节时视频右侧中间显示竖向音量细条（纸面底 + 蓝色填充，900ms）；画面任意位置滚轮按 5%/格调音量（向上加、向下减），`wheel_volume_step` 把高分辨率滚轮不足一格的增量累积起来，滚动时工具条自动出现并让音量胶囊停留 900ms），加载提示卡使用首页暖纸 + 光晕 + 点阵并在视频画面区居中，暂停时在整窗四周绘制 4px 蓝色描边 + 1px 内发丝线（不再画内侧淡蓝光晕带）（窗口化时描边外缘与窗口 16px 圆角同心重合、四角无缝隙，全屏/最大化方角，chrome 隐藏后仍保留，不再显示居中卡）；播放结束与暂停同逻辑，只保留整窗蓝色描边、没有居中卡和状态卡，弹窗使用 88% 半透明玻璃面板（弹幕设置首行与分布密度都是左标签 + 右对齐 54×28 空心开关，只变边框颜色，无背景填充；开关右缘与下方数值右缘对齐），360px 全高侧栏车道（首页暖纸 + 径向光晕 + 点阵），视频右上角一枚暖纸关闭按钮，按钮下方常驻暖纸 Debug FPS；整窗左键拖动，单击仍播放/暂停。播放器窗口创建后立即用 `WM_SETICON` 设置 32px / 16px 的 `biibiagent.ico` 图标；`native_player` 和 `biibiagent-engine` 两个 crate 的 `build.rs` 用 `rc.exe` 把同一 ICO 编进可执行文件，因此任务栏、Alt-Tab 和 Explorer 都不会落到默认程序图标。单击先按系统双击间隔挂起：WM_LBUTTONDBLCLK 到来时直接吞掉第一击，只切换全屏/还原；间隔结束才提交播放/暂停，已提交的单击不能再和下一击拼成双击。
 - 主窗口为**界面 2.0**：左侧边栏完全删除，内容区占满整窗；窗口外沿用 yah 同款的 22px 透明留边（`--window-inset`）+ 24px 圆角 + 1px 发丝边 + 三层 `--window-shadow`，最大化时 `.app.maximized` / `.login-gate.maximized` 把 `--window-inset`、边框和阴影归零；深色主题单独覆盖为低亮冷色边（8% 白）和 3% 内高光，外阴影改用纯黑，避免窗口边缘出现白色内圈；`.login-gate` 只负责表面（背景、点阵、内容），不得再声明 `position` / `inset` / `border-radius`，否则相对定位会被 `inset` 整体推偏，只剩左上角圆角可见；底部工具栏 `bottom: calc(var(--window-inset) + 22px)`，所以窗口化（22px 留边 + 22px 缝隙）和最大化（0 + 22px）距离可见纸张底边始终是 22px；原生播放器在 16px GDI region（DWM 圆角与默认边框关闭）之外另建 `WS_EX_LAYERED | WS_EX_TRANSPARENT` 阴影窗口，跟随 `WM_MOVE` / `WM_SIZE` 重绘软阴影，最大化、全屏和关闭时隐藏。顶部栏是绝对定位的透明磨砂条，左侧是 40px 用户头像，中间 320px 搜索框（默认与展开态都显示浅灰 `搜索视频或 UP 主` placeholder，无快捷键提示，展开铺满头像与窗口钮之间；打开时右键任意位置关闭，不触发页面长按刷新），右侧窗口钮，页面滚动时内容从顶栏下方经过；底部是居中磨砂浮动工具栏，左侧「推荐 / 收藏 / 分区 / 番剧 / 直播」，中间 84px 单独黑胶（有播放时旋转，无播放时中间为空，不显示数字角标），右侧「养鱼 / 动态 / 消息 / 历史 / 刷新」（刷新为常驻蓝色圆钮）。切换 tab 时一枚共享深色圆片在工具栏上滑动，跨过中央黑胶时从其后方穿过；工具图标按实际笔画 bbox 平移居中。下载入口完全隐藏。
 - 左上角头像展开玻璃下拉（会员/账户、设置、退出登录）；点击外部或 Esc 关闭。
 - 每页的 PageHead 只负责页内 tabs/筛选 chip，不再渲染 eyebrow、大标题、说明或顶部操作按钮；首页没有页头，直接进入视频网格，也不再提供「换一批」按钮。历史页的数量选择/清空放在页面最顶端的工具栏（上一页 / 下一页 · 第 N 页 → 每页 50/100/200 条 → 清空历史），账户操作移入资料卡，直播间/番剧的返回按钮移入内容卡。页内 tabs 每项是独立药丸按钮，没有共享底槽和滑动指示器；不再只靠导航 tab 标识页面。
 - 首页推荐按加载时的视口宽度计算列数，固定渲染 7 行（2–6 列，8 列保护）；`feed.home` 带 `count = 7×列数`，Rust 端 `homepage_feed_count` 拉取足够整页后按 count 截断，避免小屏多取 / 大屏缺行。不提供无限滚动或「加载更多」；刷新事件先把 `.page` 滚回顶部，再从 `feedCache` 取一批后台预载的 `feed.home` 数据替换，缓冲区始终保持 2 批。登录 / 退出会重置 fresh 游标与缓存。
-- 主窗口保留右键长按手势：页面任意位置（包括视频卡和卡片悬停控件）按住 **400ms** 刷新当前页，只有文本输入、养鱼（大肥鱼）页和设置页不启动。指示器是一圈以指针为中心的 44px 极简进度环（3px 轨道 + 3.8px 蓝色弧从 12 点顺时针填充），没有图标、文字或卡片；16px 内移动跟随指针，>16px 取消。进度通过 SVG circle 的 `strokeDashoffset` 直接写 DOM，按住期间不重渲染整页。触发后通过 `bibiagent:refresh` 事件让各页面重新加载自己的数据。
+- 主窗口保留右键长按手势：页面任意位置（包括视频卡和卡片悬停控件）按住 **400ms** 刷新当前页，只有文本输入、养鱼（大肥鱼）页和设置页不启动。指示器是一圈以指针为中心的 44px 极简进度环（3px 轨道 + 3.8px 蓝色弧从 12 点顺时针填充），没有图标、文字或卡片；16px 内移动跟随指针，>16px 取消。进度通过 SVG circle 的 `strokeDashoffset` 直接写 DOM，按住期间不重渲染整页。触发后通过 `biibiagent:refresh` 事件让各页面重新加载自己的数据。
 - 播放队列位于**底部工具栏中央**：84px 单独黑胶，有当前视频时旋转，没有播放时中间为空，不显示数字角标。点击向上展开居中 440px、高度随内容（最大 620px）、最多 7 行滚动列表；空队列只保留「播放队列」标题，底部仅有「清空」，没有自动播放 / 随机 / 上一首 / 下一首。视频结束默认顺序打开队列下一条：主进程先把已播完的一行从 settings.playlist 删除并把 playlist_current 指向滑入同一位置的下一行，再关闭旧窗口、打开新窗口；最后一条播完先移除再关闭播放器窗口。手动关闭播放器窗口（标题栏 / Alt+F4 / 任务栏）由引擎 150ms 状态轮询发出的 player.closed 触发同一条移除逻辑；应用整体退出时 closeAll 不发事件，队列保持不变。播放结束行为由工具条循环菜单控制：循环 / 继续 / 下一分P / 暂停。`loop_mode` 是 0/1/2/3 四档（暂停=0，循环=1，继续=2，下一分P=3），主进程从 `player.state.loopMode` 读取当前播放器的选择：0 和 1 不推进队列，2 才推进，3 由原生播放器直接 switch_page 到下一分P；旧 `loop_one` 在设置加载时迁移为 1，保存时与新值同步。
 - 底栏入口按一条统一有序列表排布，不再固定左五右五：防干扰隐藏直播 / 番剧 / 大肥鱼后，剩余入口按原顺序自动前移补位，`slots` 分成左右两半（黑胶居中）；剩余入口数为偶数时槽位为奇数，刷新按钮加 `wide` 类以 0.34s 弹簧缓动从 42px 展开到 87px（两格 + 中间 3px gap），让左右两组严格等宽；移动端 36px 槽位对应 75px。
 - 分区页保留 Rust 版横向 chip 轨道：20 个一级分区单行横向滚动，最新发布/排行榜是页头唯一控件；副标题与底栏提示改成「按分区推荐」。
@@ -23,7 +23,7 @@
 - 分区 / 排行榜卡片直接复用首页 `VideoGrid`：Rust `VideoCard` 增加 `cid` / `aid` / `pub_ts`，`card_from` 从区域与排行响应的 `aid` / `cid` / `pubdate` 填充；Regions 的启动载荷也带 `cid` / `aid`。因此卡片的封面比例、UP 名、发布时间胶囊、时长角标、标题提示、悬停上浮 / 封面缩放和点击行为与首页完全一致。
 - 动态页完全扁平：`.dynamic-card` 不套 `.card`，不设背景 / 圆角 / 阴影，只用底部 1px 发丝线分行；`.dynamic-archive` 视频附件去掉底色、边框和内边距，图片网格直接铺在页面上。动态图片统一 168×168 缩略图（`@360w_360h_1c.webp`），点击经 `ImageViewer` portal 到 `.app`，以 `inset: var(--window-inset)` 全屏查看原图；`原始大小` 把原图按自然尺寸放进可滚动舞台。
 - 消息 / 私信页完全扁平：不套 `.card`，每行没有背景底板，只有 1px 发丝分隔；私信会话用 40px 圆形头像 + 纯蓝未读数字；会话详情没有气泡，按发送者左右对齐的纯文本，同一发送者只在首条显示名字。悬停只改名字颜色，不产生灰色/白色框。首次加载不套 `SkeletonGrid`，用 `LoadingText` 的单行文字 + 三点节奏占位，避免消息页出现视频卡骨架。
-- 收藏页改成全窗口扁平视频流：无 PageHead、无左侧栏，顶部仅两行无背景切换器（收藏夹推荐 / 收藏夹；第二行为 `favorites.folders.all` 返回的全部收藏夹，含默认与空夹）。推荐模式由 `favRecommend.ts` 随机抽 1–3 个 `favorites.items` 页，取 6 条内容再并发请求 `video.related`，按约 2:3 混合；localStorage `bibiagent:fav-seen:v1` 记录 bvid 的近 30 分钟出现次数，达到 2 次先跳过，长度不足时放宽到 3 次、再不限；Rust 侧 `favorites.items` / `video.related` 自带 5 分钟 TTL，避免重复请求。
+- 收藏页改成全窗口扁平视频流：无 PageHead、无左侧栏，顶部仅两行无背景切换器（收藏夹推荐 / 收藏夹；第二行为 `favorites.folders.all` 返回的全部收藏夹，含默认与空夹）。推荐模式由 `favRecommend.ts` 随机抽 1–3 个 `favorites.items` 页，取 6 条内容再并发请求 `video.related`，按约 2:3 混合；localStorage `biibiagent:fav-seen:v1` 记录 bvid 的近 30 分钟出现次数，达到 2 次先跳过，长度不足时放宽到 3 次、再不限；Rust 侧 `favorites.items` / `video.related` 自带 5 分钟 TTL，避免重复请求。
 - 视频卡片改为无底板：16:10 稍高封面（圆角 20）+ 两行标题 + 底部左侧 UP 名、右侧时间胶囊（按发布时间暖→冷分级，8px 圆角芯片 + 渐变着色 + 圆点光晕）；标题不预留第二行空白，一行标题直接收紧，标题到信息行 7px、信息行到卡片底部 10px，网格行距 46px、列距 22px。UP 名为 12px / 600 / 正文色，`VideoGrid` 从 `owner_mid`（兼容 `author_mid` / `mid`）拼出 `#/user/<mid>`，点击名字进入 UP 主页且不触发卡片播放，hover 变蓝并出现下划线；分区 / 排行卡片的 `VideoCard` 也已补上 `owner_mid`。UP 主页顶部有「返回」回到上一页。胶囊背景为 12%→4% 渐变、描边 24%、文字与正文色 30% 混合、6px 实色圆点 + 2px 光晕；hover 提升到 16% / 6% 并放大光晕。封面只用很轻的中性阴影，hover 上移 4px、封面 1.045 倍、阴影轻微加深，不再显示播放圆钮；单击直接开播，不经过详情页。网格封面统一走 `cardCover()` 的 480px CDN 缩略图，图片 `loading=lazy` + `decoding=async`。所有视频封面使用 `CoverImage` 容错链：480px 缩略图 → 原图 → 带 cache-bust 的原图重试 → 中性占位卡；空 URL、缩略图 404、CDN 失败都不会留空框。首屏前 24 张 `eager`，其余 `lazy`。卡片本身不挂原生 `title`，因此整卡、封面和空白处不会出现系统全名提示；只有标题和发布时间胶囊触发 portal 渲染的暖纸浮层：标题显示完整标题，时间胶囊显示「YYYY年M月D日 HH:mm」、格式化播放量与相对时间；UP 名悬停不显示提示浮层。浮层最大 400px，1px 发丝边，无左侧竖线，按视口左右夹取，上方空间不足时翻到锚点下方，滚动 / 缩放 / Esc 时关闭。卡片和封面本身悬停只做上浮 / 封面缩放，鼠标指针保持默认箭头；只有 UP 名等真实链接使用手型。
 - **滚动性能**：顶栏和底部工具栏都是独立合成层，全程保留 `blur(26px) saturate(1.35)` 的实时 backdrop blur，滚动时不再切换成不透明底；页面内容直接从玻璃下方经过。顶栏绝对定位、页面用 102px 顶部内边距避让，底栏固定在底部。全屏纹理不再使用 mix-blend；卡片入场动画只保留前 14 张。实测 120Hz 下带实时毛玻璃的常速滚动约 119 FPS。Debug HUD 由独立组件直接写 DOM，不会因 FPS 刷新重渲染页面；F12 / Ctrl+Shift+H / 头像菜单切换并持久化。底栏图标悬停标签是按钮的 `::after` 墨色胶囊（纸色文字、无三角），居中悬在图标正上方并与底栏留出约 17px 间距；悬停 `0.4s` 后才渐显，移开后 `0.2s` 渐隐，不使用原生 `title`；刷新只触发页面刷新和图标旋转，不写 toast。
 - 独立视频详情页已删除；封面、标题、UP、播放/弹幕/日期、点赞/投币/收藏、简介、分P 与评论都在播放器侧栏（原生覆盖层）。
@@ -42,7 +42,7 @@ Electron main (Node)
   ├─ tray / updater / autostart
   └─ JSON-RPC（127.0.0.1 本地 TCP，一行一条 JSON）
         │
-        └─ bibiagent-engine.exe (Rust)
+        └─ biibiagent-engine.exe (Rust)
              ├─ core: Bilibili API / session / settings / downloads / fish
              ├─ native_player: FFmpeg / D3D11 / DComp / WASAPI / 插帧 / 增强
              └─ native standalone player windows (WS_POPUP)
@@ -72,14 +72,14 @@ Electron ABI 升级要重编。v1 建议先用独立进程 + owned popup。
 自动检查只在启动 4 秒后跑一次（托盘菜单 / 设置页可手动再查），只发一个 GitHub API 请求。发现更高版本后由主进程直接下载，不阻塞 UI：
 
 ```text
-GET /repos/AntarcticBearHKL/BiBiAgent-Desktop/releases
+GET /repos/AntarcticBearHKL/BiiBiiAgent-Desktop/releases
   → 最新非 draft / prerelease，取第一个 .exe 资产（排除 uninstaller）
   → 后台下载到 <userData>/updates/<asset>.exe
   → sha256 对比 API 的 digest；大小必须等于 asset.size
   → update:progress（约 4 次/秒）→ update:ready
   → 横幅 / 设置页显示「重启安装」
   → update:install
-       detached PowerShell 等 Electron 与 bibiagent-engine PID 退出
+       detached PowerShell 等 Electron 与 biibiagent-engine PID 退出
        → Start-Process <installer> -ArgumentList '/S','--updated' -Wait
        → Start-Process <app exe> 重启
 ```
@@ -120,7 +120,7 @@ engine 打开一个 `native_player` 独立窗口：
   12px/组间间距、10px 两侧分割线空气。
 - 右侧侧栏是 360px 全高车道：窗口化时是视频窗口右侧的独立 top-level 窗口（与播放器相同的 16px GDI 圆角），跟随玩家移动 / 缩放，鼠标和滚轮事件按玩家 client 宽度偏移后转发；全屏时才在画面内覆盖右侧 360px 视频。两种模式都不扩展窗口、不改变视频矩形，底部工具条保持整窗居中，内部覆盖时右上角关闭按钮隐藏。车道铺首页暖纸 + 三组径向光晕 + 3px 点阵，左缘一条 1px 发丝线。顶部五等分 12.5px tab（选中项为滑动墨色胶囊，首页底栏同款动效；选中与未选中项共用 Alibaba PuHuiTi 3.0 的 GDI 字族、行高和垂直居中），**没有自己的关闭按钮**；左键点击画面或顶部 tab 都不会关闭（tab 只切换内容）；右键画面任意位置或侧栏任意位置、同一工具条按钮或 Esc 关闭；画面右键在精准定位 / 弹幕菜单 / 工具条浮层之后才处理，先关浮层再关车道。拖动车道空白处调用窗口拖动。视频右上角只保留一枚暖纸关闭按钮。五个 tab：信息 / 选集 / 评论 / 性能 / 设置；各分区标题在 52px 头部槽内居中，选集 / 性能 / 设置行与评论、历史、排序、内联菜单文字均按行框垂直居中。 打开 / 关闭直接在当前客户区重排：UI 交换链按显示器尺寸一次性分配，车道、视频和弹幕图层保持原矩形，不移动窗口、不触发 `ResizeBuffers`。弹幕层使用整个 `layout.stage`；视频层下方另有一张 1/8 尺寸的模糊副本交换链，按 cover 变换铺满窗口，主画面仍按源比例居中。
 - 侧栏标签行 36px，内容从 48px 基线开始；所有侧栏正文、标签、section 标题统一 12.5px（用字重和颜色分级）。信息面板是一条可滚动的纵向信息流：自适应宽幅封面、16px 半粗标题、UP 图标与名称、三等分指标、视频 ID 复制行、互动胶囊与 13.5px/1.55 行高简介；性能面板使用固定两列表格。
-- 评论区按 BiBiAgent 移动端 `CommentsPanelViewController` 重做：`Layout::comments_area` 从车道左边到右边、从 tab 下方一直延伸到窗口底部，评论直接使用车道背景（不再填纯黑 / 纯白内面板）；吸顶 56px 头部「评论」+ 105×36 dock（46×30「最新 / 最热」文字按钮，选中加粗），列表从头部下 2px 开始；顶层行 38px 圆头像、14px 半粗名称、10 / 10.5px 位置 / 点赞 / 回复 / 时间四段、16.5px / 26px 正文（0.9 前景色），图片按 136px 高度和源比例流式换行（6px 间距、9px 圆角）；非首行在行顶 31px 处画 0.75px 分隔线，标题下移到 46.5px。回复独立成行：10% + 14px 缩进、28px 头像、12.5px 名称、15.5px / 26px 正文、92px 图片；首次展开 5 条，每次「加载更多回复」再 5 条，加载中回复计数换成 900ms 旋转弧，无更多时按钮消失。`ensure_comment_layout` 按 generation / 宽度 / 缩放生成顶层行、可见回复行和 More 行的扁平表；GDI 仍然按和光栅化相同的字体宽度拆行。排序只用点赞（API `mode=3`）和发送时间（`mode=2`），响应标记 `hot`，切换期间旧响应直接丢弃并置 `comments_reload_pending`；`poll_comments_autoload` 在滚动目标距底部 220px 内或首屏未填满时请求下一页。评论输入条、点赞 / 点踩 / 分享 / 更多菜单已整体移除，图片点击仍打开独立原生查看窗。
+- 评论区按 BiiBiiAgent 移动端 `CommentsPanelViewController` 重做：`Layout::comments_area` 从车道左边到右边、从 tab 下方一直延伸到窗口底部，评论直接使用车道背景（不再填纯黑 / 纯白内面板）；吸顶 56px 头部「评论」+ 105×36 dock（46×30「最新 / 最热」文字按钮，选中加粗），列表从头部下 2px 开始；顶层行 38px 圆头像、14px 半粗名称、10 / 10.5px 位置 / 点赞 / 回复 / 时间四段、16.5px / 26px 正文（0.9 前景色），图片按 136px 高度和源比例流式换行（6px 间距、9px 圆角）；非首行在行顶 31px 处画 0.75px 分隔线，标题下移到 46.5px。回复独立成行：10% + 14px 缩进、28px 头像、12.5px 名称、15.5px / 26px 正文、92px 图片；首次展开 5 条，每次「加载更多回复」再 5 条，加载中回复计数换成 900ms 旋转弧，无更多时按钮消失。`ensure_comment_layout` 按 generation / 宽度 / 缩放生成顶层行、可见回复行和 More 行的扁平表；GDI 仍然按和光栅化相同的字体宽度拆行。排序只用点赞（API `mode=3`）和发送时间（`mode=2`），响应标记 `hot`，切换期间旧响应直接丢弃并置 `comments_reload_pending`；`poll_comments_autoload` 在滚动目标距底部 220px 内或首屏未填满时请求下一页。评论输入条、点赞 / 点踩 / 分享 / 更多菜单已整体移除，图片点击仍打开独立原生查看窗。
 - 插帧挡位是用户的持久选择：`interp_mode` 负责启停，`interp_hz` 选 0（自动，跟随窗口所在显示器）/ 60 / 90 / 120；播放器设置页的插帧行像画质一样展开 关闭 / 自动 / 60 / 90 / 120 内联菜单，高于窗口所在显示器刷新率的固定挡位不会出现，键盘 I 也只在可用挡位间循环。`set_interp_hz` 对合法目标原样接受，菜单层负责拒绝超屏挡位；掉帧统计不会改写模式或挡位。pacer 每轮最多一个 tick，迟到重置网格、不补帧；上屏仍由 DWM / 显示器节奏决定。 原生菜单与设置页的选择由 `select_interp_level` / `select_enhance` 写回 `settings.json` 并自增 `SharedState.settings_revision`；engine 轮询到 revision 后重新读取文件、把新值推给其他已开窗口并广播 `settings.changed`；每次 `player.open` 和 `apply_switched_source` / `apply_deferred_source` 都调用 `reload_player_prefs` 重新应用文件中的插帧与增强。
 - 刷新率按窗口所在显示器查询：`MonitorFromWindow` 取 HMONITOR，`GetMonitorInfoW` 取设备名，再对该设备 `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)`；结果缓存 2 秒。`EnumDisplaySettingsW(NULL)` 在部分双屏驱动上返回失败并把主屏也固定回 60Hz，不能作为主屏查询。`tick_monitor_refresh` 每秒比较一次，跨屏或改刷新率后重算 `interp_out_hz`、挡位菜单和弹幕节拍；固定挡位高于新屏时退回自动。
 - 性能 tab 直接读 `UiModel`：没有固定头部，也没有「性能 实时 · FPS」标题；顶部只有 `右上角性能显示` 开关（`toggle_stats` → `PlayerState.stats` → `player_state.json`），控制 `draw_fps_hud`，其余数值都在 HUD，不在 tab 里重复。下方网络分组显示播放位置 / 时长、已播放百分比、已加载（`mediacache::progress` 的 `loaded_bytes / total_bytes`；本地文件固定 100%，直链显示边下边播）、缓冲秒数，以及 `MediaSource` 选中 DASH 轨的 `video_bitrate` / `audio_bitrate`（直链为 0）算出的总码率、视频 / 音频码率、总数据量、下载线程、下载速度。下载线程 = 当前视频 decoder + audio engine + A/B 预热 decoder。24×6 = 144 格热力图每格固定占 1/144 时间线：已播放 `heat`、已加载 `cache_fill`、当前位置 `heat_hot`、未加载 `chip`，下方图例逐项标注；`available_end_ms` 对本地文件返回整段时长、对磁盘缓存按真实进度、对直链回退到读取领先量。工具条进度条复用同一个 `available_end_ms` 画浅蓝缓存带。
@@ -228,7 +228,7 @@ FFmpeg (独立进程, NVDEC)
 
 ## 6. IPC 契约（草案）
 
-传输：Rust 绑定 `127.0.0.1:0`，在 stdout 打印 `BIBIAGENT-ENGINE READY <port>`；Electron 连接后
+传输：Rust 绑定 `127.0.0.1:0`，在 stdout 打印 `BIIBIIAGENT-ENGINE READY <port>`；Electron 连接后
 一行一条 JSON（请求 `{id,method,params}`，响应 `{id,ok,data,error}`，事件 `{event,data}`）。
 不要传视频帧。
 
@@ -289,8 +289,8 @@ FFmpeg (独立进程, NVDEC)
 
 ## 9. 打包
 
-- Electron app（asar）+ `runtime/bibiagent-engine.exe` + `runtime/assets/fonts` + `runtime/ffmpeg/bin`。
-- Electron 启动 sidecar 时设置 `BIBIAGENT_HOME=<userData>/data` 和 `BILI_FFMPEG_DIR=<runtime>/ffmpeg/bin`；
+- Electron app（asar）+ `runtime/biibiagent-engine.exe` + `runtime/assets/fonts` + `runtime/ffmpeg/bin`。
+- Electron 启动 sidecar 时设置 `BIIBIIAGENT_HOME=<userData>/data` 和 `BILI_FFMPEG_DIR=<runtime>/ffmpeg/bin`；
   引擎退出后自动重启。
 - 安装器：`scripts/package.ps1` 调用 electron-builder 生成 NSIS；桌面/开始菜单快捷方式。
 - FFmpeg 许可（LGPL/GPL）与 DLL 分发要写进 `THIRD_PARTY`。

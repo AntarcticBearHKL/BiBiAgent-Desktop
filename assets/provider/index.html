@@ -3409,7 +3409,7 @@ testContextKey: null,
       const r = await fetch('/api/health', { headers: { Accept: 'application/json' } });
       if (!r.ok) return false;
       const j = await r.json();
-      return !!(j && j.ok && (j.runtime === 'bibiagent-provider' || j.runtime === 'opencode-ai'));
+      return !!(j && j.ok && (j.runtime === 'biibiagent-provider' || j.runtime === 'opencode-ai'));
     } catch (e) { return false; }
   }
   render();

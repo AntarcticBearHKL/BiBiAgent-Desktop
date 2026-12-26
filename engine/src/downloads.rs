@@ -19,8 +19,8 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
-use bibiagent::bilibili::{PlayInfo, Session};
-use bibiagent::settings::Settings;
+use biibiagent::bilibili::{PlayInfo, Session};
+use biibiagent::settings::Settings;
 use serde_json::{json, Value};
 
 use crate::{e, text, unum, Rpc};
@@ -232,8 +232,8 @@ impl Downloads {
     }
 }
 
-fn pick_video(play: &PlayInfo, quality: i64) -> Option<&bibiagent::bilibili::VideoTrack> {
-    let mut tracks: Vec<&bibiagent::bilibili::VideoTrack> = play.video_tracks.iter().collect();
+fn pick_video(play: &PlayInfo, quality: i64) -> Option<&biibiagent::bilibili::VideoTrack> {
+    let mut tracks: Vec<&biibiagent::bilibili::VideoTrack> = play.video_tracks.iter().collect();
     if quality > 0 {
         if let Some(track) = tracks.iter().find(|track| track.id == quality) {
             return Some(track);
@@ -259,7 +259,7 @@ fn start_pending(inner: Arc<Mutex<Inner>>) {
         let thread_inner = inner.clone();
         let id = job.id.clone();
         if std::thread::Builder::new()
-            .name("bibiagent-download".into())
+            .name("biibiagent-download".into())
             .spawn(move || {
                 run_task(
                     thread_inner.clone(),
@@ -312,7 +312,7 @@ fn run_task(
     if let Some(parent) = part.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let ffmpeg = bibiagent::paths::ffmpeg_dir().join("ffmpeg.exe");
+    let ffmpeg = biibiagent::paths::ffmpeg_dir().join("ffmpeg.exe");
     let mut command = Command::new(&ffmpeg);
     command
         .arg("-y")
@@ -485,7 +485,7 @@ fn save_current(inner: &Arc<Mutex<Inner>>) {
 }
 
 fn state_path() -> PathBuf {
-    bibiagent::paths::root().join("downloads.json")
+    biibiagent::paths::root().join("downloads.json")
 }
 
 fn save_tasks(tasks: &[Task]) {
@@ -575,7 +575,7 @@ fn load_tasks() -> Vec<Task> {
 }
 
 fn output_path(title: &str, bvid: &str) -> PathBuf {
-    let dir = bibiagent::paths::root().join("downloads");
+    let dir = biibiagent::paths::root().join("downloads");
     let _ = std::fs::create_dir_all(&dir);
     let mut safe: String = title
         .chars()

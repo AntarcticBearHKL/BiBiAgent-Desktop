@@ -16,19 +16,19 @@ const { spawn, execFileSync } = require('child_process');
 const https = require('https');
 const updater = require('./updater.cjs');
 
-const IS_DEV = !!process.env.BIBIAGENT_DEV_URL;
+const IS_DEV = !!process.env.BIIBIIAGENT_DEV_URL;
 const ROOT = path.join(__dirname, '..');
-const ICON = path.join(ROOT, 'assets', 'bibiagent.ico');
+const ICON = path.join(ROOT, 'assets', 'biibiagent.ico');
 const RELEASE_API =
-  process.env.BIBIAGENT_UPDATE_API ||
-  'https://api.github.com/repos/AntarcticBearHKL/BiBiAgent-Desktop/releases';
+  process.env.BIIBIIAGENT_UPDATE_API ||
+  'https://api.github.com/repos/AntarcticBearHKL/BiiBiiAgent-Desktop/releases';
 const APP_VERSION = require(path.join(ROOT, 'package.json')).version;
-const LOGIN_PARTITION = 'bibiagent-login';
+const LOGIN_PARTITION = 'biibiagent-login';
 
 // QA / portable-profile hook: keep an isolated userData (and therefore an
 // isolated single-instance lock and update cache).
-if (process.env.BIBIAGENT_USER_DATA) {
-  app.setPath('userData', path.resolve(process.env.BIBIAGENT_USER_DATA));
+if (process.env.BIIBIIAGENT_USER_DATA) {
+  app.setPath('userData', path.resolve(process.env.BIIBIIAGENT_USER_DATA));
 }
 
 // Local poster clips and stills are played inside the renderer. A file://
@@ -37,7 +37,7 @@ if (process.env.BIBIAGENT_USER_DATA) {
 // anything outside `cyber_lake/posters`.
 protocol.registerSchemesAsPrivileged([
   {
-    scheme: 'bibiagent-media',
+    scheme: 'biibiagent-media',
     privileges: {
       standard: true,
       secure: true,
@@ -105,7 +105,7 @@ function installerWorkspace() {
   try {
     // Fast existence check first; most portable runs have no registry value and
     // should not pay for a PowerShell process on every start.
-    execFileSync('reg.exe', ['query', 'HKCU\\Software\\BiBiAgent', '/v', 'Workspace'], {
+    execFileSync('reg.exe', ['query', 'HKCU\\Software\\BiiBiiAgent', '/v', 'Workspace'], {
       stdio: 'ignore',
       windowsHide: true,
       timeout: 1500,
@@ -118,7 +118,7 @@ function installerWorkspace() {
     // folder names. Ask PowerShell for UTF-8 bytes encoded as ASCII base64 so
     // Chinese / Japanese workspace paths survive the trip.
     const script =
-      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-ItemProperty -LiteralPath 'HKCU:\\Software\\BiBiAgent' -Name 'Workspace' -ErrorAction Stop).Workspace))";
+      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-ItemProperty -LiteralPath 'HKCU:\\Software\\BiiBiiAgent' -Name 'Workspace' -ErrorAction Stop).Workspace))";
     const encoded = execFileSync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
@@ -148,7 +148,7 @@ function ensureWorkspace() {
   }
   const configured =
     typeof settings.workspace_dir === 'string' ? settings.workspace_dir.trim() : '';
-  const fallback = path.join(app.getPath('documents'), 'BiBiAgent Workspace');
+  const fallback = path.join(app.getPath('documents'), 'BiiBiiAgent Workspace');
   const appData = path.resolve(app.getPath('userData'));
   const unsafe = (candidate) => {
     const resolved = path.resolve(candidate);
@@ -179,7 +179,7 @@ function ensureWorkspace() {
 
 function migrateLegacyData(dir) {
   if (fs.existsSync(path.join(dir, 'settings.json'))) return;
-  const legacy = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'BiBiAgent');
+  const legacy = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'BiiBiiAgent');
   if (!fs.existsSync(legacy)) return;
   const files = ['settings.json', 'accounts.json', 'continue.json', 'resume.json', 'search_history.json', 'player_state.json', 'fish.db'];
   for (const file of files) {
@@ -199,9 +199,9 @@ function copyRuntimeAssets() {
   if (app.isPackaged) return;
   const assets = path.join(ROOT, 'assets');
   fs.mkdirSync(assets, { recursive: true });
-  const ico = path.join(ROOT, 'assets', 'bibiagent.ico');
+  const ico = path.join(ROOT, 'assets', 'biibiagent.ico');
   if (!fs.existsSync(ico)) {
-    const fallback = path.join(ROOT, '..', 'bilibili-slint', 'icon', 'bibiagent-before-v4.ico');
+    const fallback = path.join(ROOT, '..', 'bilibili-slint', 'icon', 'biibiagent-before-v4.ico');
     if (fs.existsSync(fallback)) fs.copyFileSync(fallback, ico);
   }
   const fonts = path.join(assets, 'fonts');
@@ -213,10 +213,10 @@ function copyRuntimeAssets() {
 
 function findEngine() {
   const candidates = [
-    process.resourcesPath && path.join(process.resourcesPath, 'runtime', 'bibiagent-engine.exe'),
-    path.join(ROOT, 'runtime', 'bibiagent-engine.exe'),
-    path.join(ROOT, '..', 'bilibili-slint', 'target', 'release', 'bibiagent-engine.exe'),
-    path.join(ROOT, 'engine', 'target', 'release', 'bibiagent-engine.exe'),
+    process.resourcesPath && path.join(process.resourcesPath, 'runtime', 'biibiagent-engine.exe'),
+    path.join(ROOT, 'runtime', 'biibiagent-engine.exe'),
+    path.join(ROOT, '..', 'bilibili-slint', 'target', 'release', 'biibiagent-engine.exe'),
+    path.join(ROOT, 'engine', 'target', 'release', 'biibiagent-engine.exe'),
   ].filter(Boolean);
   return candidates.find((candidate) => fs.existsSync(candidate)) || null;
 }
@@ -385,7 +385,7 @@ function startEngine() {
   if (engineProcess || engineStarting) return;
   const exe = findEngine();
   if (!exe) {
-    console.error('bibiagent-engine.exe not found; run scripts/build-engine.ps1');
+    console.error('biibiagent-engine.exe not found; run scripts/build-engine.ps1');
     return;
   }
   engineStarting = true;
@@ -393,16 +393,16 @@ function startEngine() {
   migrateLegacyData(home);
   const env = {
     ...process.env,
-    BIBIAGENT_HOME: home,
+    BIIBIIAGENT_HOME: home,
     BILI_FEED_PAGES: '1',
   };
   if (providerRuntimeInfo && providerRuntimeInfo.gatewayBaseUrl) {
-    env.BIBIAGENT_PROVIDER_GATEWAY = providerRuntimeInfo.gatewayBaseUrl;
+    env.BIIBIIAGENT_PROVIDER_GATEWAY = providerRuntimeInfo.gatewayBaseUrl;
   }
   const ffmpeg = findFfmpegDir();
   if (ffmpeg) {
     env.BILI_FFMPEG_DIR = ffmpeg;
-    // libavcodec/libavformat are linked into bibiagent-engine and load at process
+    // libavcodec/libavformat are linked into biibiagent-engine and load at process
     // start, before main.cjs can call SetDllDirectory. The Windows loader
     // searches PATH, so put the same folder that holds ffmpeg.exe first.
     env.PATH = `${ffmpeg};${env.PATH || ''}`;
@@ -416,7 +416,7 @@ function startEngine() {
   engineProcess.stdout.setEncoding('utf8');
   engineProcess.stdout.on('data', (chunk) => {
     for (const line of chunk.split(/\r?\n/)) {
-      const match = line.match(/^BIBIAGENT-ENGINE READY (\d+)/);
+      const match = line.match(/^BIIBIIAGENT-ENGINE READY (\d+)/);
       if (match) {
         connectEngine(Number(match[1]));
       }
@@ -427,7 +427,7 @@ function startEngine() {
     // Drain the pipe always, but only echo it in dev or when explicitly
     // asked. A packaged app launched without a console must not write engine
     // lines into a dead stdout/stderr pipe.
-    if (!IS_DEV && process.env.BIBIAGENT_ENGINE_LOG !== '1') return;
+    if (!IS_DEV && process.env.BIIBIIAGENT_ENGINE_LOG !== '1') return;
     console.error('[engine]', chunk.trim());
   });
   engineProcess.on('exit', (code) => {
@@ -845,7 +845,7 @@ async function openPosterInMain(id) {
   if (posterId) {
     await wc
       .executeJavaScript(
-        `try { localStorage.setItem('bibiagent:open-poster', ${JSON.stringify(posterId)}); } catch {}`,
+        `try { localStorage.setItem('biibiagent:open-poster', ${JSON.stringify(posterId)}); } catch {}`,
       )
       .catch(() => {});
   }
@@ -1114,7 +1114,7 @@ function createWindow(showOnReady = true) {
 
 function loadRenderer(win, hash) {
   if (IS_DEV) {
-    const url = process.env.BIBIAGENT_DEV_URL + (hash ? `#/${hash}` : '');
+    const url = process.env.BIIBIIAGENT_DEV_URL + (hash ? `#/${hash}` : '');
     win.loadURL(url);
   } else {
     win.loadFile(path.join(ROOT, 'dist', 'index.html'), hash ? { hash: `/${hash}` } : {});
@@ -1126,7 +1126,7 @@ function loadRenderer(win, hash) {
 function loadClipRenderer(win, playerId) {
   const hash = `/clip?playerId=${encodeURIComponent(playerId)}`;
   if (IS_DEV) {
-    win.loadURL(`${process.env.BIBIAGENT_DEV_URL}/clip.html#${hash}`);
+    win.loadURL(`${process.env.BIIBIIAGENT_DEV_URL}/clip.html#${hash}`);
   } else {
     win.loadFile(path.join(ROOT, 'dist', 'clip.html'), { hash });
   }
@@ -1478,7 +1478,7 @@ function launchInstallerAfterExit(installer, relaunch) {
 function checkUpdate() {
   return new Promise((resolve, reject) => {
     const client = new URL(RELEASE_API).protocol === 'http:' ? require('http') : https;
-    const request = client.get(RELEASE_API, { headers: { 'User-Agent': 'BiBiAgent-Electron', Accept: 'application/vnd.github+json' } }, (response) => {
+    const request = client.get(RELEASE_API, { headers: { 'User-Agent': 'BiiBiiAgent-Electron', Accept: 'application/vnd.github+json' } }, (response) => {
       let body = '';
       response.on('data', (chunk) => { body += chunk; });
       response.on('end', () => {
@@ -1595,10 +1595,10 @@ app.on('web-contents-created', (_event, contents) => {
 app.on('before-quit', stopWindowDrag);
 
 app.whenReady().then(async () => {
-  app.setAppUserModelId('com.bibiagent.app');
+  app.setAppUserModelId('com.biibiagent.app');
   cleanInstalledUpdates();
   copyRuntimeAssets();
-  protocol.registerFileProtocol('bibiagent-media', (request, callback) => {
+  protocol.registerFileProtocol('biibiagent-media', (request, callback) => {
     try {
       const url = new URL(request.url);
       if (url.hostname && url.hostname !== 'local') {

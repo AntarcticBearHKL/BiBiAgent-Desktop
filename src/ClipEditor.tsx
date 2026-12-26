@@ -40,9 +40,9 @@ function near(value: number, target: number, slop: number): boolean {
 function frameUrl(path: string): string {
   const text = String(path || '').trim();
   if (!text) return '';
-  if (/^(?:https?|data|blob|bibiagent-media):/i.test(text)) return text;
+  if (/^(?:https?|data|blob|biibiagent-media):/i.test(text)) return text;
   const parts = text.replace(/\\/g, '/').split('/');
-  return `bibiagent-media://local/${parts
+  return `biibiagent-media://local/${parts
     .map((part, index) => (index === 0 ? part : encodeURIComponent(part)))
     .join('/')}`;
 }
@@ -95,7 +95,7 @@ export default function ClipEditor() {
   // Tell the main process the page actually painted, so its startup watchdog
   // does not reload a healthy window on a slow machine.
   useEffect(() => {
-    void (window as any).bibiagent?.clip?.ready?.();
+    void (window as any).biibiagent?.clip?.ready?.();
   }, []);
   const [startMs, setStartMs] = useState(0);
   const [endMs, setEndMs] = useState(15_000);
@@ -138,7 +138,7 @@ export default function ClipEditor() {
     (command: string, value?: any) => {
       if (!playerId) return Promise.resolve(null);
       const arg = typeof value === 'number' ? Math.round(value) : value;
-      return (window as any).bibiagent?.player?.commandFor?.(playerId, command, arg) ?? Promise.resolve(null);
+      return (window as any).biibiagent?.player?.commandFor?.(playerId, command, arg) ?? Promise.resolve(null);
     },
     [playerId],
   );
@@ -153,7 +153,7 @@ export default function ClipEditor() {
   const resolvePreview = useCallback(async (): Promise<string> => {
     if (!playerId) return '';
     try {
-      const info = await (window as any).bibiagent?.clip?.source?.(playerId);
+      const info = await (window as any).biibiagent?.clip?.source?.(playerId);
       const bvid = String(info?.bvid || '').trim();
       const cid = Number(info?.cid || 0);
       if (!bvid || !cid) {
@@ -576,7 +576,7 @@ export default function ClipEditor() {
     <div className="clip-root" onPointerDown={(event) => {
       if ((event.target as Element).closest('.clip-no-drag')) return;
       if ((event.target as Element).closest('.clip-titlebar')) {
-        (window as any).bibiagent?.window?.startDrag?.().catch?.(() => {});
+        (window as any).biibiagent?.window?.startDrag?.().catch?.(() => {});
       }
     }}>
       <header className="clip-titlebar">
@@ -586,8 +586,8 @@ export default function ClipEditor() {
           <span>剪辑 · 赛博琥珀</span>
         </div>
         <div className="clip-window-actions clip-no-drag">
-          <button type="button" title="最小化" onClick={() => (window as any).bibiagent?.window?.minimize?.()}>—</button>
-          <button type="button" title="关闭" onClick={() => (window as any).bibiagent?.window?.close?.()}>×</button>
+          <button type="button" title="最小化" onClick={() => (window as any).biibiagent?.window?.minimize?.()}>—</button>
+          <button type="button" title="关闭" onClick={() => (window as any).biibiagent?.window?.close?.()}>×</button>
         </div>
       </header>
 

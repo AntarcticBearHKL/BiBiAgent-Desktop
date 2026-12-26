@@ -139,7 +139,7 @@ fn probe(decoder: &str) -> bool {
     let Some((bytes, extension)) = probe_clip(decoder) else {
         return false;
     };
-    let path = std::env::temp_dir().join(format!("bibiagent-hwprobe-{decoder}.{extension}"));
+    let path = std::env::temp_dir().join(format!("biibiagent-hwprobe-{decoder}.{extension}"));
     if std::fs::write(&path, bytes).is_err() {
         log::line(&format!(
             "hwdecode probe decoder={decoder} supported=0 reason=temp-write"

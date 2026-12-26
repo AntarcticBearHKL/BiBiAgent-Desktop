@@ -56,7 +56,7 @@ pub fn cell_index_for(times: &[f32], time_ms: u64) -> usize {
 }
 
 pub fn spawn(
-    session: Arc<bibiagent::bilibili::Session>,
+    session: Arc<biibiagent::bilibili::Session>,
     bvid: String,
     cid: u64,
 ) -> (Sender<Request>, Receiver<Event>) {
@@ -69,13 +69,13 @@ pub fn spawn(
 }
 
 fn run(
-    session: Arc<bibiagent::bilibili::Session>,
+    session: Arc<biibiagent::bilibili::Session>,
     bvid: String,
     cid: u64,
     requests: Receiver<Request>,
     events: Sender<Event>,
 ) {
-    let Some(runtime) = bibiagent::bilibili::shared_runtime() else {
+    let Some(runtime) = biibiagent::bilibili::shared_runtime() else {
         let _ = events.send(Event::Failed);
         return;
     };

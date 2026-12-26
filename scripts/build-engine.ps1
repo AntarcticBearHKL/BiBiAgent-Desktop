@@ -46,11 +46,11 @@ try {
 }
 
 New-Item -ItemType Directory -Force $runtime | Out-Null
-Copy-Item (Join-Path $target 'release\bibiagent-engine.exe') (Join-Path $runtime 'bibiagent-engine.exe') -Force
+Copy-Item (Join-Path $target 'release\biibiagent-engine.exe') (Join-Path $runtime 'biibiagent-engine.exe') -Force
 
 # ffmpeg.exe stays as the fallback / audio / probe tool. Its shared DLLs sit
 # beside it; Electron prepends this directory to PATH so the loader finds them
-# when bibiagent-engine starts.
+# when biibiagent-engine starts.
 $ffmpegBin = Join-Path $runtime 'ffmpeg\bin'
 New-Item -ItemType Directory -Force $ffmpegBin | Out-Null
 Copy-Item (Join-Path $ffmpegSdkBin '*.dll') $ffmpegBin -Force
@@ -91,4 +91,4 @@ foreach ($font in Get-ChildItem $fonts -File) {
     Write-Warning "font copy skipped: $($font.Name) is locked"
   }
 }
-Write-Output "engine -> $(Join-Path $runtime 'bibiagent-engine.exe')"
+Write-Output "engine -> $(Join-Path $runtime 'biibiagent-engine.exe')"

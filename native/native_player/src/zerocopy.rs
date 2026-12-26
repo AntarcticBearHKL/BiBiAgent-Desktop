@@ -413,7 +413,7 @@ impl NativeDecoder {
             unsafe { ff::avformat_close_input(&mut format) };
             return Err(anyhow!("codec has no D3D11VA decode configuration"));
         }
-        if std::env::var("BIBIAGENT_ZC_DEBUG").ok().as_deref() == Some("1") {
+        if std::env::var("BIIBIIAGENT_ZC_DEBUG").ok().as_deref() == Some("1") {
             let mut index = 0;
             loop {
                 let config = unsafe { ff::avcodec_get_hw_config(codec_ptr, index) };
@@ -522,7 +522,7 @@ impl NativeDecoder {
             }
             return Err(anyhow!("avcodec_open2(D3D11VA) failed: {}", ff_error(opened)));
         }
-        if std::env::var("BIBIAGENT_ZC_DEBUG").ok().as_deref() == Some("1") {
+        if std::env::var("BIIBIIAGENT_ZC_DEBUG").ok().as_deref() == Some("1") {
             unsafe {
                 log::line(&format!(
                     "zc opened codec={} pix_fmt={:?} sw_pix={:?} hw_frames={} hw_device={}",
@@ -784,7 +784,7 @@ unsafe extern "C" fn get_format(
                 if !(*context).hw_frames_ctx.is_null() {
                     return format;
                 }
-                if std::env::var("BIBIAGENT_ZC_DEBUG").ok().as_deref() == Some("1") {
+                if std::env::var("BIIBIIAGENT_ZC_DEBUG").ok().as_deref() == Some("1") {
                     log::line(&format!(
                         "zc get_format codec={} sw={:?} coded={}x{} display={}x{} offered0={:?}",
                         (*context).codec_id as i32,

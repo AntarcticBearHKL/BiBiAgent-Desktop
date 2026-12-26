@@ -84,7 +84,7 @@ fn shadows() -> &'static Mutex<HashMap<isize, ShadowSlot>> {
 
 /// The app mark embedded in both runners, so the native video window never
 /// falls back to the generic executable icon in the taskbar or Alt-Tab.
-const APP_ICON: &[u8] = include_bytes!("../../../assets/bibiagent.ico");
+const APP_ICON: &[u8] = include_bytes!("../../../assets/biibiagent.ico");
 
 /// Pick the ICO entry closest to the requested square size. The bundled file
 /// stores every size as a PNG, which `CreateIconFromResourceEx` decodes.
@@ -175,12 +175,12 @@ fn set_window_icon(hwnd: HWND) {
 /// Cascade standalone player windows like the old native client.
 static WINDOW_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-/// The Electron shell registers `com.bibiagent.app`
+/// The Electron shell registers `com.biibiagent.app`
 /// (`app.setAppUserModelId` in `electron/main.cjs`, and the installer's appId).
 /// The sidecar uses its own AppUserModelID so a video window gets its own
 /// taskbar button instead of folding into the shell's grouped thumbnail menu.
 /// Windows groups taskbar buttons by AppUserModelID, not by process.
-const APP_USER_MODEL_ID: &str = "com.bibiagent.player";
+const APP_USER_MODEL_ID: &str = "com.biibiagent.player";
 
 /// Join the sidecar's own player taskbar group. Safe to call more than once:
 /// the AppUserModelID is process-wide, so the first call wins and later ones
@@ -1166,7 +1166,7 @@ fn attach_shadow(owner: HWND) -> Result<()> {
                 hCursor: Default::default(),
                 hbrBackground: Default::default(),
                 lpszMenuName: PCWSTR::null(),
-                lpszClassName: w!("BiBiAgentShadow"),
+                lpszClassName: w!("BiiBiiAgentShadow"),
             };
             let atom = RegisterClassW(&wc);
             if atom == 0 {
@@ -1180,7 +1180,7 @@ fn attach_shadow(owner: HWND) -> Result<()> {
         let instance = GetModuleHandleW(None)?;
         let shadow = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            w!("BiBiAgentShadow"),
+            w!("BiiBiiAgentShadow"),
             PCWSTR::null(),
             WS_POPUP,
             0,
@@ -1507,7 +1507,7 @@ pub fn create(
     join_player_taskbar_group();
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        let class = w!("BiBiAgentNativePlayer");
+        let class = w!("BiiBiiAgentNativePlayer");
         static REGISTERED: OnceLock<()> = OnceLock::new();
         if REGISTERED.get().is_none() {
             let cursor = LoadCursorW(None, IDC_ARROW)?;
@@ -1605,7 +1605,7 @@ struct SidebarState {
 pub fn create_sidebar(owner: HWND, events: &Arc<WindowEvents>) -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        let class = w!("BiBiAgentPlayerSidebar");
+        let class = w!("BiiBiiAgentPlayerSidebar");
         static REGISTERED: OnceLock<()> = OnceLock::new();
         if REGISTERED.get().is_none() {
             let cursor = LoadCursorW(None, IDC_ARROW)?;
@@ -2422,7 +2422,7 @@ pub fn create_hosted(
 ) -> Result<(HWND, Arc<WindowEvents>)> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        let class = w!("BiBiAgentElectronVideo");
+        let class = w!("BiiBiiAgentElectronVideo");
         static REGISTERED: OnceLock<()> = OnceLock::new();
         if REGISTERED.get().is_none() {
             let cursor = LoadCursorW(None, IDC_ARROW)?;

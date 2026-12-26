@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn cached_jpeg_round_trips_and_rejects_invalid_files() {
         let dir = std::env::temp_dir().join(format!(
-            "bibiagent-preview-test-{}-{}",
+            "biibiagent-preview-test-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

@@ -233,7 +233,7 @@ unsafe fn run(
     load: Box<dyn FnOnce() -> Option<MediaImageData> + Send>,
 ) -> anyhow::Result<()> {
     let instance = GetModuleHandleW(None)?;
-    let class = windows::core::w!("BiBiAgentCommentImage");
+    let class = windows::core::w!("BiiBiiAgentCommentImage");
     static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if REGISTERED.get().is_none() {
         let cursor = LoadCursorW(None, IDC_ARROW)?;

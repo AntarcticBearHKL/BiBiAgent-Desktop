@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn range_proxy_feeds_ffmpeg_with_seek_and_frame_limit() {
         let dir = std::env::temp_dir().join(format!(
-            "bibiagent-proxy-ffmpeg-test-{}-{}",
+            "biibiagent-proxy-ffmpeg-test-{}-{}",
             std::process::id(),
             stamp()
         ));

@@ -1,6 +1,6 @@
 import WebSocket from 'ws';
 import fs from 'fs';
-const out = process.argv[2] || 'D:/Dev/BiBiAgent/cdp-main.png';
+const out = process.argv[2] || 'D:/Dev/BiiBiiAgent/cdp-main.png';
 const port = process.env.CDP_PORT || 9222;
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const page = targets.find((t) => t.type === 'page' && !t.url.includes('#/player'));

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * BiBiAgent provider runtime (desktop / Electron main process).
+ * BiiBiiAgent provider runtime (desktop / Electron main process).
  *
  * A CommonJS port of the Android provider stack:
  *   - ProviderStore.java  -> state resolution (provider.json / legacy AI fallback)
@@ -2642,8 +2642,8 @@ function finalizeTest(ok, steps, raw, streamMetrics, cfg, providerId, providerNa
     modelName,
     protocol,
     baseURL,
-    runtime: 'bibiagent-direct',
-    package: 'com.bibiagent.app',
+    runtime: 'biibiagent-direct',
+    package: 'com.biibiagent.app',
     retries: rawGen && optInt(rawGen, 'attempts', 1) > 1 ? optInt(rawGen, 'attempts', 1) - 1 : 0,
     usage: rawGen && rawGen.usage !== undefined ? rawGen.usage : null,
     stream: streamMetrics || {},
@@ -2680,7 +2680,7 @@ function finalizeTest(ok, steps, raw, streamMetrics, cfg, providerId, providerNa
       const rt = rawGen.usage.totalTokens;
       if (rt !== undefined && rt !== null) bits.push(optLong(rawGen.usage, 'totalTokens', 0) + ' tokens');
     }
-    bits.push('BiBiAgent 内置直连运行时');
+    bits.push('BiiBiiAgent 内置直连运行时');
     bits.push('总耗时 ' + fixed2(total / 1000) + 's');
     const skipped = [];
     for (const s of steps) {
@@ -2766,7 +2766,7 @@ async function runConnectionTest(input, ctx) {
   }
 
   steps.push(makeStep('endpoint', 'pass', 0,
-    cfg.protocol + ' · BiBiAgent 内置直连运行时 · ' + (cfg.baseURL ? cfg.baseURL : '—'), null));
+    cfg.protocol + ' · BiiBiiAgent 内置直连运行时 · ' + (cfg.baseURL ? cfg.baseURL : '—'), null));
 
   if (!key && !keyOptional) {
     const missingKey = makeError('missing_key', 0, '缺少 API Key', false);
@@ -3014,8 +3014,8 @@ async function chatStream(input, handle, sink, ctx) {
   const modelMeta = isPlainObject(inp.modelMeta) ? inp.modelMeta : null;
   const modelName = modelMeta && optString(modelMeta, 'name', '') ? optString(modelMeta, 'name', '') : cfg.modelId;
   const meta = {
-    runtime: 'bibiagent-direct',
-    package: 'com.bibiagent.app',
+    runtime: 'biibiagent-direct',
+    package: 'com.biibiagent.app',
     protocol: cfg.protocol,
     baseURL: cfg.baseURL || '',
     modelName,
@@ -3629,9 +3629,9 @@ async function handleHttpRequest(req, res, ctx) {
     if (pathname === '/api/health') {
       writeJson(res, 200, {
         ok: true,
-        runtime: 'bibiagent-provider',
+        runtime: 'biibiagent-provider',
         version: '1.0',
-        package: 'com.bibiagent.app',
+        package: 'com.biibiagent.app',
         protocols: PROTOCOLS.slice(),
         catalogProviders: CATALOG_PROVIDERS,
       }, headOnly);

@@ -140,8 +140,8 @@ export default function Favorites() {
       if (mode === 0) generate();
       else if (activeFolder) loadItems(activeFolder, 1, false);
     };
-    window.addEventListener('bibiagent:refresh', onRefresh);
-    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
+    window.addEventListener('biibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('biibiagent:refresh', onRefresh);
   }, [activeFolder, generate, loadFolders, loadItems, mode]);
 
   const createFolder = async () => {

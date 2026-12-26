@@ -2,14 +2,14 @@ import { takePageCache } from './pageCache';
 
 declare global {
   interface Window {
-    bibiagent: any;
+    biibiagent: any;
   }
 }
 
 /// Always go to the engine. Used by the background page preloader so warming
 /// a key can never consume the very entry it is trying to create.
 export async function callRaw<T = any>(method: string, params: Record<string, any> = {}): Promise<T> {
-  const response = await window.bibiagent.call(method, params);
+  const response = await window.biibiagent.call(method, params);
   if (!response?.ok) throw new Error(response?.error || '引擎调用失败');
   return response.data as T;
 }

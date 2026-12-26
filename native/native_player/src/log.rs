@@ -5,7 +5,7 @@
 //! `player av-drift`, `player seek`, `enhance fallback`).
 //!
 //! Packaged builders start the engine without a console, so stderr is drained
-//! and discarded. Keep the same lines in `BIBIAGENT_HOME/logs/player.log`; a
+//! and discarded. Keep the same lines in `BIIBIIAGENT_HOME/logs/player.log`; a
 //! playback stall that only reproduces after a long session is otherwise
 //! impossible to diagnose after the fact.
 
@@ -22,7 +22,7 @@ fn started() -> Instant {
 fn sink() -> Option<&'static Mutex<File>> {
     static SINK: OnceLock<Option<Mutex<File>>> = OnceLock::new();
     SINK.get_or_init(|| {
-        let dir = bibiagent::paths::root().join("logs");
+        let dir = biibiagent::paths::root().join("logs");
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join("player.log");
         // Keep two 8 MB generations. The fps line alone is ~120 bytes/s, so a

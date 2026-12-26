@@ -42,8 +42,8 @@ export default function Search() {
     const onRefresh = () => {
       if (keyword.trim()) load(1, false);
     };
-    window.addEventListener('bibiagent:refresh', onRefresh);
-    return () => window.removeEventListener('bibiagent:refresh', onRefresh);
+    window.addEventListener('biibiagent:refresh', onRefresh);
+    return () => window.removeEventListener('biibiagent:refresh', onRefresh);
   }, [keyword, load]);
 
   return (

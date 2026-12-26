@@ -136,7 +136,7 @@ fn run(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let work = std::env::temp_dir().join(format!("bibiagent-clip-{stamp}"));
+    let work = std::env::temp_dir().join(format!("biibiagent-clip-{stamp}"));
     std::fs::create_dir_all(&work)
         .map_err(|error| format!("创建剪辑临时目录失败：{error}"))?;
     let temp = work.join(format!("clip.{}", request.mode.extension()));
@@ -241,7 +241,7 @@ pub fn cleanup_temp(temp: &Path) {
     let Some(name) = parent.file_name().and_then(|name| name.to_str()) else {
         return;
     };
-    if name.starts_with("bibiagent-clip-") {
+    if name.starts_with("biibiagent-clip-") {
         let _ = std::fs::remove_dir_all(parent);
     }
 }
@@ -830,7 +830,7 @@ pub fn save_temp(
     mode: ClipMode,
 ) -> Result<Option<PathBuf>> {
     let default_name = preview_name(title, start_ms, end_ms, mode);
-    if let Ok(dir) = std::env::var("BIBIAGENT_CLIP_QA_DIR") {
+    if let Ok(dir) = std::env::var("BIIBIIAGENT_CLIP_QA_DIR") {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("创建测试导出目录 {} 失败", dir.display()))?;
@@ -846,8 +846,8 @@ pub fn save_temp(
     };
     std::fs::copy(temp, &path)
         .with_context(|| format!("保存到 {} 失败", path.display()))?;
-    if !path.starts_with(bibiagent::fishwatch::montage::amber_dir()) {
-        match bibiagent::fishwatch::montage::record_amber(
+    if !path.starts_with(biibiagent::fishwatch::montage::amber_dir()) {
+        match biibiagent::fishwatch::montage::record_amber(
             &path,
             title,
             bvid,

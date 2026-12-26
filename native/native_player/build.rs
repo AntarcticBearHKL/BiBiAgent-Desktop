@@ -1,4 +1,4 @@
-//! Embed the BiBiAgent icon in the player executable. The window also sets the
+//! Embed the BiiBiiAgent icon in the player executable. The window also sets the
 //! same mark at runtime (see `window::set_window_icon`), but the executable
 //! resource is what Explorer, the taskbar's fallback and Alt-Tab use before
 //! the first window paints.
@@ -13,21 +13,21 @@ fn main() {
         return;
     }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
-    let icon = manifest.join("../../assets/bibiagent.ico");
+    let icon = manifest.join("../../assets/biibiagent.ico");
     let out = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
     println!("cargo:rerun-if-changed={}", icon.display());
     if !icon.is_file() {
-        println!("cargo:warning=BiBiAgent icon missing at {}", icon.display());
+        println!("cargo:warning=BiiBiiAgent icon missing at {}", icon.display());
         return;
     }
 
     // Copy the icon next to the generated .rc so rc.exe never has to parse a
     // long absolute path with quoting quirks.
-    let icon_copy = out.join("bibiagent.ico");
+    let icon_copy = out.join("biibiagent.ico");
     fs::copy(&icon, &icon_copy).expect("copy app icon");
-    let rc_file = out.join("bibiagent.rc");
-    fs::write(&rc_file, "1 ICON \"bibiagent.ico\"\n").expect("write rc");
-    let res_file = out.join("bibiagent.res");
+    let rc_file = out.join("biibiagent.rc");
+    fs::write(&rc_file, "1 ICON \"biibiagent.ico\"\n").expect("write rc");
+    let res_file = out.join("biibiagent.res");
 
     let Some(rc) = find_rc() else {
         println!("cargo:warning=rc.exe not found; executable icon stays default");

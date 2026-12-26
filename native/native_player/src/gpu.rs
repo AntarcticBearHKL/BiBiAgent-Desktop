@@ -1585,7 +1585,7 @@ mod tests {
 
     #[test]
     fn gpu_frame_pool_converts_a_real_4k_nv12_dump() {
-        let Some(path) = std::env::var_os("BIBIAGENT_NV12_DUMP") else {
+        let Some(path) = std::env::var_os("BIIBIIAGENT_NV12_DUMP") else {
             return;
         };
         let Ok(data) = std::fs::read(&path) else {

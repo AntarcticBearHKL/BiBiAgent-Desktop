@@ -15,7 +15,7 @@ fn temp_db() -> std::path::PathBuf {
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!(
-        "bibiagent-core-fish-smoke-{}-{nanos}",
+        "biibiagent-core-fish-smoke-{}-{nanos}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");

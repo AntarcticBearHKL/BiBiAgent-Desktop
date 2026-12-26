@@ -9,7 +9,7 @@ type Props = React.ImgHTMLAttributes<HTMLImageElement> & {
 
 function retryUrl(url: string): string {
   const sep = url.includes('?') ? '&' : '?';
-  return `${url}${sep}bibiagent_retry=${Date.now()}`;
+  return `${url}${sep}biibiagent_retry=${Date.now()}`;
 }
 
 /// One resilient cover image for every video card.

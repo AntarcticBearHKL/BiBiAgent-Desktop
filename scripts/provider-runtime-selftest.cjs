@@ -564,9 +564,9 @@ async function main() {
       assert.strictEqual(health.status, 200);
       assert.deepStrictEqual(health.json, {
         ok: true,
-        runtime: 'bibiagent-provider',
+        runtime: 'biibiagent-provider',
         version: '1.0',
-        package: 'com.bibiagent.app',
+        package: 'com.biibiagent.app',
         protocols: ['openai-chat', 'openai-responses', 'anthropic-messages', 'google-generative', 'google-interactions'],
         catalogProviders: 336,
       });
@@ -937,7 +937,7 @@ async function main() {
         assert.strictEqual(rep.result.code, null);
         assert.strictEqual(rep.result.suggestion, '');
         assert.ok(rep.result.desc.includes('Mock ' + protocol + ' Model'));
-        assert.ok(rep.result.desc.includes('BiBiAgent 内置直连运行时'));
+        assert.ok(rep.result.desc.includes('BiiBiiAgent 内置直连运行时'));
         assert.ok(rep.result.desc.includes('输出 ' + (e.output - e.reasoningTokens) + ' tokens'));
 
         assert.strictEqual(rep.meta.providerId, 'mock-' + protocol);
@@ -946,8 +946,8 @@ async function main() {
         assert.strictEqual(rep.meta.modelName, 'Mock ' + protocol + ' Model');
         assert.strictEqual(rep.meta.protocol, protocol);
         assert.strictEqual(rep.meta.baseURL, protocolBase(mockBase, protocol));
-        assert.strictEqual(rep.meta.runtime, 'bibiagent-direct');
-        assert.strictEqual(rep.meta.package, 'com.bibiagent.app');
+        assert.strictEqual(rep.meta.runtime, 'biibiagent-direct');
+        assert.strictEqual(rep.meta.package, 'com.biibiagent.app');
         assert.strictEqual(rep.meta.retries, 0);
         assert.strictEqual(rep.meta.usage.totalTokens, e.total);
 
@@ -996,8 +996,8 @@ async function main() {
         assert.strictEqual(sawDone, true, 'missing [DONE]');
         assert.strictEqual(events[0].type, 'start');
         assert.deepStrictEqual(events[0].meta, {
-          runtime: 'bibiagent-direct',
-          package: 'com.bibiagent.app',
+          runtime: 'biibiagent-direct',
+          package: 'com.biibiagent.app',
           protocol,
           baseURL: protocolBase(mockBase, protocol),
           modelName: 'Mock ' + protocol + ' Model',

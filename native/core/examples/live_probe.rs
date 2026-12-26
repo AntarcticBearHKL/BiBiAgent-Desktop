@@ -1,14 +1,14 @@
 //! QA helper: print one live room's FLV/HLS URL. Not part of the app.
 //!
-//! `cargo run -p bibiagent-core --example live_probe`
+//! `cargo run -p biibiagent-core --example live_probe`
 
 fn main() -> anyhow::Result<()> {
-    let runtime = bibiagent_core::bilibili::shared_runtime()
+    let runtime = biibiagent_core::bilibili::shared_runtime()
         .ok_or_else(|| anyhow::anyhow!("runtime unavailable"))?;
     let result = runtime.block_on(async {
-        use bibiagent_core::bilibili::Session;
-        let session = match bibiagent_core::accounts::load() {
-            Some(account) => Session::from_token(&bibiagent_core::accounts::to_token(&account)).await?,
+        use biibiagent_core::bilibili::Session;
+        let session = match biibiagent_core::accounts::load() {
+            Some(account) => Session::from_token(&biibiagent_core::accounts::to_token(&account)).await?,
             None => Session::new().await?,
         };
         let index = session.live_index().await?;
