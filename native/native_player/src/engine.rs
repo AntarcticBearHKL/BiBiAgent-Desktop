@@ -264,6 +264,14 @@ pub struct SharedState {
     pub fullscreen: AtomicBool,
     /// Sidebar is open and currently showing the standalone AI lane.
     pub sidebar_open: AtomicBool,
+    /// Engine-side player id (the key in the sidecar's player map) so this
+    /// window can tell the engine to pause a video it is replacing without
+    /// mistaking itself for another open window showing the same video.
+    pub engine_player_id: std::sync::Mutex<String>,
+    /// bvid of the media currently loaded in this window (`None`/empty while
+    /// a replacement is still resolving). Read by the engine sidecar when a
+    /// window closes or swaps videos so the matching AI analysis can pause.
+    pub current_bvid: std::sync::Mutex<String>,
     pub ai_active: AtomicBool,
     pub closed: AtomicBool,
     /// True after the decoder reached the natural end of the stream. The shell
@@ -342,6 +350,9 @@ impl SharedState {
         self.fullscreen.store(engine.fullscreen, Ordering::SeqCst);
         self.sidebar_open
             .store(engine.sidebar_open, Ordering::SeqCst);
+        if let Ok(mut bvid) = self.current_bvid.lock() {
+            *bvid = engine.source.bvid.clone().unwrap_or_default();
+        }
         self.ai_active.store(
             engine.sidebar_open && engine.sidebar_tab == SidebarTab::Ai && !engine.mini,
             Ordering::SeqCst,
@@ -1326,12 +1337,6 @@ impl Engine {
         let host = config.host.clone();
         let title = format!("哔哔姬 · {}", source.title);
         let external = host.is_some();
-        let auto_ai = !external
-            && config
-                .bvid
-                .as_deref()
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false);
         let is_live = config.is_live;
         if is_live {
             log::line("live mode: interpolation and enhancement disabled");
@@ -1927,13 +1932,6 @@ impl Engine {
         }
         let auto_bvid = engine.source.bvid.clone().unwrap_or_default();
         engine.ai_auto_analyze_bvid(&auto_bvid);
-        if auto_ai {
-            // A newly opened player window starts with the AI sidebar open,
-            // just like the player's native toolbar state. Replacing the video
-            // in an existing window keeps whatever state the toolbar switch
-            // was left in.
-            engine.open_ai_sidebar();
-        }
         Ok(engine)
     }
 
@@ -8993,6 +8991,29 @@ impl Engine {
     /// and history entry are available whether or not the AI panel is open.
     /// Saved bundles are reused immediately; only a video without a saved
     /// bundle (or one left as a draft) runs the model.
+    /// Queue a pause request for the video this window is leaving. The
+    /// engine ignores it if another open window still shows the same video.
+    fn ai_notify_bvid_hidden(&mut self, bvid: &str) {
+        let bvid = bvid.trim();
+        if bvid.is_empty() {
+            return;
+        }
+        self.ai_internal_id = self.ai_internal_id.wrapping_sub(1);
+        let id = self.ai_internal_id;
+        let player_id = self
+            .shared
+            .engine_player_id
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default();
+        self.ai_queue_bridge_request(AiRpcRequest {
+            id,
+            method: "ai.sidebar.hidden".to_string(),
+            params: json!({ "bvid": bvid, "playerId": player_id }),
+        });
+        log::line(&format!("ai video hidden queued bvid={bvid}"));
+    }
+
     fn ai_begin_refresh(&mut self, bvid: &str) {
         let bvid = bvid.trim().to_string();
         if bvid.is_empty() {
@@ -10313,6 +10334,21 @@ impl Engine {
     /// window keeps its size, position and chrome; only the media source and
     /// everything tied to it (session, info, pages, danmaku, heartbeat) change.
     fn begin_source_replace(&mut self, config: crate::PlayerConfig) {
+        // Leaving a video pauses its AI analysis at the next round boundary.
+        // When the next bvid is not known yet the analysis is re-queued once
+        // the source resolves, even if it turns out to be the same video.
+        let previous_bvid = self.ai_current_bvid();
+        let next_bvid = config.bvid.as_deref().unwrap_or("").trim().to_string();
+        if !previous_bvid.trim().is_empty() && previous_bvid.trim() != next_bvid {
+            self.ai_notify_bvid_hidden(&previous_bvid);
+            if next_bvid.is_empty() {
+                self.ai_analyzed_bvid.clear();
+            }
+        }
+        // Every entry into a video starts with the sidebar closed and back on
+        // the Info tab, matching a freshly opened player window. The user can
+        // still open the AI/related/settings lanes from the toolbar afterwards.
+        self.set_sidebar(false, SidebarTab::Info);
         // The old video is about to be replaced; store its position first and
         // drop the old next-item reservation before the new source pins itself.
         self.record_watch_progress();

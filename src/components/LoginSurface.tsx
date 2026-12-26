@@ -19,7 +19,7 @@ export function loginQrColors(): { dark: string; light: string } {
     .trim();
   return {
     dark: '#1a1a1a',
-    light: /^#[0-9a-f]{3,8}$/i.test(surface) ? surface : '#fffcf6',
+    light: /^#[0-9a-f]{3,8}$/i.test(surface) ? surface : '#ffffff',
   };
 }
 

@@ -29,26 +29,23 @@
 
 :root {
   --text: #202126;
-  --text-dim: #6f6c66;
-  --text-faint: #a29d94;
+  --text-dim: #6f7278;
+  --text-faint: #9aa0a6;
   --accent-ink: #ffffff;
   --accent: #fb7299;
   --accent-soft: #ffecf1;
-  --bg: #f3efe7;
-  --card: rgba(255, 252, 246, 0.86);
-  --card-solid: #fffcf6;
-  --card-border: rgba(31, 28, 23, 0.10);
-  --pill: rgba(255, 252, 246, 0.94);
-  --input: rgba(255, 252, 246, 0.78);
+  --bg: #ffffff;
+  --card: rgba(255, 255, 255, 0.88);
+  --card-solid: #ffffff;
+  --card-border: rgba(20, 22, 28, 0.08);
+  --pill: rgba(255, 255, 255, 0.94);
+  --input: rgba(255, 255, 255, 0.88);
   --danger: #d54848;
   --success: #2c8b62;
-  --shadow-soft: 0 1px 2px rgba(30, 26, 20, 0.04), 0 10px 30px -18px rgba(30, 26, 20, 0.28);
+  --shadow-soft: 0 1px 2px rgba(20, 22, 28, 0.04), 0 10px 30px -18px rgba(20, 22, 28, 0.22);
   --radius: 30px;
   --font-ui: 'Alibaba PuHuiTi 3.0', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
-  --wallpaper:
-    radial-gradient(1100px 760px at 6% -12%, rgba(255, 196, 150, 0.30), transparent 62%),
-    radial-gradient(980px 700px at 104% 4%, rgba(251, 114, 153, 0.20), transparent 62%),
-    radial-gradient(760px 560px at 64% 108%, rgba(178, 228, 206, 0.20), transparent 64%);
+  --wallpaper: none;
   color-scheme: light;
 }
 

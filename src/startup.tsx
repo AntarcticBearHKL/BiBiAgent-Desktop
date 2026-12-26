@@ -12,7 +12,7 @@ function applyTheme(settings: Settings) {
   const dark = settings.theme === 2;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   const alpha = Math.max(0.58, 0.62 + (1 - Number(settings.glass_transparency || 0) / 100) * 0.36);
-  const rgb = dark ? '38, 40, 46' : '255, 252, 246';
+  const rgb = dark ? '38, 40, 46' : '255, 255, 255';
   document.documentElement.style.setProperty('--card', `rgba(${rgb}, ${alpha})`);
   document.documentElement.style.setProperty('--glass-blur', `${Math.max(0, Number(settings.glass_blur || 0)) * 0.18}px`);
   document.documentElement.style.setProperty('--wallpaper-blur', `${Math.max(0, Number(settings.backdrop_blur || 0))}px`);

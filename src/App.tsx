@@ -49,9 +49,8 @@ function parseRoute(): Route {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [path, queryText = ''] = raw.split('?');
   const segments = path.split('/').filter(Boolean);
-  // The Agent history conversation is the home surface now: an empty hash
-  // opens the latest generated history directly; 推荐 lives at `#/home`.
-  if (segments.length === 0) return { name: 'fish', id: '', query: new URLSearchParams(queryText) };
+  // Launch on the home feed; the Agent conversation is an explicit tab.
+  if (segments.length === 0) return { name: 'home', id: '', query: new URLSearchParams(queryText) };
   return {
     name: segments[0] || 'home',
     id: segments[1] || '',
@@ -384,7 +383,7 @@ export default function App({ initial, onLoggedOut }: { initial?: AppInitial; on
     const dark = settings.theme === 2;
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     const alpha = Math.max(0.58, 0.62 + (1 - Number(settings.glass_transparency || 0) / 100) * 0.36);
-    const rgb = dark ? '38, 40, 46' : '255, 252, 246';
+    const rgb = dark ? '38, 40, 46' : '255, 255, 255';
     document.documentElement.style.setProperty('--card', `rgba(${rgb}, ${alpha})`);
     document.documentElement.style.setProperty('--glass-blur', `${Math.max(0, Number(settings.glass_blur || 0)) * 0.18}px`);
     document.documentElement.style.setProperty('--wallpaper-blur', `${Math.max(0, Number(settings.backdrop_blur || 0))}px`);

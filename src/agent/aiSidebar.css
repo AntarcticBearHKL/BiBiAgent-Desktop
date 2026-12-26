@@ -28,8 +28,8 @@
    containers; only hairlines, type hierarchy and the app accent color. */
 :root {
   --text: #202126;
-  --text-dim: #6f6c66;
-  --text-faint: #a29d94;
+  --text-dim: #6f7278;
+  --text-faint: #9aa0a6;
   --accent: #fb7299;
   --accent-ink: #ffffff;
   --accent-soft: #ffecf1;
@@ -39,12 +39,12 @@
   --tl-title: #000000;
   --tl-dim: #2c3442;
   --tl-accent: #fb7299;
-  --bg: #f3efe7;
-  --surface: #fffcf6;
-  --surface-2: #f7f2e9;
-  --surface-3: #eee8dd;
-  --line: rgba(31, 28, 23, 0.10);
-  --line-strong: rgba(31, 28, 23, 0.16);
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f6f7f9;
+  --surface-3: #eef0f3;
+  --line: rgba(20, 22, 28, 0.08);
+  --line-strong: rgba(20, 22, 28, 0.14);
   --tl-line: rgba(31, 28, 23, 0.15);
   --danger: #d54848;
   --success: #2c8b62;

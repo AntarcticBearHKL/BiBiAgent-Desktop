@@ -340,6 +340,9 @@ impl Player {
         let (detail_tx, _detail_rx_unused) = mpsc::channel::<detail::DetailRequest>();
         let (_detail_tx_unused, detail_rx) = mpsc::channel::<detail::DetailEvent>();
         let shared = Arc::new(SharedState::default());
+        if let Ok(mut bvid) = shared.current_bvid.lock() {
+            *bvid = config.bvid.clone().unwrap_or_default();
+        }
         shared
             .position_ms
             .store(config.start_ms, std::sync::atomic::Ordering::SeqCst);
@@ -802,6 +805,13 @@ impl Player {
         self.send(Command::CloseSidebar);
     }
 
+    /// Remember the engine sidecar's player-map id for AI visibility events.
+    pub fn set_engine_player_id(&self, id: &str) {
+        if let Ok(mut slot) = self.shared.engine_player_id.lock() {
+            *slot = id.trim().to_string();
+        }
+    }
+
     /// Bind (or clear, with `0`) the Electron AI overlay HWND as an owned
     /// companion window of this player, matching the native sidebar lane. The
     /// player thread also moves and resizes it in the same WM_MOVE / WM_SIZE.
@@ -900,6 +910,16 @@ impl Player {
 
     pub fn is_open(&self) -> bool {
         !self.shared.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// bvid of the video this window currently shows (empty for live/local or
+    /// while a replacement source is still resolving).
+    pub fn bvid(&self) -> String {
+        self.shared
+            .current_bvid
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default()
     }
 
     /// True when the decoder reached the natural end of the stream.

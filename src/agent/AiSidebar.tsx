@@ -523,7 +523,7 @@ export default function AiSidebar() {
         applyContext(res);
         setBundleLoaded(true);
         const phase = String(res.bundle.phase || '');
-        if (phase === 'draft' || phase === 'enriching') {
+        if (phase === 'draft' || phase === 'enriching' || phase === 'paused') {
           void runAnalyze(ctx.bvid, false);
         }
       } else {
@@ -555,7 +555,7 @@ export default function AiSidebar() {
       }
     };
     void pull();
-    const interval = bundlePhase === 'draft' || bundlePhase === 'enriching' ? 250 : 1200;
+    const interval = bundlePhase === 'draft' || bundlePhase === 'enriching' || bundlePhase === 'paused' ? 250 : 1200;
     const timer = window.setInterval(() => {
       void pull();
     }, interval);

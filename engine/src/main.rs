@@ -383,6 +383,31 @@ impl App {
         settings
     }
 
+    /// Tell the fish engine a video's player window closed or moved on so its
+    /// running AI analysis pauses at the next round boundary. Another open
+    /// window showing the same video keeps the analysis alive.
+    async fn hide_sidebar_for_unused_video(&self, bvid: &str, except_player: Option<&str>) {
+        let bvid = bvid.trim();
+        if bvid.is_empty() {
+            return;
+        }
+        let still_open = {
+            let guard = self.players.lock().await;
+            guard.iter().any(|(id, player)| {
+                Some(id.as_str()) != except_player
+                    && player.is_open()
+                    && player.bvid().trim() == bvid
+            })
+        };
+        if still_open {
+            return;
+        }
+        let engine = self.fish.lock().await.clone();
+        if let Some(engine) = engine {
+            engine.sidebar_on_video_hidden(bvid);
+        }
+    }
+
     async fn player_snapshot(&self, id: &str) -> Value {
         let mut guard = self.players.lock().await;
         if guard
@@ -390,10 +415,13 @@ impl App {
             .map(|player| !player.is_open())
             .unwrap_or(false)
         {
+            let mut closed_bvid = String::new();
             if let Some(mut player) = guard.remove(id) {
+                closed_bvid = player.bvid();
                 player.close();
             }
             drop(guard);
+            self.hide_sidebar_for_unused_video(&closed_bvid, None).await;
             self.emit("player.closed", json!({ "id": id }));
             return json!({ "id": id, "open": false });
         }
@@ -413,16 +441,23 @@ impl App {
             .filter(|(_, player)| !player.is_open())
             .map(|(id, _)| id.clone())
             .collect();
+        let mut closed_bvids: Vec<String> = Vec::new();
         for id in closed {
             if let Some(mut player) = guard.remove(&id) {
+                closed_bvids.push(player.bvid());
                 player.close();
             }
             self.emit("player.closed", json!({ "id": id }));
         }
-        guard
+        let states: Vec<Value> = guard
             .iter()
             .map(|(id, player)| player_json(id, player))
-            .collect()
+            .collect();
+        drop(guard);
+        for bvid in closed_bvids {
+            self.hide_sidebar_for_unused_video(&bvid, None).await;
+        }
+        states
     }
 
     /// Drain AI sidebar engine calls and main-window actions posted by the
@@ -561,6 +596,7 @@ fn player_json(id: &str, player: &Player) -> Value {
     json!({
         "id": id,
         "open": player.is_open(),
+        "bvid": player.bvid(),
         "ownerMid": owner_mid,
         "ownerClickSeq": owner_click_seq,
         "playing": player.is_playing(),
@@ -721,6 +757,7 @@ async fn main() -> Result<()> {
             let mut counters: HashMap<String, (u64, u64, u64)> = HashMap::new();
             let mut clip_counters: HashMap<String, u64> = HashMap::new();
             let mut settings_revisions: HashMap<String, u64> = HashMap::new();
+            let mut player_bvids: HashMap<String, String> = HashMap::new();
             loop {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 let states = app.player_snapshots().await;
@@ -739,6 +776,20 @@ async fn main() -> Result<()> {
                         .unwrap_or("default")
                         .to_string();
                     live.insert(id.clone());
+                    let bvid = state
+                        .get("bvid")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let previous_bvid = player_bvids.insert(id.clone(), bvid.clone()).unwrap_or_default();
+                    if !previous_bvid.is_empty() && previous_bvid != bvid {
+                        // The window swapped videos in place (related list, AI
+                        // sidebar link, queued replace): pause the old video's
+                        // analysis unless another open window still shows it.
+                        app.hide_sidebar_for_unused_video(&previous_bvid, Some(&id))
+                            .await;
+                    }
                     // A native window writes player preferences straight to
                     // settings.json. When its revision moves, refresh the
                     // sidecar's snapshot, apply 插帧 / 画质增强 to the other
@@ -811,6 +862,7 @@ async fn main() -> Result<()> {
                 }
                 counters.retain(|id, _| live.contains(id));
                 settings_revisions.retain(|id, _| live.contains(id));
+                player_bvids.retain(|id, _| live.contains(id));
             }
         });
     }
@@ -2545,6 +2597,17 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.sidebar_forget_bundle(&bvid);
             Ok(json!({ "ok": true }))
         }
+        "ai.sidebar.hidden" => {
+            let bvid = text(&params, "bvid");
+            let player_id = text(&params, "playerId");
+            let except = if player_id.trim().is_empty() {
+                None
+            } else {
+                Some(player_id.trim())
+            };
+            app.hide_sidebar_for_unused_video(&bvid, except).await;
+            Ok(json!({ "ok": true }))
+        }
         "ai.sidebar.analyze" => {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;
@@ -3137,17 +3200,28 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         "player.close" => {
             let id = player_id(&params);
             let mut guard = app.players.lock().await;
-            if let Some(mut player) = guard.remove(&id) {
+            let removed = guard.remove(&id);
+            let bvid = removed.as_ref().map(|player| player.bvid()).unwrap_or_default();
+            if let Some(mut player) = removed {
                 player.close();
             }
             drop(guard);
+            app.hide_sidebar_for_unused_video(&bvid, None).await;
             app.emit("player.state", json!({ "id": id, "open": false }));
             Ok(json!(null))
         }
         "player.closeAll" => {
-            let mut guard = app.players.lock().await;
-            for (_, mut player) in guard.drain() {
+            let drained: Vec<Player> = {
+                let mut guard = app.players.lock().await;
+                guard.drain().map(|(_, player)| player).collect()
+            };
+            let mut bvids: Vec<String> = Vec::new();
+            for mut player in drained {
+                bvids.push(player.bvid());
                 player.close();
+            }
+            for bvid in bvids {
+                app.hide_sidebar_for_unused_video(&bvid, None).await;
             }
             Ok(json!(null))
         }
@@ -3348,6 +3422,16 @@ async fn replace_player(app: &Arc<App>, params: Value) -> Rpc<Value> {
         let Some(player) = guard.get(&id) else {
             return Err("播放器窗口未创建".to_string());
         };
+        let previous_bvid = player.bvid();
+        drop(guard);
+        app.hide_sidebar_for_unused_video(&previous_bvid, Some(&id))
+            .await;
+    }
+    {
+        let guard = app.players.lock().await;
+        let Some(player) = guard.get(&id) else {
+            return Err("播放器窗口未创建".to_string());
+        };
         player.replace_source(config);
     }
     Ok(app.player_snapshot(&id).await)
@@ -3359,8 +3443,24 @@ async fn open_player(app: &Arc<App>, params: Value) -> Rpc<Value> {
         let mut guard = app.players.lock().await;
         // Closed native windows only flip `closed`; drop them before the
         // ceiling check so reopening keeps working after three closes.
-        guard.retain(|_, player| player.is_open());
-        if !guard.contains_key(&id) && guard.len() >= 3 {
+        let stale: Vec<String> = guard
+            .iter()
+            .filter(|(_, player)| !player.is_open())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut stale_bvids: Vec<String> = Vec::new();
+        for stale_id in stale {
+            if let Some(mut player) = guard.remove(&stale_id) {
+                stale_bvids.push(player.bvid());
+                player.close();
+            }
+        }
+        let full = !guard.contains_key(&id) && guard.len() >= 3;
+        drop(guard);
+        for bvid in stale_bvids {
+            app.hide_sidebar_for_unused_video(&bvid, None).await;
+        }
+        if full {
             return Err("最多同时打开 3 个播放器窗口".to_string());
         }
     }
@@ -3398,15 +3498,20 @@ async fn open_player(app: &Arc<App>, params: Value) -> Rpc<Value> {
     if (default_speed - 1.0).abs() > 0.001 {
         player.set_speed(default_speed.clamp(0.5, 2.0));
     }
+    player.set_engine_player_id(&id);
     let duration = player.duration_ms();
     let title = text(&params, "title");
-    {
+    let previous_bvid = {
         let mut guard = app.players.lock().await;
-        if let Some(mut previous) = guard.remove(&id) {
+        let previous = guard.remove(&id);
+        let bvid = previous.as_ref().map(|player| player.bvid()).unwrap_or_default();
+        if let Some(mut previous) = previous {
             previous.close();
         }
         guard.insert(id.clone(), player);
-    }
+        bvid
+    };
+    app.hide_sidebar_for_unused_video(&previous_bvid, None).await;
     app.emit(
         "player.opened",
         json!({ "id": id, "duration": duration, "title": title }),
