@@ -9,10 +9,10 @@
   --text: #202126;
   --text-dim: #6f6c66;
   --text-faint: #a29d94;
-  --accent: #2f5bea;
+  --accent: #fb7299;
   --accent-ink: #ffffff;
-  --accent-soft: #e8ecff;
-  --accent-line: rgba(47, 91, 234, 0.28);
+  --accent-soft: #ffecf1;
+  --accent-line: rgba(251, 114, 153, 0.28);
   --coral: #ff6b5e;
   --bg: #f3efe7;
   --bg-deep: #eae4d9;
@@ -51,7 +51,7 @@
   --font-ui: 'Alibaba PuHuiTi 3.0', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
   --wallpaper:
     radial-gradient(1100px 760px at 6% -12%, rgba(255, 196, 150, 0.30), transparent 62%),
-    radial-gradient(980px 700px at 104% 4%, rgba(149, 177, 255, 0.24), transparent 62%),
+    radial-gradient(980px 700px at 104% 4%, rgba(251, 114, 153, 0.20), transparent 62%),
     radial-gradient(760px 560px at 64% 108%, rgba(178, 228, 206, 0.20), transparent 64%);
   color-scheme: light;
 }
@@ -60,10 +60,10 @@
   --text: #f1eee6;
   --text-dim: #b3afa6;
   --text-faint: #7d7971;
-  --accent: #8aa7ff;
-  --accent-ink: #0b1020;
-  --accent-soft: #1d2742;
-  --accent-line: rgba(138, 167, 255, 0.32);
+  --accent: #fb7299;
+  --accent-ink: #ffffff;
+  --accent-soft: #3a2029;
+  --accent-line: rgba(251, 114, 153, 0.32);
   --coral: #ff8578;
   --bg: #0f1013;
   --bg-deep: #0a0b0d;
@@ -94,7 +94,7 @@
   --shadow-lg: 0 40px 100px -28px rgba(0, 0, 0, 0.82);
   --wallpaper:
     radial-gradient(1100px 760px at 6% -12%, rgba(88, 54, 42, 0.30), transparent 62%),
-    radial-gradient(980px 700px at 104% 4%, rgba(34, 46, 84, 0.34), transparent 62%),
+    radial-gradient(980px 700px at 104% 4%, rgba(84, 34, 52, 0.40), transparent 62%),
     radial-gradient(760px 560px at 64% 108%, rgba(28, 60, 52, 0.22), transparent 64%);
   color-scheme: dark;
 }
@@ -187,7 +187,7 @@ em { font-style: normal; }
   padding: 18px 16px 16px;
   background:
     radial-gradient(360px 260px at 16% -4%, rgba(255, 107, 94, 0.10), transparent 68%),
-    radial-gradient(420px 300px at 110% 108%, rgba(94, 128, 255, 0.07), transparent 70%),
+    radial-gradient(420px 300px at 110% 108%, rgba(251, 114, 153, 0.07), transparent 70%),
     linear-gradient(180deg, #191a20 0%, #121317 54%, #0d0e12 100%);
   color: var(--rail-ink);
   border-right: 1px solid rgba(255, 255, 255, 0.06);
@@ -5404,7 +5404,7 @@ html, body, #root {
     from 210deg,
     var(--coral),
     #ffd7a8 30%,
-    #a9beff 60%,
+    #ffb3c7 60%,
     var(--accent) 82%,
     var(--coral)
   );

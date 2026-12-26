@@ -31,8 +31,9 @@
   --text: #202126;
   --text-dim: #6f6c66;
   --text-faint: #a29d94;
-  --accent: #2f5bea;
-  --accent-soft: #e8ecff;
+  --accent-ink: #ffffff;
+  --accent: #fb7299;
+  --accent-soft: #ffecf1;
   --bg: #f3efe7;
   --card: rgba(255, 252, 246, 0.86);
   --card-solid: #fffcf6;
@@ -46,7 +47,7 @@
   --font-ui: 'Alibaba PuHuiTi 3.0', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
   --wallpaper:
     radial-gradient(1100px 760px at 6% -12%, rgba(255, 196, 150, 0.30), transparent 62%),
-    radial-gradient(980px 700px at 104% 4%, rgba(149, 177, 255, 0.24), transparent 62%),
+    radial-gradient(980px 700px at 104% 4%, rgba(251, 114, 153, 0.20), transparent 62%),
     radial-gradient(760px 560px at 64% 108%, rgba(178, 228, 206, 0.20), transparent 64%);
   color-scheme: light;
 }
@@ -55,8 +56,9 @@
   --text: #f1eee6;
   --text-dim: #b3afa6;
   --text-faint: #7d7971;
-  --accent: #8aa7ff;
-  --accent-soft: #1d2742;
+  --accent-ink: #ffffff;
+  --accent: #fb7299;
+  --accent-soft: #3a2029;
   --bg: #0f1013;
   --card: rgba(24, 25, 30, 0.88);
   --card-solid: #18191e;
@@ -68,7 +70,7 @@
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.24), 0 12px 34px -20px rgba(0, 0, 0, 0.7);
   --wallpaper:
     radial-gradient(1100px 760px at 6% -12%, rgba(88, 54, 42, 0.30), transparent 62%),
-    radial-gradient(980px 700px at 104% 4%, rgba(34, 46, 84, 0.34), transparent 62%),
+    radial-gradient(980px 700px at 104% 4%, rgba(84, 34, 52, 0.40), transparent 62%),
     radial-gradient(760px 560px at 64% 108%, rgba(28, 60, 52, 0.22), transparent 64%);
   color-scheme: dark;
 }

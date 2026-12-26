@@ -14199,8 +14199,9 @@ fn sidebar_parse_clip_seed(
 }
 
 const SIDEBAR_MAX_OVERVIEW_BLOCKS: usize = 6;
-const SIDEBAR_AGENT_MAX_TURNS: usize = 10;
-const SIDEBAR_FOLLOWUP_MAX_TURNS: usize = 6;
+// AI 陪看 Agent Loop has no tool-call round cap: it runs until the model stops
+// calling tools / marks the round done, the generation is superseded, or a
+// model call fails.
 
 /// Which conversational round a sidebar Agent loop belongs to. All three
 /// stages share the same model/tool loop; only their start/stop rules and
@@ -19145,7 +19146,6 @@ impl FishEngine {
         step_prefix: &str,
         run_tag: &str,
         turn_offset: usize,
-        max_turns: usize,
         stage: SidebarStage,
         agent_state: &mut Option<AgentRunState>,
     ) -> (usize, bool, Vec<String>, String, bool) {
@@ -19158,7 +19158,7 @@ impl FishEngine {
         let mut last_content = String::new();
         let mut completion_corrected = false;
         let mut watch_clip_seen: Vec<(String, u64)> = Vec::new();
-        while turns < max_turns {
+        loop {
             if !self.sidebar_generation_current(bvid, generation) {
                 return (turns, mutated, turn_log, last_content, false);
             }
@@ -19788,7 +19788,6 @@ impl FishEngine {
                 "side-enrich",
                 &run_tag,
                 0,
-                SIDEBAR_AGENT_MAX_TURNS,
                 SidebarStage::Final,
                 &mut agent_state,
             )
@@ -19801,7 +19800,7 @@ impl FishEngine {
         let warning = if !mutated {
             Some("Agent Loop 没有完成任何修改，当前仍为快速初稿，结果不完整；请点「重新分析」重试。".to_string())
         } else if incomplete {
-            Some("Agent Loop 未正常完成（达到轮次上限或模型调用失败），结果可能不完整；请点「重新分析」重试。".to_string())
+            Some("Agent Loop 未正常完成（模型调用失败），结果可能不完整；请点「重新分析」重试。".to_string())
         } else if !remaining_issues.is_empty() {
             Some(format!(
                 "定稿尚未补齐{}，结果不完整；请点「重新分析」重试。",
@@ -19927,7 +19926,6 @@ impl FishEngine {
                         "side-follow",
                         &follow_tag,
                         0,
-                        SIDEBAR_FOLLOWUP_MAX_TURNS,
                         SidebarStage::Followup,
                         &mut agent_state,
                     )
@@ -19965,7 +19963,7 @@ impl FishEngine {
                     let _ = self.sidebar_set_agent_warning(
                         bvid,
                         generation,
-                        Some("对话补充未正常完成（达到轮次上限或模型调用失败），结果可能未完全更新。"),
+                        Some("对话补充未正常完成（模型调用失败），结果可能未完全更新。"),
                     );
                 } else if mutated {
                     let _ = self.sidebar_set_agent_warning(bvid, generation, None);
@@ -20940,7 +20938,6 @@ impl FishEngine {
                 "side-draft",
                 &draft_tag,
                 0,
-                SIDEBAR_AGENT_MAX_TURNS,
                 SidebarStage::Draft,
                 &mut agent_state,
             )
@@ -20958,7 +20955,7 @@ impl FishEngine {
             .unwrap_or(false);
         if !has_overview || !draft_mutated {
             let warning = if draft_incomplete {
-                "初稿生成未正常完成（模型调用失败或达到轮次上限），当前没有写入速览；请点「重新分析」重试。"
+                "初稿生成未正常完成（模型调用失败），当前没有写入速览；请点「重新分析」重试。"
             } else {
                 "初稿没有通过工具写入速览与分段，当前结果不完整；请点「重新分析」重试。"
             };
@@ -21055,7 +21052,6 @@ impl FishEngine {
                 "side-enrich",
                 &final_tag,
                 0,
-                SIDEBAR_AGENT_MAX_TURNS,
                 SidebarStage::Final,
                 &mut agent_state,
             )
@@ -21068,7 +21064,7 @@ impl FishEngine {
         let warning = if !mutated {
             Some("Agent Loop 没有完成任何修改，当前仍为快速初稿，结果不完整；请点「重新分析」重试。".to_string())
         } else if incomplete {
-            Some("Agent Loop 未正常完成（达到轮次上限或模型调用失败），结果可能不完整；请点「重新分析」重试。".to_string())
+            Some("Agent Loop 未正常完成（模型调用失败），结果可能不完整；请点「重新分析」重试。".to_string())
         } else if !remaining_issues.is_empty() {
             Some(format!(
                 "定稿尚未补齐{}，结果不完整；请点「重新分析」重试。",
@@ -28250,8 +28246,8 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_enrich_marks_warning_when_turns_exhausted() {
-        let reply = serde_json::json!({
+    fn sidebar_enrich_loop_has_no_tool_call_round_cap() {
+        let tool_reply = serde_json::json!({
             "choices": [{
                 "message": {
                     "role": "assistant",
@@ -28270,14 +28266,28 @@ mod tests {
             "usage": {"prompt_tokens": 50, "completion_tokens": 5}
         })
         .to_string();
-        let server = MockServer::start_n(&reply, SIDEBAR_AGENT_MAX_TURNS);
-        let path = temp_db("sidebar-turn-cap");
+        let done_reply = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "完成"
+                },
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 5}
+        })
+        .to_string();
+        // 12 tool rounds exceeds the old 10-round cap, then the model ends the loop.
+        let mut replies = vec![tool_reply; 12];
+        replies.push(done_reply);
+        let server = MockServer::start_seq(replies);
+        let path = temp_db("sidebar-no-turn-cap");
         let engine = FishEngine::open_at(&path).expect("open");
         engine.persist.store(false, Ordering::SeqCst);
-        let bvid = "BV1SidebarTurnCap";
+        let bvid = "BV1SidebarNoTurnCap";
         let opened = OpenedVideo {
             bvid: bvid.to_string(),
-            title: "轮次上限测试".to_string(),
+            title: "无轮次上限测试".to_string(),
             up_name: "测试UP".to_string(),
             duration_s: 120,
             tname: "知识".to_string(),
@@ -28294,7 +28304,17 @@ mod tests {
             "revision": 1,
             "phase": "draft",
             "overview": [{"id": "s1", "text": "旧摘要"}],
-            "clips": [{"id": "c0", "start_s": 0, "title": "旧段", "reason": "旧理由"}],
+            "clips": [{"id": "c0", "start_s": 0, "end_s": 120, "title": "整段", "reason": "整期内容"}],
+            "clips_mode": "chapters",
+            "insights": {
+                "label": "信息点",
+                "title": "",
+                "sections": [{
+                    "id": "sec1",
+                    "title": "要点",
+                    "items": [{"id": "item1", "title": "核心", "text": "已有内容"}]
+                }]
+            },
             "summary": "旧摘要",
             "highlights": [],
             "tags": [],
@@ -28320,12 +28340,20 @@ mod tests {
         ));
         let bundle = engine.sidebar_bundle_get(bvid).expect("bundle");
         assert_eq!(bundle["phase"], "ready");
-        assert!(bundle["agent_warning"]
-            .as_str()
-            .unwrap_or("")
-            .contains("未正常完成"));
-        let saved = read_sidebar_saved(&engine, "sidebar-BV1SidebarTurnCap").expect("saved chat");
-        assert!(saved.agent.steps.iter().any(|step| {
+        assert_eq!(bundle["overview"][0]["text"], "持续修改。");
+        assert!(
+            bundle.get("agent_warning").is_none(),
+            "no cap warning expected: {bundle}"
+        );
+        let saved = read_sidebar_saved(&engine, "sidebar-BV1SidebarNoTurnCap").expect("saved chat");
+        let think_rows = saved
+            .agent
+            .steps
+            .iter()
+            .filter(|step| step.kind == "thinking" && step.id.starts_with("side-enrich-") && step.state == "ok")
+            .count();
+        assert_eq!(think_rows, 13, "12 tool rounds + 1 completion round must all run");
+        assert!(!saved.agent.steps.iter().any(|step| {
             step.id.starts_with("side-enrich-warning-") && step.state == "failed"
         }));
         if !saved.work_dir.trim().is_empty() {

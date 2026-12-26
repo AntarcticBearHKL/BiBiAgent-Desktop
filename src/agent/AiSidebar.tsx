@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callRaw } from '../api';
 import { RichText } from '../components/RichText';
 
@@ -28,6 +28,7 @@ type AiClip = {
   end_s?: number;
   title?: string;
   reason?: string;
+  is_ad?: boolean;
 };
 
 type AiInsights = {
@@ -156,9 +157,9 @@ type NormalizedClip = {
   id: string;
   start_s: number;
   end_s: number;
-  continuesPrev: boolean;
   title: string;
   reason: string;
+  is_ad: boolean;
 };
 
 type NormalizedInsights = {
@@ -169,11 +170,6 @@ type NormalizedInsights = {
     title: string;
     items: { id: string; title: string; text: string }[];
   }[];
-};
-
-type TimelineGeometry = {
-  tops: number[];
-  height: number;
 };
 
 type SidebarTab = 'overview' | 'analysis' | 'timeline' | 'ask';
@@ -200,6 +196,12 @@ function clock(seconds: number): string {
     return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${minutes}:${String(secs).padStart(2, '0')}`;
+}
+
+/** Mobile timeline chapter range format: whole minutes plus seconds, rounded. */
+function timelineClock(seconds: number): string {
+  const total = Math.max(0, Math.round(Number.isFinite(seconds) ? seconds : 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
 function overviewOf(bundle: AiBundle | null): NormalizedBlock[] {
@@ -250,6 +252,21 @@ function insightsOf(bundle: AiBundle | null): NormalizedInsights | null {
   };
 }
 
+function clipIsAd(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const record = item as Record<string, unknown>;
+  for (const key of ['is_ad', 'ad', 'is_promo', 'promo', 'is_advert', 'advert']) {
+    if (!(key in record) || record[key] == null) continue;
+    const raw = record[key];
+    if (typeof raw === 'boolean') return raw;
+    if (typeof raw === 'number') return raw !== 0;
+    const value = String(raw).trim().toLowerCase();
+    if (['true', '1', 'yes', '是', '广告', '推广'].includes(value)) return true;
+    if (['false', '0', 'no', '否', '不是'].includes(value)) return false;
+  }
+  return false;
+}
+
 function clipsOf(bundle: AiBundle | null): NormalizedClip[] {
   if (!bundle) return [];
   const source = Array.isArray(bundle.clips)
@@ -269,6 +286,7 @@ function clipsOf(bundle: AiBundle | null): NormalizedClip[] {
         raw_end_s: Number.isFinite(end) ? end : Number.NaN,
         title: String(item.title || '重点片段'),
         reason: String(item.reason || ''),
+        is_ad: clipIsAd(item),
       };
     })
     .sort((a, b) => a.start_s - b.start_s);
@@ -296,21 +314,10 @@ function clipsOf(bundle: AiBundle | null): NormalizedClip[] {
       end_s: end,
       title: item.title,
       reason: item.reason,
+      is_ad: item.is_ad,
     };
   });
-  return withEnds.map((clip, index) => {
-    const prev = withEnds[index - 1];
-    const continuesPrev = Boolean(prev) && Math.round(prev.end_s) === Math.round(clip.start_s);
-    return { ...clip, continuesPrev };
-  });
-}
-
-function sameGeometry(a: TimelineGeometry, b: TimelineGeometry): boolean {
-  if (a.height !== b.height || a.tops.length !== b.tops.length) return false;
-  for (let i = 0; i < a.tops.length; i += 1) {
-    if (Math.abs(a.tops[i] - b.tops[i]) > 0.05) return false;
-  }
-  return true;
+  return withEnds;
 }
 
 function processTitle(item: QaProcessItem): string {
@@ -343,7 +350,6 @@ export default function AiSidebar() {
   const [rating, setRating] = useState<'like' | 'meh' | 'dislike' | ''>('');
   const [notice, setNotice] = useState('');
   const [previewFrames, setPreviewFrames] = useState<Record<string, FrameState>>({});
-  const [timeline, setTimeline] = useState<TimelineGeometry>({ tops: [], height: 0 });
   const [askText, setAskText] = useState('');
   const [askScope, setAskScope] = useState<'video' | 'clip'>('video');
   const [askPending, setAskPending] = useState(false);
@@ -358,7 +364,6 @@ export default function AiSidebar() {
   const frameEpochRef = useRef(0);
   const requestedFramesRef = useRef<Set<string>>(new Set());
   const frameVideoRef = useRef<string | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
   const askScrollRef = useRef<HTMLDivElement | null>(null);
   const captureSurfaceRef = useRef<HTMLDivElement | null>(null);
   const captureDragRef = useRef<{ x: number; y: number } | null>(null);
@@ -609,45 +614,6 @@ export default function AiSidebar() {
   const overviewBlocks = useMemo(() => overviewOf(bundle), [bundle]);
   const insights = useMemo(() => insightsOf(bundle), [bundle]);
   const clips = useMemo(() => clipsOf(bundle), [bundle]);
-  const clipsLayoutKey = clips
-    .map(
-      (clip) =>
-        `${clip.id}:${Math.round(clip.start_s * 1000)}:${Math.round(clip.end_s * 1000)}`,
-    )
-    .join('|');
-
-  useLayoutEffect(() => {
-    if (activeTab !== 'timeline') return;
-    const list = listRef.current;
-    if (!list) {
-      setTimeline((prev) => (prev.tops.length || prev.height ? { tops: [], height: 0 } : prev));
-      return;
-    }
-    const measure = () => {
-      const thumbs = [...list.querySelectorAll<HTMLElement>('.ai-hl-thumb')];
-      const tops = thumbs.map((thumb) => {
-        const row = thumb.closest<HTMLElement>('.ai-hl-row');
-        if (!row) return 0;
-        return row.offsetTop + thumb.offsetTop + thumb.offsetHeight / 2;
-      });
-      const height = tops.length ? tops[tops.length - 1] : 0;
-      setTimeline((prev) => {
-        const next = { tops, height };
-        return sameGeometry(prev, next) ? prev : next;
-      });
-    };
-    measure();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-    observer?.observe(list);
-    window.addEventListener('resize', measure);
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(measure).catch(() => {});
-    }
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', measure);
-    };
-  }, [activeTab, clipsLayoutKey, ctx?.bvid, ctx?.cid, !!bundle]);
 
   const highlightsKey = useMemo(
     () =>
@@ -743,31 +709,21 @@ export default function AiSidebar() {
   const positionS = Math.max(0, position / 1000);
   const ended =
     !!status?.ended || (duration > 0 && position >= Math.max(0, duration - 2500));
-  const times = clips.map((clip) => clip.start_s);
-  const timelineY = (() => {
-    if (!timeline.tops.length || !times.length) return 0;
-    if (positionS <= 0) return 0;
-    if (positionS <= times[0]) {
-      return timeline.tops[0] * (positionS / Math.max(times[0], 0.001));
-    }
-    for (let i = 0; i < times.length - 1; i += 1) {
-      if (positionS <= times[i + 1]) {
-        const span = times[i + 1] - times[i];
-        const ratio = span > 0 ? (positionS - times[i]) / span : 1;
-        return timeline.tops[i] + (timeline.tops[i + 1] - timeline.tops[i]) * ratio;
-      }
-    }
-    return timeline.tops[timeline.tops.length - 1];
-  })();
-  const pastLast = times.length > 0 && positionS >= times[times.length - 1];
-  const headVisible = timeline.tops.length > 0 && !pastLast && positionS > 0.05;
   const showRating = ended || rating !== '';
   const bundleInProgress = bundle?.phase === 'draft' || bundle?.phase === 'enriching';
-  const activeClipIndex = clips.findIndex((clip, index) => {
-    if (positionS < clip.start_s) return false;
-    if (positionS < clip.end_s) return true;
-    return index === clips.length - 1 || ended;
-  });
+  let activeClipIndex = clips.findIndex(
+    (clip) =>
+      clip.end_s > clip.start_s &&
+      positionS >= 0 &&
+      positionS >= clip.start_s - 0.02 &&
+      positionS < clip.end_s - 0.001,
+  );
+  if (activeClipIndex < 0 && clips.length) {
+    const last = clips[clips.length - 1];
+    if (positionS >= 0 && positionS >= last.start_s - 0.02 && positionS <= last.end_s + 0.5) {
+      activeClipIndex = clips.length - 1;
+    }
+  }
 
   const seekTo = async (startSeconds: number) => {
     if (!ctx?.playerId) return;
@@ -961,7 +917,7 @@ export default function AiSidebar() {
       g.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       if (sel) {
         const line = Math.max(2, Math.round(Math.min(canvas.width, canvas.height) / 120));
-        g.strokeStyle = 'rgba(47, 91, 234, 0.92)';
+        g.strokeStyle = 'rgba(251, 114, 153, 0.92)';
         g.lineWidth = line;
         g.strokeRect(line / 2, line / 2, canvas.width - line, canvas.height - line);
       }
@@ -1241,16 +1197,9 @@ export default function AiSidebar() {
               ) : null}
 
               {activeTab === 'timeline' ? (
-                <div className="ai-feed">
+                <div className={`ai-feed${clips.length ? ' ai-timeline-feed' : ''}`}>
                   {clips.length ? (
-                    <section className="ai-section ai-clips">
-                      <div className="ai-sec-title">
-                        <span className="ai-sec-name">时间轴</span>
-                        <span className="ai-sec-meta">
-                          <span className="ai-sec-count">{clips.length} 段</span>
-                          <span className="ai-sec-now">{clock(positionS)}</span>
-                        </span>
-                      </div>
+                    <>
                       {bundle?.clips_mode !== 'chapters' ? (
                         <div className="ai-clips-legacy">
                           <span>旧版片段只标了精彩点，还没覆盖整期。</span>
@@ -1264,81 +1213,49 @@ export default function AiSidebar() {
                           </button>
                         </div>
                       ) : null}
-                      <div className="ai-highlights" ref={listRef}>
-                        <div className="ai-tl" aria-hidden="true">
-                          <span className="ai-tl-track" style={{ height: timeline.height }} />
-                          <span className="ai-tl-fill" style={{ height: timelineY }} />
-                          {clips.map((clip, index) => (
+                      {clips.map((clip, index) => {
+                        const start = clip.start_s;
+                        const ms = Math.round(start * 1000);
+                        const frame = previewFrames[String(ms)];
+                        const current = index === activeClipIndex;
+                        const range = `${timelineClock(clip.start_s)} – ${timelineClock(clip.end_s)}`;
+                        return (
+                          <button
+                            type="button"
+                            className={`ai-tl-card${current ? ' is-current' : ''}`}
+                            key={clip.id}
+                            data-id={clip.id}
+                            data-start={clip.start_s}
+                            data-end={clip.end_s}
+                            data-current={current ? 'true' : undefined}
+                            aria-current={current ? 'true' : undefined}
+                            onClick={() => void seekTo(start)}
+                            title={clip.reason || clip.title || '跳转到这个时间点'}
+                          >
                             <span
-                              key={`tick-${clip.id}`}
-                              className={`ai-tl-tick${positionS >= clip.start_s ? ' is-passed' : ''}`}
-                              style={{ top: timeline.tops[index] ?? 0 }}
-                            />
-                          ))}
-                          <span
-                            className={`ai-tl-head${headVisible ? '' : ' is-hidden'}`}
-                            style={{ top: timelineY }}
-                          />
-                        </div>
-                        {clips.map((clip, index) => {
-                          const start = clip.start_s;
-                          const ms = Math.round(start * 1000);
-                          const frame = previewFrames[String(ms)];
-                          const current = index === activeClipIndex;
-                          return (
-                            <button
-                              type="button"
-                              className={`ai-hl-row${positionS >= start ? ' is-passed' : ''}${clip.continuesPrev ? ' is-continued' : ''}${current ? ' is-current' : ''}`}
-                              key={clip.id}
-                              data-id={clip.id}
-                              data-start={clip.start_s}
-                              data-end={clip.end_s}
-                              data-current={current ? 'true' : undefined}
-                              aria-current={current ? 'true' : undefined}
-                              onClick={() => void seekTo(start)}
-                              title={clip.reason || clip.title || '跳转到这个时间点'}
+                              className={`ai-tl-thumb${frame?.loading ? ' loading' : ''}${frame?.error ? ' error' : ''}`}
+                              aria-hidden="true"
                             >
-                              <span
-                                className={`ai-hl-time${clip.continuesPrev ? ' is-continued' : ''}`}
-                                title={`${clock(clip.start_s)}–${clock(clip.end_s)}`}
-                              >
-                                {clip.continuesPrev ? (
-                                  <>
-                                    <span className="ai-hl-time-arrow" aria-hidden="true">→</span>
-                                    {clock(clip.end_s)}
-                                  </>
-                                ) : (
-                                  <>
-                                    {clock(clip.start_s)}
-                                    <span className="ai-hl-time-sep" aria-hidden="true">–</span>
-                                    {clock(clip.end_s)}
-                                  </>
-                                )}
+                              {frame?.dataUrl ? (
+                                <img src={frame.dataUrl} alt="" draggable={false} />
+                              ) : (
+                                <span className="ai-tl-thumb-fallback" />
+                              )}
+                            </span>
+                            <span className="ai-tl-body">
+                              <span className="ai-tl-range">{range}</span>
+                              <span className="ai-tl-title-row">
+                                <span className="ai-tl-title">{clip.title || '重点片段'}</span>
+                                {clip.is_ad ? <span className="ai-tl-ad">广告</span> : null}
                               </span>
-                              <span className="ai-hl-axis" aria-hidden="true" />
-                              <span
-                                className={`ai-hl-thumb${frame?.loading ? ' loading' : ''}${frame?.error ? ' error' : ''}`}
-                                aria-hidden="true"
-                              >
-                                {frame?.dataUrl ? (
-                                  <img src={frame.dataUrl} alt="" draggable={false} />
-                                ) : (
-                                  <span className="ai-hl-thumb-fallback" />
-                                )}
-                              </span>
-                              <span
-                                className="ai-hl-body"
-                                key={`${clip.title}\u0000${clip.reason}`}
-                              >
-                                <span className="ai-hl-text">{clip.title || '重点片段'}</span>
-                              </span>
-                              <span className="ai-hl-arrow">›</span>
-                              {clip.reason ? <span className="ai-hl-reason">{clip.reason}</span> : null}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
+                              {clip.reason ? (
+                                <span className="ai-tl-reason">{clip.reason}</span>
+                              ) : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </>
                   ) : null}
 
                   {bundleLoaded && !clips.length && (bundleInProgress || analyzing || !bundle) ? (
