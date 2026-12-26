@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>模型接入 · 设置</title>
+<title>Provider</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M9 21V11h5.2a3.4 3.4 0 0 1 0 6.8H12V21z' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
 /* ==========================================================================
@@ -126,40 +126,20 @@ svg { flex-shrink: 0; }
 .preview-theme:hover { background: var(--surface-3); color: var(--text); }
 
 /* ==========================================================================
-   Canvas and settings shell
+   Flat page (no card / background box)
    ========================================================================== */
-.canvas {
-  display: flex; justify-content: center; align-items: flex-start;
-  min-height: calc(100vh - 40px);
-  padding: 24px 16px 48px;
-  background: var(--bg-canvas);
-}
-.settings-shell {
-  width: 100%; max-width: 760px;
-  background: var(--surface);
-  border: 1px solid var(--border); border-radius: 12px;
-  transition: max-width .2s ease;
-}
-body[data-device="mobile"] .settings-shell { max-width: 390px; }
-.settings-page { padding: 24px 28px 20px; }
-body[data-device="mobile"] .settings-page { padding: 18px 16px 16px; }
-
-@media (max-width: 640px) {
-  /* Leave room in the plain background above the white settings card for the out-of-page Debug button. */
-  .canvas { padding: 56px 12px 36px; }
-  .settings-shell { border-radius: 10px; }
-  .settings-page { padding: 18px 14px 16px; }
-}
+.canvas { display: block; min-height: 100vh; padding: 0; background: transparent; }
+.settings-shell { width: 100%; max-width: none; background: transparent; border: 0; border-radius: 0; }
+.settings-page { padding: 12px 8px calc(20px + env(safe-area-inset-bottom)); }
 
 /* ==========================================================================
    Page header
    ========================================================================== */
-.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-.page-title { display: flex; align-items: baseline; gap: 2px; min-width: 0; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
 .page-head h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.015em; line-height: 1.25; }
-.page-title-cn { font-size: 12px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
-.page-head p { margin: 4px 0 0; font-size: 12.2px; color: var(--text-2); line-height: 1.5; }
-.page-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.add-link { display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 2px; font-size: 12px; font-weight: 600; color: var(--accent); white-space: nowrap; flex-shrink: 0; }
+.add-link:hover { color: var(--accent-hover); }
+.empty-providers { padding: 20px 0 6px; text-align: center; }
 
 /* ==========================================================================
    Buttons, tags, switch
@@ -184,8 +164,7 @@ body[data-device="mobile"] .settings-page { padding: 18px 16px 16px; }
 .btn.danger-solid { background: var(--danger); border-color: var(--danger); color: #ffffff; }
 .btn.danger-solid:hover { background: var(--danger); border-color: var(--danger); filter: brightness(1.06); }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
-.debug-fab { position: fixed; top: 56px; right: 24px; z-index: 70; box-shadow: 0 1px 3px rgba(0, 0, 0, .06); }
-@media (max-width: 640px) { .debug-fab { top: 48px; right: 12px; } }
+
 .link-btn { font-size: 11.8px; font-weight: 550; color: var(--accent); padding: 2px 3px; border-radius: 4px; white-space: nowrap; }
 .link-btn:hover { background: var(--accent-soft); }
 
@@ -218,18 +197,20 @@ body[data-device="mobile"] .settings-page { padding: 18px 16px 16px; }
    ========================================================================== */
 .card { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
 
-/* Provider list */
-.provider-list { display: flex; flex-direction: column; gap: 8px; }
-.provider-item { overflow: hidden; }
-.provider-row { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 10px 14px; cursor: pointer; }
-.provider-row:hover { background: var(--surface-2); }
+/* Provider list: flat rows with thin dividers, flush with the page padding. */
+.provider-list { display: flex; flex-direction: column; gap: 0; }
+.provider-item { background: transparent; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; overflow: visible; }
+.provider-item:last-child { border-bottom: 0; }
+.provider-row { display: flex; align-items: center; gap: 9px; min-height: 48px; padding: 10px 0; cursor: pointer; }
+.provider-row:hover { background: transparent; }
+.provider-row:active { opacity: .72; }
 .provider-row .btn { cursor: pointer; }
 .provider-row > .switch { margin-left: auto; }
-.provider-logo { width: 28px; height: 28px; border-radius: 7px; background: var(--surface-3); color: var(--text-2); display: grid; place-items: center; font-size: 10px; font-weight: 700; letter-spacing: -.01em; flex-shrink: 0; }
+.provider-logo { width: 26px; height: 26px; border-radius: 7px; background: var(--surface-3); color: var(--text-2); display: grid; place-items: center; font-size: 10px; font-weight: 700; letter-spacing: -.01em; flex-shrink: 0; }
 .provider-main { flex: 1; min-width: 0; }
 .provider-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-.provider-name { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.35; }
-.provider-detail { border-top: 1px solid var(--border); padding: 0 12px 12px; }
+.provider-name { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
+.provider-detail { border-top: 0; padding: 0 0 12px; }
 
 /* Detail sub tabs */
 .provider-tabs { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
@@ -331,7 +312,6 @@ body[data-device="mobile"] .settings-page { padding: 18px 16px 16px; }
 .icon-close { width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--text-3); flex-shrink: 0; }
 .icon-close:hover { background: var(--surface-3); color: var(--text); }
 .add-modal { max-width: 560px; }
-.debug-modal { max-width: 720px; }
 
 body[data-device="mobile"] .layer { padding: 16px; }
 body[data-device="mobile"] .modal { max-width: 366px; max-height: calc(100vh - 32px); }
@@ -398,15 +378,10 @@ body[data-device="mobile"] .preset-grid { grid-template-columns: 1fr; }
 .step-ico.running { border-color: var(--border); border-top-color: var(--accent); animation: spin .7s linear infinite; }
 
 /* ==========================================================================
-   Debug modal
+   Test tab (connection test)
    ========================================================================== */
-.debug-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-bottom: 12px; }
-.debug-grid .wide { grid-column: 1 / -1; }
-.dbg-label { display: block; margin-bottom: 4px; font-size: 11.3px; font-weight: 550; color: var(--text-2); }
-.dbg-options { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
-.dbg-options .check-line { font-size: 11.8px; }
-.dbg-options .real-check { margin-left: auto; }
-.dbg-note { margin: -2px 0 12px; font-size: 11.2px; color: var(--text-3); line-height: 1.5; }
+.dbg-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.test-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 2px 0 10px; }
 .debug-result { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
 .debug-result.success { border-color: var(--success-border); background: var(--success-soft); }
 .debug-result.error { border-color: var(--danger-border); background: var(--danger-soft); }
@@ -440,39 +415,7 @@ body[data-device="mobile"] .preset-grid { grid-template-columns: 1fr; }
 .log-line.ok .log-text { color: var(--success); }
 .log-line.info .log-text { color: var(--text-3); }
 .log-empty { color: var(--text-3); }
-/* Debug chat tab */
-.debug-tabs { margin: 0 0 11px; }
-.debug-tabs .subtab { height: 32px; }
-.chat-box { height: 300px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); padding: 10px; display: flex; flex-direction: column; gap: 9px; margin-bottom: 8px; }
-.chat-empty { margin: auto; max-width: 410px; text-align: center; color: var(--text-3); font-size: 12px; line-height: 1.65; }
-.chat-msg { display: flex; flex-direction: column; gap: 3px; max-width: 92%; }
-.chat-msg.user { align-self: flex-end; align-items: flex-end; }
-.chat-msg.assistant { align-self: flex-start; align-items: flex-start; }
-.chat-bubble { padding: 8px 10px; border-radius: 9px; font-size: 12.6px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-msg.user .chat-bubble { background: var(--accent); color: var(--accent-contrast); border-bottom-right-radius: 3px; }
-.chat-msg.assistant .chat-bubble { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-bottom-left-radius: 3px; }
-.chat-msg.assistant.error .chat-bubble { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger); }
-.chat-msg-meta { padding: 0 2px; font-family: var(--mono); font-size: 10.5px; color: var(--text-3); line-height: 1.45; overflow-wrap: anywhere; }
-.chat-reasoning { max-width: 100%; margin-bottom: 2px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text-2); font-size: 11.5px; line-height: 1.55; }
-.chat-reasoning summary { cursor: pointer; color: var(--text-3); font-size: 11px; user-select: none; }
-.chat-reasoning-body { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.chat-pending { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12px; }
-.chat-compose { display: flex; align-items: flex-end; gap: 8px; }
-.chat-input { flex: 1; min-height: 54px; max-height: 140px; resize: vertical; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; line-height: 1.5; outline: none; }
-.chat-input:hover { border-color: var(--border-strong); }
-.chat-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.chat-input:disabled { background: var(--surface-2); color: var(--text-3); }
-.chat-compose-actions { display: flex; flex-direction: column; gap: 5px; flex-shrink: 0; }
-.chat-hint { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; font-size: 11px; color: var(--text-3); line-height: 1.5; }
-body[data-device="mobile"] .chat-box { height: 240px; }
-@media (max-width: 600px) {
-  .chat-box { height: 240px; }
-  .chat-compose { flex-direction: column; align-items: stretch; }
-  .chat-compose-actions { flex-direction: row; justify-content: flex-end; }
-}
 .spinner { display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--border-strong); border-top-color: var(--accent); animation: spin .7s linear infinite; }
-body[data-device="mobile"] .debug-grid,
-body[data-device="mobile"] .status-block { gap: 8px; }
 
 /* ==========================================================================
    Toast
@@ -481,29 +424,18 @@ body[data-device="mobile"] .status-block { gap: 8px; }
 .toast { padding: 7px 12px; border-radius: 7px; background: var(--toast-bg); color: var(--toast-text); font-size: 12px; font-weight: 500; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); animation: toastIn .18s ease; white-space: nowrap; max-width: 90vw; overflow: hidden; text-overflow: ellipsis; }
 .toast.out { opacity: 0; transition: opacity .18s ease; }
 
-/* Mobile preview adjustments */
-body[data-device="mobile"] .dbg-options .real-check { margin-left: 0; }
-body[data-device="mobile"] .provider-row { padding: 10px 10px; gap: 8px; }
-body[data-device="mobile"] .provider-detail { padding: 0 10px 11px; }
-body[data-device="mobile"] .page-head h1 { font-size: 19px; }
+/* Mobile adjustments (add-provider modal only; page rows stay flush). */
+body[data-device="mobile"] .page-head h1 { font-size: 20px; }
 body[data-device="mobile"] .modal-head { padding: 14px 14px 10px; }
 body[data-device="mobile"] .modal-body { padding: 4px 14px 14px; }
 body[data-device="mobile"] .modal-foot { padding: 9px 14px; }
 body[data-device="mobile"] .foot-note { display: none; }
 
-@media (max-width: 640px) {
-  .dbg-options .real-check { margin-left: 0; }
-}
-
-/* App (Android WebView) adapter: preview controls are not part of the product UI. */
+/* App (Android WebView) adapter: page sits directly on the window background. */
 .preview-bar { display: none !important; }
-html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
-.canvas { min-height: 100vh; padding-top: 60px; }
-.debug-fab { top: 18px; right: 24px; }
-@media (max-width: 640px) {
-  .canvas { padding: 58px 12px calc(36px + env(safe-area-inset-bottom)); }
-  .debug-fab { top: 16px; right: 12px; }
-}
+html, body { background: transparent; -webkit-text-size-adjust: 100%; }
+.canvas { min-height: 100vh; padding: 0; }
+.settings-page { padding: 12px 8px calc(20px + env(safe-area-inset-bottom)); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
@@ -522,19 +454,15 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     <button type="button" class="preview-theme" id="themeBtn" data-action="toggle-theme">深色模式</button>
   </header>
 
-  <button type="button" class="btn sm debug-fab" id="debugBtn" data-action="toggle-debug" aria-label="打开 Debug 连接测试">
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 6.5 7 3.5M15.5 6.5 17 3.5M8 8.5h8a4 4 0 0 1 4 4v2.5a8 8 0 0 1-16 0v-2.5a4 4 0 0 1 4-4Z"/><path d="M3 13h5M16 13h5M4.5 19.5 8 17M19.5 19.5 16 17M12 8.5V17"/></svg>
-    Debug
-  </button>
 
   <main class="canvas">
-    <section class="settings-shell" aria-label="模型接入设置">
+    <section class="settings-shell" aria-label="Provider">
       <div class="settings-page" id="page"></div>
     </section>
   </main>
 
   <div class="layer" id="addLayer" aria-hidden="true"></div>
-  <div class="layer" id="debugLayer" aria-hidden="true"></div>
+
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
 <script src="catalog-data.js"></script>
@@ -1732,9 +1660,9 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
       detail: null, detailLoading: false, blockedEntry: null, discoveredModels: [], discoverStatus: '',
       formDraft: null, allowSkip: false, testError: '',
     },
-    debugOpen: false,
-    debugProviderId: 'hkl',
-    debugModelId: 'deepseek-v4.1-flash',
+testContextKey: null,
+    debugProviderId: '',
+    debugModelId: '',
     debugBase: '',
     debugKey: '',
     debugOpts: { stream: true, tools: true, vision: false },
@@ -1750,10 +1678,6 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     debugStreamTokens: 0,
     debugStreamChars: 0,
     debugRemote: null,
-    debugTab: 'chat',
-    debugChatKey: '',
-    debugChatMessages: [],
-    debugChatStreaming: false,
   };
 
   // Built-in HKL trial defaults (used when no provider.json/legacy state is
@@ -1792,7 +1716,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     if (__appSavedState.expandedProviderId && state.providers.some((p) => p.id === __appSavedState.expandedProviderId)) {
       state.expandedProviderId = __appSavedState.expandedProviderId;
     }
-    state.selectedTab = __appSavedState.selectedTab === 'connection' ? 'connection' : 'models';
+    state.selectedTab = __appSavedState.selectedTab === 'connection' ? 'connection' : (__appSavedState.selectedTab === 'test' ? 'test' : 'models');
   } else if (__appLegacyAi) {
     try { __appImportLegacyAi(__appLegacyAi); } catch (e) { /* ignore malformed legacy config */ }
   }
@@ -1886,7 +1810,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
       v: 1,
       theme: state.theme,
       expandedProviderId: state.expandedProviderId || null,
-      selectedTab: state.selectedTab === 'connection' ? 'connection' : 'models',
+      selectedTab: state.selectedTab === 'connection' ? 'connection' : (state.selectedTab === 'test' ? 'test' : 'models'),
       providers,
     };
   }
@@ -1923,8 +1847,6 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
 
   let debugRunId = 0;
   let realAbort = null;
-  let chatAbort = null;
-  let debugChatRunId = 0;
   let addRunToken = 0;
   let serverProbePromise = null;
 
@@ -2018,7 +1940,6 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   function syncChrome() {
     $$('[data-action="set-device"]').forEach((b) => b.classList.toggle('active', b.dataset.device === state.device));
     const themeBtn = $('#themeBtn'); if (themeBtn) themeBtn.textContent = state.theme === 'light' ? '深色模式' : '浅色模式';
-    const dbg = $('#debugBtn'); if (dbg) dbg.classList.toggle('active', state.debugOpen);
   }
 
   function render() {
@@ -2035,12 +1956,12 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     if (state.providers.length) {
       listHtml = state.providers.map(providerItemHtml).join('');
     } else {
-      listHtml = '<div class="card" style="padding:20px;text-align:center"><div class="help" style="margin:0 0 10px">暂无提供商</div><button type="button" class="btn sm" data-action="open-add">' + icon('plus', 13) + ' 添加提供商</button></div>';
+      listHtml = '<div class="empty-providers"><div class="help" style="margin:0 0 10px">暂无提供商</div><button type="button" class="btn sm" data-action="open-add">' + icon('plus', 13) + ' 添加提供商</button></div>';
     }
     page.innerHTML =
       '<header class="page-head">' +
-        '<div class="page-title"><h1>Provider</h1><span class="page-title-cn">（模型提供商）</span></div>' +
-        '<div class="page-head-actions"><button type="button" class="btn sm" data-action="open-add">' + icon('plus', 13) + ' 添加提供商</button></div>' +
+        '<h1>Provider</h1>' +
+        '<button type="button" class="add-link" data-action="open-add" aria-label="添加提供商">' + icon('plus', 12) + ' 添加提供商</button>' +
       '</header>' +
       '<div class="provider-list">' + listHtml + '</div>';
     syncChrome();
@@ -2050,7 +1971,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   function providerItemHtml(p) {
     const sm = statusMeta(effectiveStatus(p));
     const expanded = state.expandedProviderId === p.id;
-    return '<div class="card provider-item" data-id="' + esc(p.id) + '">' +
+    return '<div class="provider-item" data-id="' + esc(p.id) + '">' +
       '<div class="provider-row">' +
         '<span class="provider-logo">' + esc(p.initials) + '</span>' +
         '<div class="provider-main">' +
@@ -2067,12 +1988,13 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   }
 
   function renderProviderDetail(p) {
-    const tab = state.selectedTab === 'connection' ? 'connection' : 'models';
-    const body = tab === 'connection' ? renderConnectionTab(p) : renderModelsTab(p);
+    const tab = state.selectedTab === 'connection' ? 'connection' : (state.selectedTab === 'test' ? 'test' : 'models');
+    const body = tab === 'connection' ? renderConnectionTab(p) : (tab === 'test' ? renderTestTab(p) : renderModelsTab(p));
     return '<div class="provider-tabs">' +
       '<div class="subtabs" role="tablist">' +
         '<button type="button" class="subtab' + (tab === 'models' ? ' active' : '') + '" role="tab" aria-selected="' + (tab === 'models') + '" data-action="set-tab" data-tab="models">模型</button>' +
         '<button type="button" class="subtab' + (tab === 'connection' ? ' active' : '') + '" role="tab" aria-selected="' + (tab === 'connection') + '" data-action="set-tab" data-tab="connection">连接</button>' +
+        '<button type="button" class="subtab' + (tab === 'test' ? ' active' : '') + '" role="tab" aria-selected="' + (tab === 'test') + '" data-action="set-tab" data-tab="test">测试</button>' +
       '</div>' +
       '<div class="tabs-extra">' + (tab === 'models' ? refreshModelsLinkHtml(p) : '') + '</div>' +
     '</div><div class="subtab-body">' + body + '</div>';
@@ -2207,6 +2129,59 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   }
 
   /* ========================================================================
+     Test tab (connection test, merged from the old Debug layer)
+     ======================================================================== */
+  function resetTestContext() {
+    debugRunId++;
+    if (realAbort) { try { realAbort.abort(); } catch (e) { /* aborted */ } realAbort = null; }
+    state.debugRunning = false;
+    state.testContextKey = null;
+  }
+
+  function ensureTestContext(p) {
+    if (!p) return;
+    if (state.testContextKey === p.id && getModel(p.id, state.debugModelId)) return;
+    resetTestContext();
+    state.testContextKey = p.id;
+    state.debugProviderId = p.id;
+    state.debugBase = p.baseUrl || '';
+    state.debugKey = '';
+    state.debugReal = true;
+    state.debugOpts = { stream: true, tools: true, vision: false };
+    const dm = enabledModels(p);
+    state.debugModelId = ((dm[0] || p.models[0] || {}).id || '');
+    state.debugSteps = plannedSteps(p, getModel(p.id, state.debugModelId), state.debugOpts);
+    state.debugLogs = []; state.debugResult = null; state.debugFailCode = null; state.debugFirstToken = 0; state.debugTps = null; state.debugStreamTokens = 0; state.debugStreamChars = 0; state.debugRemote = null;
+  }
+
+  function testActionHtml() {
+    if (state.debugRunning) return '<button type="button" class="btn" data-action="debug-cancel">' + icon('square', 12) + ' 取消测试</button>';
+    return '<button type="button" class="btn primary" data-action="debug-run">' + icon('play', 12) + ' ' + (state.debugResult ? '再次测试' : '开始测试') + '</button>';
+  }
+
+  function renderTestTab(p) {
+    ensureTestContext(p);
+    const dm = enabledModels(p);
+    if (!dm.some((m) => m.id === state.debugModelId)) state.debugModelId = (dm[0] && dm[0].id) || '';
+    const dis = state.debugRunning ? ' disabled' : '';
+    const modelOpts = dm.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === state.debugModelId ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') || '<option value="">（无模型）</option>';
+    const placeholder = p.local || p.authNone ? '无需密钥' : (p.keyMasked ? '留空使用已保存密钥 ' + p.keyMasked : '填写 API Key');
+    return '<div class="form-row"><label class="form-label" for="dbgModel">模型</label><select class="select" id="dbgModel" data-change="debug-model"' + dis + '>' + modelOpts + '</select></div>' +
+      '<div class="form-row"><label class="form-label" for="dbgBase">Base URL</label><input class="input mono" id="dbgBase" value="' + esc(state.debugBase || p.baseUrl) + '" placeholder="' + esc(p.placeholder || p.baseUrlTemplate || '') + '" spellcheck="false" autocomplete="off"' + dis + '></div>' +
+      '<div class="form-row"><label class="form-label" for="dbgKey">API Key 覆盖（可选）</label><input class="input mono" id="dbgKey" type="password" value="' + esc(state.debugKey) + '" placeholder="' + esc(placeholder) + '" autocomplete="off" spellcheck="false"' + dis + '></div>' +
+      '<div class="form-row"><div class="dbg-options">' +
+        '<label class="check-line"><input type="checkbox" data-change="debug-opt" data-opt="stream"' + (state.debugOpts.stream ? ' checked' : '') + dis + '> 流式输出</label>' +
+        '<label class="check-line"><input type="checkbox" data-change="debug-opt" data-opt="tools"' + (state.debugOpts.tools ? ' checked' : '') + dis + '> 工具调用</label>' +
+        '<label class="check-line"><input type="checkbox" data-change="debug-opt" data-opt="vision"' + (state.debugOpts.vision ? ' checked' : '') + dis + '> 视觉识别</label>' +
+        '<label class="check-line"><input type="checkbox" id="dbgRealCheck" data-change="debug-real"' + (state.debugReal ? ' checked' : '') + dis + '> 真实请求</label>' +
+      '</div></div>' +
+      '<div class="test-actions" id="testActions">' + testActionHtml() + '</div>' +
+      '<div id="debugResult">' + debugResultHtml() + '</div>' +
+      '<div class="debug-steps" id="debugSteps">' + debugStepsHtml() + '</div>' +
+      '<details class="debug-log-wrap" id="debugLogWrap"><summary>请求日志 <span class="subtab-count" id="debugLogCount">' + state.debugLogs.length + ' 行</span></summary><div class="debug-log" id="debugLog">' + debugLogHtml() + '</div></details>';
+  }
+
+  /* ========================================================================
      Layers
      ======================================================================== */
   function openLayer(id) { const el = document.getElementById(id); if (!el) return; el.classList.add('open'); el.setAttribute('aria-hidden', 'false'); }
@@ -2286,7 +2261,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     setTimeout(() => { if (!state.add.open) { const l = document.getElementById('addLayer'); if (l) l.innerHTML = ''; } }, 200);
   }
   function openAdd() {
-    closeDebugSilent();
+    if (state.debugRunning) cancelDebug();
     state.add = {
       open: true, step: 1, presetId: null, query: '', group: 'all', testing: false,
       detail: null, detailLoading: false, blockedEntry: null, discoveredModels: [], discoverStatus: '',
@@ -2700,7 +2675,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   }
 
   /* ========================================================================
-     Debug modal
+     Connection test steps / result
      ======================================================================== */
   function plannedSteps(p, m, opts) {
     const localAuth = !!(p.local || p.authNone);
@@ -2749,149 +2724,9 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   }
   function debugLog(kind, prefix, text) { state.debugLogs.push({ kind, prefix, text }); }
 
-  function debugFootActionsHtml() {
-    if (state.debugTab === 'chat') {
-      const clear = (state.debugChatMessages.length && !state.debugChatStreaming) ? '<button type="button" class="btn ghost" data-action="debug-chat-clear">清空对话</button>' : '';
-      return clear + '<button type="button" class="btn" data-action="debug-close">关闭</button>';
-    }
-    if (state.debugRunning) return '<button type="button" class="btn" data-action="debug-cancel">' + icon('square', 12) + ' 取消测试</button>';
-    return '<button type="button" class="btn ghost" data-action="debug-close">关闭</button><button type="button" class="btn primary" data-action="debug-run">' + icon('play', 12) + ' ' + (state.debugResult ? '再次测试' : '开始测试') + '</button>';
-  }
 
-  function debugChatHtml() {
-    const msgs = state.debugChatMessages;
-    if (!msgs.length) {
-      const p = getProvider(state.debugProviderId);
-      const m = getModel(state.debugProviderId, state.debugModelId);
-      return '<div class="chat-empty">暂无消息</div>';
-    }
-    return msgs.map((msg) => {
-      if (msg.role === 'user') {
-        return '<div class="chat-msg user"><div class="chat-bubble">' + esc(msg.content) + '</div></div>';
-      }
-      const cls = 'chat-msg assistant' + (msg.error ? ' error' : '');
-      let inner = '';
-      if (msg.reasoning) {
-        const open = (msg.pending && !msg.content) ? ' open' : '';
-        inner += '<details class="chat-reasoning"' + open + '><summary>' + ((msg.pending && !msg.content) ? '思考中…' : '思考过程') + '</summary><div class="chat-reasoning-body">' + esc(msg.reasoning) + '</div></details>';
-      }
-      if (msg.error) {
-        inner += '<div class="chat-bubble">' + esc(msg.error) + (msg.suggestion ? '\n' + esc(msg.suggestion) : '') + '</div>';
-      } else if (msg.content) {
-        inner += '<div class="chat-bubble">' + esc(msg.content) + '</div>';
-      } else if (msg.pending) {
-        inner += '<div class="chat-bubble"><span class="chat-pending"><span class="spinner" style="width:11px;height:11px;border-width:1.5px"></span>' + (msg.reasoning ? '正在思考…' : '等待响应…') + '</span></div>';
-      } else if (!msg.reasoning) {
-        inner += '<div class="chat-bubble">(空响应)</div>';
-      }
-      let meta = '';
-      if (!msg.pending && msg.meta) {
-        const bits = [];
-        const usage = msg.meta.usage || {};
-        const tokens = usage.totalTokens != null ? usage.totalTokens : (usage.total_tokens != null ? usage.total_tokens : null);
-        if (tokens != null) bits.push(tokens + ' tokens');
-        if (msg.durationMs != null) bits.push((msg.durationMs / 1000).toFixed(2) + 's');
-        if (msg.finish) bits.push(msg.finish);
-        if (msg.meta.modelName) bits.push(msg.meta.modelName);
-        if (bits.length) meta = '<div class="chat-msg-meta">' + esc(bits.join(' · ')) + '</div>';
-      } else if (!msg.pending && msg.durationMs != null) {
-        meta = '<div class="chat-msg-meta">' + esc((msg.durationMs / 1000).toFixed(2) + 's') + '</div>';
-      }
-      return '<div class="' + cls + '">' + inner + meta + '</div>';
-    }).join('');
-  }
 
-  function chatSendBtnHtml() {
-    if (state.debugChatStreaming) return '<button type="button" class="btn" data-action="debug-chat-stop">' + icon('square', 12) + ' 停止</button>';
-    return '<button type="button" class="btn primary" data-action="debug-chat-send">发送</button>';
-  }
 
-  function debugChatAreaHtml(p, m) {
-    return '<div class="chat-box" id="debugChatBox">' + debugChatHtml() + '</div>' +
-      '<div class="chat-compose">' +
-        '<textarea class="chat-input" id="debugChatInput" rows="2" placeholder="给 ' + esc(m ? m.name : p.name) + ' 发消息…（Ctrl+Enter 发送）" spellcheck="false"' + (state.debugChatStreaming ? ' disabled' : '') + '></textarea>' +
-        '<div class="chat-compose-actions" id="chatSendBtnWrap">' + chatSendBtnHtml() + '</div>' +
-      '</div>';
-  }
-
-  function updateDebugChatUI() {
-    const box = document.getElementById('debugChatBox');
-    if (box) { box.innerHTML = debugChatHtml(); box.scrollTop = box.scrollHeight; }
-    const wrap = document.getElementById('chatSendBtnWrap'); if (wrap) wrap.innerHTML = chatSendBtnHtml();
-    const input = document.getElementById('debugChatInput'); if (input) input.disabled = state.debugChatStreaming;
-    const foot = document.getElementById('debugFootActions'); if (foot) foot.innerHTML = debugFootActionsHtml();
-  }
-
-  function renderDebugLayer() {
-    const layer = document.getElementById('debugLayer'); if (!layer) return;
-    if (!state.debugOpen) { layer.innerHTML = ''; return; }
-    const p = getProvider(state.debugProviderId) || state.providers[0];
-    if (!p) { layer.innerHTML = ''; return; }
-    state.debugProviderId = p.id;
-    const debugModels = enabledModels(p);
-    if (!debugModels.some((m) => m.id === state.debugModelId)) state.debugModelId = (debugModels[0] && debugModels[0].id) || '';
-    if (state.debugBase == null || state.debugBase === '') state.debugBase = p.baseUrl || '';
-    const m = getModel(p.id, state.debugModelId) || null;
-    resetDebugChatForContext(p, m);
-    const providerOpts = state.providers.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === p.id ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('');
-    const modelOpts = debugModels.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === state.debugModelId ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') || '<option value="">（无模型）</option>';
-    const placeholder = p.local || p.authNone ? '无需密钥' : (p.keyMasked ? '留空使用已保存密钥 ' + p.keyMasked : '填写 API Key');
-    const isChat = state.debugTab === 'chat';
-    const tabs = '<div class="subtabs debug-tabs" role="tablist">' +
-      '<button type="button" class="subtab' + (isChat ? ' active' : '') + '" role="tab" aria-selected="' + isChat + '" data-action="debug-tab" data-tab="chat">直接对话</button>' +
-      '<button type="button" class="subtab' + (!isChat ? ' active' : '') + '" role="tab" aria-selected="' + !isChat + '" data-action="debug-tab" data-tab="test">连接测试</button>' +
-    '</div>';
-    const config =
-      '<div class="debug-grid">' +
-        '<div><label class="dbg-label" for="dbgProvider">提供商</label><select class="select" id="dbgProvider" data-change="debug-provider">' + providerOpts + '</select></div>' +
-        '<div><label class="dbg-label" for="dbgModel">模型</label><select class="select" id="dbgModel" data-change="debug-model">' + modelOpts + '</select></div>' +
-        '<div class="wide"><label class="dbg-label" for="dbgBase">Base URL</label><input class="input mono" id="dbgBase" value="' + esc(state.debugBase || p.baseUrl) + '" placeholder="' + esc(p.placeholder || p.baseUrlTemplate || '') + '" spellcheck="false" autocomplete="off"></div>' +
-        '<div class="wide"><label class="dbg-label" for="dbgKey">API Key 覆盖（可选）</label><div class="field-line"><input class="input mono" id="dbgKey" type="password" value="' + esc(state.debugKey) + '" placeholder="' + esc(placeholder) + '" autocomplete="off" spellcheck="false"><button type="button" class="link-btn" data-action="toggle-key-visibility" data-target="dbgKey">显示</button></div></div>' +
-        (isChat ? '' :
-          '<div class="wide"><div class="dbg-options">' +
-            '<label class="check-line"><input type="checkbox" data-change="debug-opt" data-opt="stream"' + (state.debugOpts.stream ? ' checked' : '') + '> 流式输出</label>' +
-            '<label class="check-line"><input type="checkbox" data-change="debug-opt" data-opt="tools"' + (state.debugOpts.tools ? ' checked' : '') + '> 工具调用</label>' +
-            '<label class="check-line"><input type="checkbox" data-change="debug-opt" data-opt="vision"' + (state.debugOpts.vision ? ' checked' : '') + '> 视觉识别</label>' +
-            '<label class="check-line real-check"><input type="checkbox" id="dbgRealCheck" data-change="debug-real"' + (state.debugReal ? ' checked' : '') + '> 真实请求（浏览器直连）</label>' +
-          '</div></div>') +
-      '</div>';
-    const chatBody = isChat ? debugChatAreaHtml(p, m) : (
-      '<div id="debugResult">' + debugResultHtml() + '</div>' +
-      '<div class="debug-steps" id="debugSteps">' + debugStepsHtml() + '</div>' +
-      '<details class="debug-log-wrap" id="debugLogWrap"><summary>请求日志 <span class="subtab-count" id="debugLogCount">' + state.debugLogs.length + ' 行</span></summary><div class="debug-log" id="debugLog">' + debugLogHtml() + '</div></details>'
-    );
-    layer.innerHTML =
-      '<div class="modal debug-modal' + (isChat ? ' is-chat' : '') + '" role="dialog" aria-modal="true" aria-label="Debug 调试">' +
-        '<div class="modal-head">' +
-          '<div><h3 class="modal-title">Debug 调试</h3></div>' +
-          '<button type="button" class="icon-close" data-action="debug-close" aria-label="关闭 Debug 窗口">' + icon('x', 15) + '</button>' +
-        '</div>' +
-        '<div class="modal-body">' + tabs + config + chatBody + '</div>' +
-        '<div class="modal-foot"><div class="foot-actions" id="debugFootActions">' + debugFootActionsHtml() + '</div></div>' +
-      '</div>';
-  }
-
-  function resetDebugChatForContext(p, m) {
-    const key = p ? (p.id + '::' + (m ? m.id : '')) : '';
-    if (state.debugChatKey === key) return;
-    abortDebugChat(false);
-    state.debugChatKey = key;
-    state.debugChatMessages = [];
-  }
-
-  function abortDebugChat(markStopped) {
-    debugChatRunId++;
-    if (chatAbort) { try { chatAbort.abort(); } catch (e) { /* aborted */ } chatAbort = null; }
-    state.debugChatStreaming = false;
-    if (markStopped) {
-      const last = state.debugChatMessages[state.debugChatMessages.length - 1];
-      if (last && last.role === 'assistant' && last.pending) {
-        last.pending = false;
-        if (!last.content && !last.reasoning) last.error = '已停止生成';
-        else last.finish = last.finish || 'stopped';
-      }
-    }
-  }
 
   function updateDebugLive() {
     const steps = document.getElementById('debugSteps'); if (steps) steps.innerHTML = debugStepsHtml();
@@ -2899,162 +2734,14 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     const log = document.getElementById('debugLog'); if (log) log.innerHTML = debugLogHtml();
     const count = document.getElementById('debugLogCount'); if (count) count.textContent = state.debugLogs.length + ' 行';
   }
-  function updateDebugFootActions() { const el = document.getElementById('debugFootActions'); if (el) el.innerHTML = debugFootActionsHtml(); }
+  function updateDebugFootActions() { const el = document.getElementById('testActions'); if (el) el.innerHTML = testActionHtml(); }
   function setDebugInputsDisabled(disabled) {
-    ['dbgProvider', 'dbgModel', 'dbgBase', 'dbgKey', 'dbgRealCheck'].forEach((id) => { const el = document.getElementById(id); if (el) el.disabled = disabled; });
-    $$('#debugLayer input[data-change="debug-opt"]').forEach((el) => { el.disabled = disabled; });
+    ['dbgModel', 'dbgBase', 'dbgKey', 'dbgRealCheck'].forEach((id) => { const el = document.getElementById(id); if (el) el.disabled = disabled; });
+    $$('input[data-change="debug-opt"]').forEach((el) => { el.disabled = disabled; });
   }
   function readDebugInputs() {
     const base = document.getElementById('dbgBase'); if (base) state.debugBase = base.value.trim();
     const key = document.getElementById('dbgKey'); if (key) state.debugKey = key.value.trim();
-  }
-
-  function stopDebugChat() {
-    if (!state.debugChatStreaming) return;
-    if (chatAbort) { try { chatAbort.abort(); } catch (e) { /* aborted */ } }
-  }
-
-  async function sendDebugChat() {
-    if (state.debugChatStreaming) return;
-    const p = getProvider(state.debugProviderId); if (!p) return;
-    const m = getModel(p.id, state.debugModelId) || p.models[0] || null;
-    if (!m) { toast('当前提供商没有可用模型'); return; }
-    const inputEl = document.getElementById('debugChatInput');
-    const text = inputEl ? inputEl.value.trim() : '';
-    if (!text) { if (inputEl) inputEl.focus(); return; }
-    readDebugInputs();
-    const history = [];
-    for (const msg of state.debugChatMessages) {
-      if (msg.role === 'user' && msg.content) history.push({ role: 'user', content: msg.content });
-      else if (msg.role === 'assistant' && msg.content && !msg.error) history.push({ role: 'assistant', content: msg.content });
-    }
-    history.push({ role: 'user', content: text });
-    if (inputEl) inputEl.value = '';
-    state.debugChatMessages.push({ role: 'user', content: text });
-    const assistant = { role: 'assistant', content: '', reasoning: '', pending: true, error: '', suggestion: '', meta: null, durationMs: null, finish: null };
-    state.debugChatMessages.push(assistant);
-    const chatRunToken = ++debugChatRunId;
-    state.debugChatStreaming = true;
-    updateDebugChatUI();
-    const box = document.getElementById('debugChatBox'); if (box) box.scrollTop = box.scrollHeight;
-
-    const controller = new AbortController(); chatAbort = controller;
-    const ctx = debugDirectContext(p, m);
-    const timeoutSec = Math.max(5, Math.min(600, Math.round(Number(p.timeout) || 300)));
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; try { controller.abort(); } catch (e) { /* ignore */ } }, timeoutSec * 1000);
-    assistant.meta = { modelName: m.name || m.id, protocol: directProtocolFor(p, m) };
-    updateDebugChatUI();
-    const appendDelta = (channel, delta) => {
-      if (!delta) return;
-      if (channel === 'reasoning') assistant.reasoning += delta;
-      else assistant.content += delta;
-      assistant.pending = true;
-      updateDebugChatUI();
-      const boxEl = document.getElementById('debugChatBox'); if (boxEl) boxEl.scrollTop = boxEl.scrollHeight;
-    };
-    try {
-      if (serverProbePromise && !state.serverRuntime) await serverProbePromise;
-      if (state.serverRuntime) {
-        const payload = Object.assign(serverPayloadBase(p, m, { apiKey: ctx.apiKey, baseURL: ctx.baseURL, timeoutSec }), { messages: history, maxTokens: 2048 });
-        const resp = await fetch('/api/provider/chat', {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
-          body: JSON.stringify(payload), signal: controller.signal,
-        });
-        if (!resp.ok || !resp.body) {
-          let msg = 'HTTP ' + resp.status;
-          try { const j = await resp.json(); msg = (j.error && (j.error.message || j.error)) || j.message || msg; } catch (e) { /* ignore */ }
-          throw new Error(typeof msg === 'string' ? msg : '请求失败');
-        }
-        const reader = resp.body.getReader(); const decoder = new TextDecoder();
-        let buffer = ''; let gotTerminal = false;
-        const handleEvent = (ev) => {
-          if (!ev || typeof ev !== 'object') return;
-          if (ev.type === 'start') {
-            assistant.meta = Object.assign({ modelName: m.name || m.id, protocol: directProtocolFor(p, m) }, ev.meta || {});
-          } else if (ev.type === 'delta') {
-            appendDelta(ev.channel, ev.text || '');
-          } else if (ev.type === 'done') {
-            assistant.pending = false; gotTerminal = true;
-            if (typeof ev.content === 'string') assistant.content = ev.content;
-            if (typeof ev.reasoning === 'string') assistant.reasoning = ev.reasoning;
-            assistant.finish = ev.finish || null;
-            assistant.durationMs = ev.durationMs != null ? ev.durationMs : null;
-            assistant.meta = Object.assign({}, assistant.meta || {}, { usage: ev.usage || null, protocol: (ev.meta && ev.meta.protocol) || directProtocolFor(p, m) });
-          } else if (ev.type === 'error') {
-            assistant.pending = false; gotTerminal = true;
-            const err = ev.error || {};
-            assistant.error = (err.message || '请求失败') + (err.status ? '（HTTP ' + err.status + '）' : '');
-            assistant.suggestion = ev.suggestion || suggestionForDirect(err);
-            assistant.durationMs = ev.durationMs != null ? ev.durationMs : null;
-            if (ev.meta) assistant.meta = Object.assign({}, assistant.meta || {}, ev.meta);
-          }
-        };
-        while (true) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          buffer += decoder.decode(chunk.value, { stream: true });
-          let idx;
-          while ((idx = buffer.indexOf('\n\n')) >= 0) {
-            const frame = buffer.slice(0, idx); buffer = buffer.slice(idx + 2);
-            for (const line of frame.split('\n')) {
-              const trimmed = line.trim();
-              if (!trimmed.startsWith('data:')) continue;
-              const raw = trimmed.slice(5).trim();
-              if (!raw || raw === '[DONE]') continue;
-              try { handleEvent(JSON.parse(raw)); } catch (e) { /* ignore malformed frame */ }
-            }
-          }
-        }
-        if (!gotTerminal) {
-          assistant.pending = false;
-          if (!assistant.content && !assistant.error) assistant.error = '连接中断，未收到完整响应';
-        }
-      } else {
-        const res = await directStream({
-          p: ctx.p, m: ctx.m, apiKey: ctx.apiKey, baseURL: ctx.baseURL,
-          messages: history, maxTokens: 2048, signal: controller.signal,
-          onDelta: appendDelta,
-        });
-        assistant.pending = false;
-        if (res.ok) {
-          if (typeof res.text === 'string') assistant.content = res.text;
-          if (typeof res.reasoning === 'string') assistant.reasoning = res.reasoning;
-          assistant.finish = res.finish || null;
-          assistant.durationMs = res.durationMs != null ? res.durationMs : null;
-          assistant.meta = { modelName: m.name || m.id, protocol: res.protocol || directProtocolFor(p, m), usage: res.usage || null };
-        } else if (res.aborted) {
-          if (timedOut) assistant.error = '请求超时（超过 ' + timeoutSec + ' 秒）';
-          else if (!assistant.content && !assistant.reasoning) assistant.error = '已停止生成';
-          else assistant.finish = assistant.finish || 'stopped';
-          assistant.durationMs = res.durationMs != null ? res.durationMs : null;
-        } else {
-          const err = res.error || {};
-          assistant.error = (err.message || '请求失败') + (err.status ? '（HTTP ' + err.status + '）' : '');
-          assistant.suggestion = suggestionForDirect(err);
-          assistant.durationMs = res.durationMs != null ? res.durationMs : null;
-        }
-      }
-    } catch (err) {
-      assistant.pending = false;
-      if (err && err.name === 'AbortError') {
-        if (!assistant.content && !assistant.reasoning) assistant.error = timedOut ? '请求超时（超过 ' + timeoutSec + ' 秒）' : '已停止生成';
-        else assistant.finish = assistant.finish || 'stopped';
-      } else {
-        assistant.error = String((err && err.message) || err || '请求失败');
-        assistant.suggestion = suggestionForDirect(normalizeDirectError(err));
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-    if (chatAbort === controller) chatAbort = null;
-    if (chatRunToken !== debugChatRunId) return;
-    state.debugChatStreaming = false;
-    updateDebugChatUI();
-    setTimeout(() => {
-      const el = document.getElementById('debugChatInput');
-      if (el && state.debugOpen && state.debugTab === 'chat' && !state.debugChatStreaming) el.focus();
-    }, 30);
   }
   function resetDebugRun() {
     debugRunId++;
@@ -3064,34 +2751,6 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     const m = getModel(state.debugProviderId, state.debugModelId);
     state.debugSteps = plannedSteps(p, m, state.debugOpts);
     state.debugLogs = []; state.debugResult = null; state.debugFailCode = null; state.debugFirstToken = 0; state.debugTps = null; state.debugStreamTokens = 0; state.debugStreamChars = 0; state.debugRemote = null;
-  }
-  function openDebug(providerId, autoRun, tab) {
-    const p = getProvider(providerId) || activeProvider() || getProvider(state.expandedProviderId) || state.providers[0];
-    if (!p) { toast('请先添加一个提供商'); return; }
-    closeAddSilent();
-    state.debugOpen = true; state.debugProviderId = p.id;
-    const dm = enabledModels(p);
-    state.debugModelId = ((dm[0] || p.models[0] || {}).id || '');
-    state.debugBase = p.baseUrl || ''; state.debugKey = ''; state.debugReal = true;
-    state.debugOpts = { stream: true, tools: true, vision: false };
-    state.debugTab = tab === 'test' || tab === 'chat' ? tab : (autoRun ? 'test' : 'chat');
-    resetDebugRun();
-    renderDebugLayer(); openLayer('debugLayer'); syncChrome();
-    if (autoRun) setTimeout(() => { if (state.debugOpen && !state.debugRunning) runDebug(); }, 260);
-  }
-  function closeDebug() {
-    if (state.debugRunning) cancelDebug();
-    abortDebugChat(true);
-    debugRunId++;
-    state.debugOpen = false; state.debugRunning = false;
-    closeLayer('debugLayer'); syncChrome();
-    setTimeout(() => { if (!state.debugOpen) { const l = document.getElementById('debugLayer'); if (l) l.innerHTML = ''; } }, 200);
-  }
-  function closeDebugSilent() {
-    state.debugOpen = false; state.debugRunning = false; debugRunId++;
-    abortDebugChat(true);
-    if (realAbort) { try { realAbort.abort(); } catch (e) { /* aborted */ } realAbort = null; }
-    closeLayer('debugLayer'); const l = document.getElementById('debugLayer'); if (l) l.innerHTML = '';
   }
 
   function findStep(id) { return state.debugSteps.find((s) => s.id === id); }
@@ -3559,9 +3218,15 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     if (el) el.value = parsed.value ? JSON.stringify(parsed.value, null, 2) : '';
     toast('额外请求头已保存');
   }
-  function setTab(tab) { state.selectedTab = tab; state.editingKeyFor = null; state.confirmDelete = null; renderPage(); }
+  function setTab(tab) {
+    const next = tab === 'connection' ? 'connection' : (tab === 'test' ? 'test' : 'models');
+    if (next !== 'test' && (state.selectedTab === 'test' || state.testContextKey)) resetTestContext();
+    state.selectedTab = next; state.editingKeyFor = null; state.confirmDelete = null;
+    renderPage();
+  }
   function toggleProviderDetail(id) {
     const p = getProvider(id); if (!p) return;
+    if (state.debugRunning) cancelDebug();
     const willExpand = state.expandedProviderId !== id;
     state.expandedProviderId = willExpand ? id : null;
     state.selectedTab = 'models'; state.editingKeyFor = null; state.confirmDelete = null;
@@ -3580,7 +3245,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
       setActiveProvider(active ? active.id : state.providers[0].id);
     }
     if (state.expandedProviderId === id) { state.expandedProviderId = null; state.selectedTab = 'models'; }
-    if (state.debugOpen && state.debugProviderId === id) closeDebugSilent();
+    if (state.debugProviderId === id || state.testContextKey === id) resetTestContext();
     render();
     toast('已删除 ' + name);
   }
@@ -3602,8 +3267,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   document.addEventListener('click', (e) => {
     const layerTarget = e.target.closest ? e.target.closest('.layer') : null;
     if (layerTarget && e.target === layerTarget) {
-      if (layerTarget.id === 'debugLayer') closeDebug();
-      else if (layerTarget.id === 'addLayer') { if (!state.add.testing) closeAdd(); }
+      if (layerTarget.id === 'addLayer') { if (!state.add.testing) closeAdd(); }
       return;
     }
     const row = e.target.closest ? e.target.closest('.provider-row') : null;
@@ -3617,20 +3281,6 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     switch (action) {
       case 'set-device': setDevice(el.dataset.device); break;
       case 'toggle-theme': toggleTheme(); break;
-      case 'toggle-debug':
-        if (state.debugOpen) closeDebug(); else openDebug(null, false, 'chat');
-        break;
-      case 'debug-tab':
-        readDebugInputs();
-        state.debugTab = el.dataset.tab === 'test' ? 'test' : 'chat';
-        renderDebugLayer();
-        if (state.debugTab === 'chat') setTimeout(() => { const inp = document.getElementById('debugChatInput'); if (inp) inp.focus(); }, 40);
-        break;
-      case 'debug-chat-send': sendDebugChat(); break;
-      case 'debug-chat-stop': stopDebugChat(); break;
-      case 'debug-chat-clear':
-        if (!state.debugChatStreaming) { state.debugChatMessages = []; updateDebugChatUI(); }
-        break;
       case 'toggle-provider-detail': toggleProviderDetail(el.dataset.id); break;
       case 'set-tab': setTab(el.dataset.tab); break;
       case 'open-add': openAdd(); break;
@@ -3656,8 +3306,6 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
       case 'delete-provider': state.confirmDelete = el.dataset.provider; renderPage(); break;
       case 'cancel-delete': state.confirmDelete = null; renderPage(); break;
       case 'confirm-delete': deleteProvider(el.dataset.provider); break;
-      case 'test-provider': openDebug(el.dataset.provider || state.expandedProviderId, true, 'test'); break;
-      case 'debug-close': closeDebug(); break;
       case 'debug-run': runDebug(); break;
       case 'debug-cancel': cancelDebug(); break;
       case 'toggle-key-visibility': {
@@ -3682,23 +3330,11 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     const t = e.target;
     if (!t || !t.dataset) return;
     const kind = t.dataset.change;
-    if (kind === 'debug-provider') {
-      const p = getProvider(t.value); if (!p) return;
+    if (kind === 'debug-model') {
       readDebugInputs();
-      resetDebugRun();
-      state.debugProviderId = p.id;
-      state.debugModelId = (enabledModels(p)[0] || {}).id || '';
-      state.debugBase = p.baseUrl || ''; state.debugKey = ''; state.debugReal = true;
-      state.debugSteps = plannedSteps(p, getModel(p.id, state.debugModelId), state.debugOpts);
-      resetDebugChatForContext(p, getModel(p.id, state.debugModelId));
-      renderDebugLayer();
-    } else if (kind === 'debug-model') {
-      readDebugInputs();
-      resetDebugRun();
       state.debugModelId = t.value;
-      state.debugSteps = plannedSteps(getProvider(state.debugProviderId), getModel(state.debugProviderId, state.debugModelId), state.debugOpts);
-      resetDebugChatForContext(getProvider(state.debugProviderId), getModel(state.debugProviderId, state.debugModelId));
-      renderDebugLayer();
+      resetDebugRun();
+      renderPage();
     } else if (kind === 'debug-opt') {
       if (state.debugRunning) { t.checked = !!state.debugOpts[t.dataset.opt]; toast('测试进行中，暂时不能修改测试项'); return; }
       state.debugOpts[t.dataset.opt] = t.checked;
@@ -3729,14 +3365,8 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target && e.target.id === 'debugChatInput') {
-      e.preventDefault();
-      if (!state.debugChatStreaming) sendDebugChat();
-      return;
-    }
     if (e.key !== 'Escape') return;
-    if (state.debugOpen) { closeDebug(); e.preventDefault(); }
-    else if (state.add.open) { if (!state.add.testing) closeAdd(); e.preventDefault(); }
+    if (state.add.open) { if (!state.add.testing) closeAdd(); e.preventDefault(); }
   });
 
   async function syncInitialProviderFromCatalog() {
