@@ -2447,8 +2447,10 @@ pub struct Overlay {
     sidebar_chip: ID2D1SolidColorBrush,
     sidebar_hover: ID2D1SolidColorBrush,
     sidebar_avatar_bg: ID2D1SolidColorBrush,
-    /// BiBiAgent mobile comment palette: neutral grey metadata, pink like hearts,
-    /// blue reply bubbles and six age tints. The lane surface itself is the
+    /// Selected sidebar tab pill: mobile's light-pink / translucent-pink chip.
+    sidebar_tab_pill: ID2D1SolidColorBrush,
+    /// BiBiAgent mobile palette: neutral grey metadata, pink like hearts,
+    /// pink reply links and six age tints. The lane surface itself is the
     /// comment background; there is no separate paper card.
     comments_fg: ID2D1SolidColorBrush,
     comments_secondary: ID2D1SolidColorBrush,
@@ -2702,10 +2704,10 @@ impl Overlay {
             let chip = solid(&render_target, color(255, 255, 255, 0.08))?;
             let hint_band = solid(&render_target, color(6, 8, 12, 0.34))?;
             let stats_panel = solid(&render_target, color(8, 10, 15, 0.92))?;
-            let heat = solid(&render_target, color(62, 166, 255, 0.55))?;
-            let heat_hot = solid(&render_target, color(62, 166, 255, 0.92))?;
-            let cache_fill = solid(&render_target, color(62, 166, 255, 0.30))?;
-            let loop_fill = solid(&render_target, color(62, 166, 255, 0.16))?;
+            let heat = solid(&render_target, color(251, 114, 153, 0.55))?;
+            let heat_hot = solid(&render_target, color(251, 114, 153, 0.92))?;
+            let cache_fill = solid(&render_target, color(251, 114, 153, 0.30))?;
+            let loop_fill = solid(&render_target, color(251, 114, 153, 0.16))?;
             let hud_bg = solid(&render_target, color(12, 14, 19, 0.88))?;
             let hud_text = solid(&render_target, color(216, 255, 223, 0.94))?;
             let track = solid(&render_target, color(255, 255, 255, 0.34))?;
@@ -2715,10 +2717,10 @@ impl Overlay {
             let chrome_soft = solid(&render_target, color(20, 22, 28, 0.72))?;
             let sidebar_line = solid(&render_target, color(255, 255, 255, 0.08))?;
             let hover = solid(&render_target, color(255, 255, 255, 0.12))?;
-            let toolbar_active = solid(&render_target, color(62, 166, 255, 0.18))?;
-            let toolbar_active_line = solid(&render_target, color(62, 166, 255, 0.55))?;
-            let accent_blue = solid(&render_target, color(62, 166, 255, 1.0))?;
-            let accent_fg = solid(&render_target, color(11, 11, 11, 1.0))?;
+            let toolbar_active = solid(&render_target, color(251, 114, 153, 0.18))?;
+            let toolbar_active_line = solid(&render_target, color(251, 114, 153, 0.55))?;
+            let accent_blue = solid(&render_target, color(251, 114, 153, 1.0))?;
+            let accent_fg = solid(&render_target, color(255, 255, 255, 1.0))?;
             let aim_line = solid(&render_target, color(198, 64, 58, 1.0))?;
             let danger_soft = solid(&render_target, color(208, 160, 160, 1.0))?;
             let danger_fill = solid(&render_target, color(214, 96, 84, 0.16))?;
@@ -2736,13 +2738,14 @@ impl Overlay {
             let sidebar_chip = solid(&render_target, color(255, 255, 255, 0.08))?;
             let sidebar_hover = solid(&render_target, color(255, 255, 255, 0.12))?;
             let sidebar_avatar_bg = solid(&render_target, color(52, 58, 70, 1.0))?;
+            let sidebar_tab_pill = solid(&render_target, color(255, 236, 241, 1.0))?;
             let comments_fg = solid(&render_target, color(255, 255, 255, 1.0))?;
             let comments_secondary = solid(&render_target, color(166, 166, 171, 1.0))?;
             let comments_tertiary = solid(&render_target, color(108, 108, 114, 1.0))?;
             let comments_hairline = solid(&render_target, color(255, 255, 255, 0.12))?;
             let comments_separator = solid(&render_target, color(255, 255, 255, 0.24))?;
             let comments_accent = solid(&render_target, color(255, 92, 117, 1.0))?;
-            let comments_nav = solid(&render_target, color(84, 167, 255, 1.0))?;
+            let comments_nav = solid(&render_target, color(251, 114, 153, 1.0))?;
             let comments_avatar_bg = solid(&render_target, color(108, 108, 114, 0.16))?;
             let comments_body = solid(&render_target, color(255, 255, 255, 0.90))?;
             let comments_reply_body = solid(&render_target, color(255, 255, 255, 0.86))?;
@@ -2769,7 +2772,7 @@ impl Overlay {
             let top_line_hot = solid(&render_target, color(255, 255, 255, 0.18))?;
             let top_text = solid(&render_target, color(242, 245, 250, 1.0))?;
             let top_text_dim = solid(&render_target, color(205, 213, 226, 0.78))?;
-            let top_cell_hot = solid(&render_target, color(47, 91, 234, 1.0))?;
+            let top_cell_hot = solid(&render_target, color(251, 114, 153, 1.0))?;
             let top_close_hot = solid(&render_target, color(213, 72, 72, 1.0))?;
 
             let icon_stroke: ID2D1StrokeStyle = d2d_factory
@@ -2960,6 +2963,7 @@ impl Overlay {
                 sidebar_chip,
                 sidebar_hover,
                 sidebar_avatar_bg,
+                sidebar_tab_pill,
                 comments_fg,
                 comments_secondary,
                 comments_tertiary,
@@ -3225,11 +3229,7 @@ impl Overlay {
             } else {
                 color(255, 255, 255, 0.24)
             };
-            let comments_nav = if light {
-                color(0, 95, 184, 1.0)
-            } else {
-                color(84, 167, 255, 1.0)
-            };
+            let comments_nav = color(251, 114, 153, 1.0);
             let comments_accent = color(255, 92, 117, 1.0);
             let comments_avatar_bg = if light {
                 color(161, 161, 166, 0.16)
@@ -3268,6 +3268,12 @@ impl Overlay {
                 color(0, 0, 0, 1.0)
             };
             let _ = self.sidebar_backdrop.SetColor(&backdrop);
+            let sidebar_tab_pill = if light {
+                color(255, 236, 241, 1.0)
+            } else {
+                color(251, 114, 153, 0.20)
+            };
+            let _ = self.sidebar_tab_pill.SetColor(&sidebar_tab_pill);
             let _ = self.chrome.SetColor(&chrome[0]);
             let _ = self.chrome_soft.SetColor(&chrome[1]);
             let _ = self.panel.SetColor(&chrome[2]);
@@ -3290,19 +3296,15 @@ impl Overlay {
             let _ = self.stats_panel.SetColor(&chrome[9]);
             let _ = self.toast_bg.SetColor(&chrome[10]);
             let _ = self.hover.SetColor(&chrome[11]);
-            let accent = if light {
-                color(0, 95, 184, 1.0)
-            } else {
-                color(62, 166, 255, 1.0)
-            };
-            let accent_fg = if light {
-                color(255, 255, 255, 1.0)
-            } else {
-                color(11, 11, 11, 1.0)
-            };
+            let accent = color(251, 114, 153, 1.0);
+            let accent_fg = color(255, 255, 255, 1.0);
+            let toolbar_active = color(251, 114, 153, 0.18);
+            let toolbar_active_line = color(251, 114, 153, 0.55);
             let _ = self.accent.SetColor(&accent);
             let _ = self.accent_blue.SetColor(&accent);
             let _ = self.accent_fg.SetColor(&accent_fg);
+            let _ = self.toolbar_active.SetColor(&toolbar_active);
+            let _ = self.toolbar_active_line.SetColor(&toolbar_active_line);
             let aim_line = if light {
                 color(198, 64, 58, 1.0)
             } else {
@@ -3965,7 +3967,8 @@ impl Overlay {
                 radiusX: 9.0 * s,
                 radiusY: 9.0 * s,
             };
-            self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_text);
+            self.d2d
+                .FillRoundedRectangle(&rounded, &self.sidebar_tab_pill);
         }
         for (index, rect) in layout.sidebar_tabs.iter().enumerate() {
             if rect.width() <= 0.0 {
@@ -3983,7 +3986,7 @@ impl Overlay {
                     &self.tab_format
                 },
                 if active {
-                    &self.sidebar_wallpaper
+                    &self.accent
                 } else {
                     &self.sidebar_text_dim
                 },
@@ -4317,8 +4320,13 @@ impl Overlay {
                 .pointer
                 .map(|(x, y)| rect.contains(x, y))
                 .unwrap_or(false);
-            self.d2d.FillRectangle(
-                &to_d2d(rect),
+            let action_round = D2D1_ROUNDED_RECT {
+                rect: to_d2d(rect),
+                radiusX: 3.0 * s,
+                radiusY: 3.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(
+                &action_round,
                 if hot {
                     &self.sidebar_hover
                 } else {
@@ -9167,7 +9175,7 @@ unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         self.draw_toolbar_tooltip(model, layout);
     }
 
-    /// One toolbar cell. Active toggles/tabs get only a soft blue wash; no
+    /// One toolbar cell. Active toggles/tabs get only a soft accent wash; no
     /// outline, halo or underline. Hover adds a tactile outline; idle stays on
     /// the quiet chip.
     unsafe fn draw_toolbar_cell(&self, rect: Rect, active: bool, hot: bool, s: f32) {
